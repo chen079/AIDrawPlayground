@@ -5,15 +5,37 @@ import 'package:dio/dio.dart';
 import '../domain/image_utils.dart';
 import '../models/image_host_config.dart';
 import '../providers_api/provider_types.dart';
+import '../storage/local_database.dart';
 
 /// 图床上传服务：将本地参考图或成品图上传至 Lsky Pro / Chevereto / SM.MS / ImgBB / EasyImages / CF-ImgBed / 自定义图床获取公网直链
+/// 支持内存 + SQLite 持久化缓存（按 图床指纹 + 图片 SHA-256 去重），重启应用后依然自动复用直链
 class ImageHostService {
-  /// 内存缓存：`<configFingerprint>:<sha256>` -> `https://...`，避免同一参考图重复上传
+  final LocalDatabase? db;
+
+  /// 内存热缓存：`<configFingerprint>:<sha256>` -> `https://...`
   final Map<String, String> _urlCache = {};
 
-  String _cacheKey(ImageHostConfig config, Uint8List bytes) {
+  ImageHostService({this.db});
+
+  String buildCacheKey(ImageHostConfig config, Uint8List bytes) {
     final hash = ImageUtils.sha256Hex(bytes);
     return '${config.type}|${config.baseUrl.trim()}|${config.strategyId.trim()}|$hash';
+  }
+
+  Future<int> cachedUrlCount() async {
+    if (db != null) {
+      return db!.countHostedImageUrls();
+    }
+    return _urlCache.length;
+  }
+
+  Future<int> clearCache() async {
+    final memCount = _urlCache.length;
+    _urlCache.clear();
+    if (db != null) {
+      return db!.clearHostedImageUrls();
+    }
+    return memCount;
   }
 
   /// 计算实际上传端点（支持用户仅填域名，也支持直接填完整上传路径）
@@ -115,7 +137,7 @@ class ImageHostService {
     return null;
   }
 
-  /// 上传图片字节并返回直链 URL（自动按 SHA-256 缓存去重）
+  /// 上传图片字节并返回直链 URL（自动命中内存 + SQLite 持久化缓存，重启不重复上传）
   Future<String> uploadImage({
     required ImageHostConfig config,
     required Uint8List bytes,
@@ -123,9 +145,17 @@ class ImageHostService {
     CancelToken? cancelToken,
     bool bypassCache = false,
   }) async {
-    final key = _cacheKey(config, bytes);
-    if (!bypassCache && _urlCache.containsKey(key)) {
-      return _urlCache[key]!;
+    final key = buildCacheKey(config, bytes);
+    if (!bypassCache) {
+      final memHit = _urlCache[key];
+      if (memHit != null && memHit.isNotEmpty) return memHit;
+      if (db != null) {
+        final diskHit = await db!.getHostedImageUrl(key);
+        if (diskHit != null && diskHit.isNotEmpty) {
+          _urlCache[key] = diskHit;
+          return diskHit;
+        }
+      }
     }
 
     final endpoint = resolveUploadEndpoint(config);
@@ -254,6 +284,9 @@ class ImageHostService {
     }
 
     _urlCache[key] = url;
+    if (!bypassCache && db != null) {
+      await db!.putHostedImageUrl(key, url);
+    }
     return url;
   }
 

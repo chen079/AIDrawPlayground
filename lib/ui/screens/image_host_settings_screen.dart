@@ -30,6 +30,7 @@ class _ImageHostSettingsScreenState
 
   bool _obscureToken = true;
   bool _testing = false;
+  int _cachedCount = 0;
   String? _testResultUrl;
   String? _testError;
 
@@ -47,6 +48,24 @@ class _ImageHostSettingsScreenState
     _authHeaderCtrl = TextEditingController(text: cfg.customAuthHeader);
     _authPrefixCtrl = TextEditingController(text: cfg.customAuthPrefix);
     _urlPathCtrl = TextEditingController(text: cfg.customResponseUrlPath);
+    _refreshCacheCount();
+  }
+
+  Future<void> _refreshCacheCount() async {
+    try {
+      final count = await ref.read(imageHostServiceProvider).cachedUrlCount();
+      if (mounted) setState(() => _cachedCount = count);
+    } catch (_) {}
+  }
+
+  Future<void> _clearCache() async {
+    final cleared = await ref.read(imageHostServiceProvider).clearCache();
+    await _refreshCacheCount();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已清除 $cleared 条图床直链缓存')),
+      );
+    }
   }
 
   @override
@@ -329,6 +348,25 @@ class _ImageHostSettingsScreenState
                     )
                   : const Icon(Icons.cloud_upload_outlined, size: 18),
               label: Text(_testing ? '正在测试上传…' : '测试上传并获取直链'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            margin: EdgeInsets.zero,
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+              leading: const Icon(Icons.cached_rounded, size: 20),
+              title: Text('本地直链持久化缓存（$_cachedCount 条）',
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+              subtitle: const Text(
+                '按图片 SHA-256 持久化保存于 SQLite，重启应用后重新引用不重复上传',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              trailing: TextButton(
+                onPressed: _cachedCount > 0 ? _clearCache : null,
+                child: const Text('清除'),
+              ),
             ),
           ),
 

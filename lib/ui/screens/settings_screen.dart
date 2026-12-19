@@ -763,7 +763,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.2.0 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.2.1 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -793,7 +793,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.2.0',
+                  applicationVersion: '1.2.1',
                 ),
               ),
             ],

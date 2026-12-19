@@ -12,6 +12,7 @@ class LocalDatabase {
   static const int _dbVersion = 1;
   static const String _dbName = 'ai_draw_playground.db';
   static const String _settingsKey = 'app_settings_v1';
+  static const String _hostedUrlPrefix = 'img_host_url:';
 
   Database? _db;
   final String? customPath;
@@ -207,5 +208,48 @@ class LocalDatabase {
   Future<void> deleteAgentConversation(String id) async {
     final db = await database;
     await db.delete('agent_conversations', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ===== Hosted Image URL Cache (SHA-256 -> Direct URL) =====
+
+  Future<String?> getHostedImageUrl(String cacheKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'kv_store',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: ['$_hostedUrlPrefix$cacheKey'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final val = rows.first['value'] as String?;
+    return (val != null && val.trim().isNotEmpty) ? val.trim() : null;
+  }
+
+  Future<void> putHostedImageUrl(String cacheKey, String url) async {
+    final db = await database;
+    await db.insert(
+      'kv_store',
+      {'key': '$_hostedUrlPrefix$cacheKey', 'value': url},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<int> countHostedImageUrls() async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM kv_store WHERE key LIKE ?',
+      ['$_hostedUrlPrefix%'],
+    );
+    return (rows.first['cnt'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<int> clearHostedImageUrls() async {
+    final db = await database;
+    return db.delete(
+      'kv_store',
+      where: 'key LIKE ?',
+      whereArgs: ['$_hostedUrlPrefix%'],
+    );
   }
 }

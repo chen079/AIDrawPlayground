@@ -292,6 +292,26 @@ void main() {
         expect(loaded.length, 1);
         expect(loaded.first.prompt, 'cyberpunk alley');
         expect(loaded.first.favorite, isTrue);
+
+        // 验证图床直链 SQLite 持久化缓存跨实例命中（模拟应用重启不重复上传）
+        const cfg = ImageHostConfig(
+          enabled: true,
+          type: ImageHostTypes.lskyPro,
+          baseUrl: 'https://img.demo.test',
+        );
+        final sampleBytes = Uint8List.fromList([1, 2, 3, 4, 5]);
+        final svc1 = ImageHostService(db: db);
+        final key = svc1.buildCacheKey(cfg, sampleBytes);
+        await db.putHostedImageUrl(key, 'https://img.demo.test/cached.png');
+
+        final svc2 = ImageHostService(db: db);
+        expect(await svc2.cachedUrlCount(), 1);
+        final hit = await svc2.uploadImage(config: cfg, bytes: sampleBytes);
+        expect(hit, 'https://img.demo.test/cached.png');
+
+        final cleared = await svc2.clearCache();
+        expect(cleared, 1);
+        expect(await svc2.cachedUrlCount(), 0);
       } finally {
         await db.close();
         await tmpDir.delete(recursive: true);

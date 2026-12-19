@@ -30,7 +30,7 @@ final keepAliveServiceProvider = Provider<BackgroundKeepAliveService>((ref) {
 });
 
 final imageHostServiceProvider = Provider<ImageHostService>((ref) {
-  return ImageHostService();
+  return ImageHostService(db: ref.watch(localDatabaseProvider));
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
