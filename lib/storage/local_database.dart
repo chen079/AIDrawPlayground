@@ -1,0 +1,211 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../models/agent_models.dart';
+import '../models/app_settings.dart';
+import '../models/task_models.dart';
+
+class LocalDatabase {
+  static const int _dbVersion = 1;
+  static const String _dbName = 'ai_draw_playground.db';
+  static const String _settingsKey = 'app_settings_v1';
+
+  Database? _db;
+  final String? customPath;
+
+  LocalDatabase({this.customPath});
+
+  Future<Database> get database async {
+    if (_db != null) return _db!;
+    _db = await _open();
+    return _db!;
+  }
+
+  Future<Database> _open() async {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    }
+
+    final dbPath = customPath ??
+        p.join((await getApplicationDocumentsDirectory()).path, _dbName);
+
+    return openDatabase(
+      dbPath,
+      version: _dbVersion,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE kv_store (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE tasks (
+            id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            payload TEXT NOT NULL
+          )
+        ''');
+        await db.execute(
+          'CREATE INDEX idx_tasks_created_at ON tasks(created_at DESC)',
+        );
+        await db.execute('''
+          CREATE TABLE favorite_collections (
+            id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            payload TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE agent_conversations (
+            id TEXT PRIMARY KEY,
+            updated_at INTEGER NOT NULL,
+            payload TEXT NOT NULL
+          )
+        ''');
+      },
+    );
+  }
+
+  Future<void> close() async {
+    await _db?.close();
+    _db = null;
+  }
+
+  // ===== Settings =====
+
+  Future<AppSettings> loadSettings() async {
+    final db = await database;
+    final rows = await db.query(
+      'kv_store',
+      where: 'key = ?',
+      whereArgs: [_settingsKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return AppSettings.defaults();
+    try {
+      final raw = jsonDecode(rows.first['value'] as String);
+      if (raw is Map<String, dynamic>) {
+        return AppSettings.fromJson(raw);
+      }
+    } catch (_) {}
+    return AppSettings.defaults();
+  }
+
+  Future<void> saveSettings(AppSettings settings) async {
+    final db = await database;
+    await db.insert(
+      'kv_store',
+      {'key': _settingsKey, 'value': jsonEncode(settings.toJson())},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  // ===== Tasks =====
+
+  Future<List<TaskRecord>> loadTasks() async {
+    final db = await database;
+    final rows = await db.query('tasks', orderBy: 'created_at DESC');
+    final result = <TaskRecord>[];
+    for (final row in rows) {
+      try {
+        final map = jsonDecode(row['payload'] as String);
+        if (map is Map<String, dynamic>) {
+          result.add(TaskRecord.fromJson(map));
+        }
+      } catch (_) {}
+    }
+    return result;
+  }
+
+  Future<void> putTask(TaskRecord task) async {
+    final db = await database;
+    await db.insert(
+      'tasks',
+      {
+        'id': task.id,
+        'created_at': task.createdAt,
+        'status': task.status.name,
+        'favorite': task.favorite ? 1 : 0,
+        'payload': jsonEncode(task.toJson()),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteTask(String id) async {
+    final db = await database;
+    await db.delete('tasks', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ===== Favorite Collections =====
+
+  Future<List<FavoriteCollection>> loadFavoriteCollections() async {
+    final db = await database;
+    final rows = await db.query('favorite_collections', orderBy: 'created_at ASC');
+    return rows
+        .map((r) => FavoriteCollection.fromJson(
+              Map<String, dynamic>.from(jsonDecode(r['payload'] as String) as Map),
+            ))
+        .toList();
+  }
+
+  Future<void> putFavoriteCollection(FavoriteCollection col) async {
+    final db = await database;
+    await db.insert(
+      'favorite_collections',
+      {
+        'id': col.id,
+        'created_at': col.createdAt,
+        'payload': jsonEncode(col.toJson()),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteFavoriteCollection(String id) async {
+    final db = await database;
+    await db.delete('favorite_collections', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ===== Agent Conversations =====
+
+  Future<List<AgentConversation>> loadAgentConversations() async {
+    final db = await database;
+    final rows = await db.query('agent_conversations', orderBy: 'updated_at DESC');
+    final result = <AgentConversation>[];
+    for (final row in rows) {
+      try {
+        final map = jsonDecode(row['payload'] as String);
+        if (map is Map<String, dynamic>) {
+          result.add(AgentConversation.fromJson(map));
+        }
+      } catch (_) {}
+    }
+    return result;
+  }
+
+  Future<void> putAgentConversation(AgentConversation conv) async {
+    final db = await database;
+    await db.insert(
+      'agent_conversations',
+      {
+        'id': conv.id,
+        'updated_at': conv.updatedAt,
+        'payload': jsonEncode(conv.toJson()),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteAgentConversation(String id) async {
+    final db = await database;
+    await db.delete('agent_conversations', where: 'id = ?', whereArgs: [id]);
+  }
+}

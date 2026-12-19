@@ -1,0 +1,192 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
+
+import 'package:ai_draw_playground/domain/image_utils.dart';
+import 'package:ai_draw_playground/domain/model_catalog.dart';
+import 'package:ai_draw_playground/domain/size_utils.dart';
+import 'package:ai_draw_playground/main.dart';
+import 'package:ai_draw_playground/models/api_profile.dart';
+import 'package:ai_draw_playground/models/task_models.dart';
+import 'package:ai_draw_playground/providers_api/http_template_provider.dart';
+import 'package:ai_draw_playground/providers_api/provider_types.dart';
+import 'package:ai_draw_playground/providers_api/sse_parser.dart';
+import 'package:ai_draw_playground/storage/local_database.dart';
+
+void main() {
+  group('ModelCatalog', () {
+    test('detects families across providers and models', () {
+      const openai = ApiProfile(
+        id: '1',
+        name: 'OpenAI',
+        provider: BuiltInProviders.openai,
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'k',
+        model: 'gpt-image-2.6-sunburst',
+      );
+      expect(ModelCatalog.detectFamily(openai), ImageModelFamily.gptImage);
+      final gptCaps = ModelCatalog.capabilitiesFor(openai);
+      expect(gptCaps.supportsMask, isTrue);
+      expect(gptCaps.supportsComplexity, isTrue);
+      expect(gptCaps.outputFormats, contains('svg'));
+
+      final google = openai.copyWith(
+        provider: BuiltInProviders.google,
+        model: 'gemini-nano-banana-3',
+      );
+      expect(ModelCatalog.detectFamily(google), ImageModelFamily.gemini);
+      final gemCaps = ModelCatalog.capabilitiesFor(google);
+      expect(gemCaps.sizeMode, ImageSizeMode.aspectRatio);
+      expect(gemCaps.supportsGoogleSearch, isTrue);
+      expect(gemCaps.supportsMask, isTrue);
+      expect(gemCaps.resolutions, contains('8K'));
+
+      final grok = openai.copyWith(
+        provider: BuiltInProviders.xai,
+        model: 'grok-imagine-image-2.0',
+      );
+      expect(ModelCatalog.detectFamily(grok), ImageModelFamily.grok);
+
+      final seedream = openai.copyWith(
+        provider: BuiltInProviders.bytedance,
+        model: 'doubao-seedream-5-5-261028',
+      );
+      expect(ModelCatalog.detectFamily(seedream), ImageModelFamily.seedream);
+    });
+  });
+
+  group('SizeUtils', () {
+    test('normalizes GPT Image pixel dimensions to multiples of 16', () {
+      expect(SizeUtils.normalizeImageSize('1025x1025'), '1024x1024');
+      expect(SizeUtils.normalizeImageSize('5000x5000'), '2880x2880');
+      expect(SizeUtils.formatAspectRatioBadge(1024, 1536), '2:3');
+      expect(SizeUtils.formatAspectRatioBadge(1672, 941), '16:9');
+      expect(SizeUtils.formatAspectRatioBadge(1600, 920), '≈16:9');
+    });
+
+    test('computes tier and ratio dimensions', () {
+      final px = SizeUtils.calculateSizeFromTierAndRatio('2K', '16:9', seedream: true);
+      expect(px, isNotNull);
+      final dims = SizeUtils.parseDimensions(px!);
+      expect(dims, isNotNull);
+      expect(dims!.width > dims.height, isTrue);
+    });
+  });
+
+  group('ImageUtils', () {
+    test('splits batch prompts separated by double blank lines', () {
+      final prompts = ImageUtils.splitBatchPrompts('cat in space\n\n\ndog on moon\n\n\nfox');
+      expect(prompts, ['cat in space', 'dog on moon', 'fox']);
+    });
+
+    test('converts alpha mask to binary black-and-white mask PNG', () {
+      final src = img.Image(width: 4, height: 4, numChannels: 4);
+      for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+          // 左半透明（编辑区），右半不透明（保留区）
+          src.setPixelRgba(x, y, 0, 0, 0, x < 2 ? 0 : 255);
+        }
+      }
+      final png = Uint8List.fromList(img.encodePng(src));
+      final binaryBytes = ImageUtils.alphaMaskToBinaryPng(png);
+      final decoded = img.decodeImage(binaryBytes)!;
+      expect(decoded.getPixel(0, 0).r, 255);
+      expect(decoded.getPixel(3, 0).r, 0);
+    });
+  });
+
+  group('Provider helpers & SSE', () {
+    test('builds provider URLs cleanly', () {
+      expect(
+        ProviderHttpHelper.buildUrl('https://api.openai.com/v1', 'images/generations'),
+        'https://api.openai.com/v1/images/generations',
+      );
+      expect(
+        ProviderHttpHelper.buildUrl('https://example.com', 'images/generations'),
+        'https://example.com/v1/images/generations',
+      );
+      expect(
+        ProviderHttpHelper.buildUrl(
+          'https://generativelanguage.googleapis.com/v1beta/',
+          'models/gemini-nano-banana-3:generateContent',
+          defaultVersion: 'v1beta',
+        ),
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent',
+      );
+    });
+
+    test('extracts nested paths and resolves custom HTTP templates', () {
+      final payload = {
+        'result': {
+          'data': [
+            {'url': 'https://a.test/1.png'},
+            {'url': 'https://a.test/2.png'},
+          ],
+        },
+      };
+      expect(
+        ProviderHttpHelper.getAllByPath(payload, 'result.data.*.url'),
+        ['https://a.test/1.png', 'https://a.test/2.png'],
+      );
+
+      final resolved = HttpTemplateImageProvider.resolveTemplate(
+        {'model': r'$profile.model', 'prompt': r'$prompt', 'size': r'$params.size'},
+        {
+          'profile': {'model': 'gpt-image-2'},
+          'prompt': 'sunset',
+          'params': {'size': '1024x1024'},
+        },
+        null,
+      );
+      expect(resolved, {'model': 'gpt-image-2', 'prompt': 'sunset', 'size': '1024x1024'});
+    });
+
+    test('parses JSON SSE stream chunks', () async {
+      final stream = Stream<Uint8List>.fromIterable([
+        Uint8List.fromList(utf8.encode('data: {"type":"partial","index":0}\n\n')),
+        Uint8List.fromList(utf8.encode('data: {"type":"done"}\n\ndata: [DONE]\n\n')),
+      ]);
+      final events = await parseJsonSseStream(stream).toList();
+      expect(events.length, 2);
+      expect(events.first['type'], 'partial');
+      expect(events.last['type'], 'done');
+    });
+  });
+
+  group('LocalDatabase', () {
+    test('persists and reloads tasks and collections', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('ai_draw_db_test_');
+      final db = LocalDatabase(customPath: p.join(tmpDir.path, 'test.db'));
+      try {
+        final task = TaskRecord(
+          id: 't1',
+          prompt: 'cyberpunk alley',
+          params: const TaskParams(size: '1024x1024', quality: 'high'),
+          status: TaskStatus.done,
+          createdAt: 1000,
+          outputImageIds: const ['abc.png'],
+          favorite: true,
+        );
+        await db.putTask(task);
+        final loaded = await db.loadTasks();
+        expect(loaded.length, 1);
+        expect(loaded.first.prompt, 'cyberpunk alley');
+        expect(loaded.first.favorite, isTrue);
+      } finally {
+        await db.close();
+        await tmpDir.delete(recursive: true);
+      }
+    });
+  });
+
+  testWidgets('App renders main Gallery & Agent navigation shell', (tester) async {
+    await tester.pumpWidget(const ProviderScope(child: AiDrawPlaygroundApp()));
+    expect(find.text('AI Draw Playground'), findsOneWidget);
+    expect(find.text('画廊'), findsOneWidget);
+    expect(find.text('Agent'), findsOneWidget);
+  });
+}

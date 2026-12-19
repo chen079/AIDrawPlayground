@@ -1,0 +1,355 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../domain/image_utils.dart';
+import '../../models/agent_models.dart';
+import '../../models/task_models.dart';
+import '../../state/agent_controller.dart';
+import '../widgets/stored_image_view.dart';
+import 'lightbox_screen.dart';
+
+/// Agent 多轮对话创作页：支持对话连续生图/改图，自动引用上一轮生成结果并同步至画廊
+class AgentTab extends ConsumerStatefulWidget {
+  const AgentTab({super.key});
+
+  @override
+  ConsumerState<AgentTab> createState() => _AgentTabState();
+}
+
+class _AgentTabState extends ConsumerState<AgentTab> {
+  static const _uuid = Uuid();
+  final TextEditingController _inputCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  final ImagePicker _picker = ImagePicker();
+  final List<InputImageDraft> _attachments = [];
+
+  @override
+  void dispose() {
+    _inputCtrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickAttachment() async {
+    final file = await _picker.pickImage(source: ImageSource.gallery);
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    setState(() {
+      _attachments.add(
+        InputImageDraft(
+          id: _uuid.v4(),
+          bytes: bytes,
+          mimeType: ImageUtils.detectMimeFromBytes(bytes),
+        ),
+      );
+    });
+  }
+
+  Future<void> _send() async {
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) return;
+    final att = List<InputImageDraft>.from(_attachments);
+    _inputCtrl.clear();
+    setState(() => _attachments.clear());
+
+    await ref.read(agentProvider.notifier).sendMessage(text, attachments: att);
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.animateTo(
+        _scrollCtrl.position.maxScrollExtent + 200,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  void _openConversationList() {
+    final agentState = ref.read(agentProvider);
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add_comment_outlined),
+              title: const Text('新建 Agent 对话'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                ref.read(agentProvider.notifier).createNewConversation();
+              },
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: agentState.conversations.length,
+                itemBuilder: (_, idx) {
+                  final c = agentState.conversations[idx];
+                  final selected = c.id == agentState.activeConversationId;
+                  return ListTile(
+                    selected: selected,
+                    leading: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+                    title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text('${c.messages.length} 条消息'),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      onPressed: () {
+                        ref.read(agentProvider.notifier).deleteConversation(c.id);
+                        Navigator.of(ctx).pop();
+                      },
+                    ),
+                    onTap: () {
+                      ref.read(agentProvider.notifier).selectConversation(c.id);
+                      Navigator.of(ctx).pop();
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final agentState = ref.watch(agentProvider);
+    final conv = agentState.activeConversation;
+    final theme = Theme.of(context);
+
+    return Column(
+      children: [
+        // 顶部会话切换栏
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: _openConversationList,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.forum_outlined, size: 17),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            conv?.title ?? '新对话',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelLarge,
+                          ),
+                        ),
+                        const Icon(Icons.unfold_more_rounded, size: 16),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () => ref.read(agentProvider.notifier).createNewConversation(),
+                tooltip: '新建对话',
+                icon: const Icon(Icons.add_rounded, size: 20),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+
+        // 消息流
+        Expanded(
+          child: (conv == null || conv.messages.isEmpty)
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 46,
+                          color: theme.colorScheme.primary.withValues(alpha: 0.75),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Agent 多轮绘图模式',
+                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '通过自然语言连续生成与迭代修改图片。生成的作品将自动同步到画廊，并支持 Android 后台防断联与完成通知。',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.all(12),
+                  itemCount: conv.messages.length,
+                  itemBuilder: (_, idx) {
+                    final msg = conv.messages[idx];
+                    final isUser = msg.role == AgentMessageRole.user;
+                    return Align(
+                      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(vertical: 5),
+                        padding: const EdgeInsets.all(12),
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.86,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isUser
+                              ? theme.colorScheme.primary.withValues(alpha: 0.2)
+                              : theme.cardColor,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: isUser
+                                ? theme.colorScheme.primary.withValues(alpha: 0.4)
+                                : theme.dividerColor,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (msg.text.isNotEmpty)
+                              MarkdownBody(
+                                data: msg.text,
+                                selectable: true,
+                              ),
+                            if (msg.isStreaming) ...[
+                              const SizedBox(height: 8),
+                              const LinearProgressIndicator(minHeight: 2),
+                            ],
+                            if (msg.imageIds.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (var i = 0; i < msg.imageIds.length; i++)
+                                    GestureDetector(
+                                      onTap: () => Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => LightboxScreen(
+                                            imageIds: msg.imageIds,
+                                            initialIndex: i,
+                                          ),
+                                        ),
+                                      ),
+                                      child: StoredImageView(
+                                        imageId: msg.imageIds[i],
+                                        width: 180,
+                                        height: 180,
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+
+        // 底部对话输入框
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          decoration: BoxDecoration(
+            color: theme.bottomSheetTheme.backgroundColor,
+            border: Border(top: BorderSide(color: theme.dividerColor)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_attachments.isNotEmpty) ...[
+                  SizedBox(
+                    height: 54,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _attachments.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (_, idx) => Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.memory(
+                              _attachments[idx].bytes,
+                              width: 54,
+                              height: 54,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          Positioned(
+                            top: 2,
+                            right: 2,
+                            child: GestureDetector(
+                              onTap: () => setState(() => _attachments.removeAt(idx)),
+                              child: const CircleAvatar(
+                                radius: 9,
+                                backgroundColor: Colors.black87,
+                                child: Icon(Icons.close, size: 11, color: Colors.white),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                Row(
+                  children: [
+                    IconButton(
+                      onPressed: agentState.isRunning ? null : _pickAttachment,
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _inputCtrl,
+                        minLines: 1,
+                        maxLines: 4,
+                        decoration: const InputDecoration(
+                          hintText: '告诉 Agent 你想画什么，或如何修改上一张图…',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    agentState.isRunning
+                        ? IconButton.filled(
+                            onPressed: () => ref.read(agentProvider.notifier).stopGeneration(),
+                            style: IconButton.styleFrom(
+                              backgroundColor: theme.colorScheme.error,
+                            ),
+                            icon: const Icon(Icons.stop_rounded, color: Colors.white),
+                          )
+                        : IconButton.filled(
+                            onPressed: _send,
+                            icon: const Icon(Icons.send_rounded),
+                          ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

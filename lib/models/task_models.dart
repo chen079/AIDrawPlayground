@@ -1,0 +1,520 @@
+import 'dart:typed_data';
+
+class TaskParams {
+  final String size;
+  final String? aspectRatio;
+  final String? resolution;
+  final bool googleSearch;
+  final bool imageSearch;
+  final String? thinkingLevel;
+  final String quality;
+  final String complexity;
+  final String outputFormat;
+  final int? outputCompression;
+  final String moderation;
+  final String? safetyTolerance;
+  final int n;
+  final bool transparentOutput;
+  final String background;
+  final bool? watermark;
+  final int frameCount;
+  final int frameDurationMs;
+
+  const TaskParams({
+    this.size = 'auto',
+    this.aspectRatio,
+    this.resolution,
+    this.googleSearch = false,
+    this.imageSearch = false,
+    this.thinkingLevel,
+    this.quality = 'auto',
+    this.complexity = 'auto',
+    this.outputFormat = 'png',
+    this.outputCompression,
+    this.moderation = 'auto',
+    this.safetyTolerance,
+    this.n = 1,
+    this.transparentOutput = false,
+    this.background = 'auto',
+    this.watermark,
+    this.frameCount = 9,
+    this.frameDurationMs = 200,
+  });
+
+  TaskParams copyWith({
+    String? size,
+    String? aspectRatio,
+    bool clearAspectRatio = false,
+    String? resolution,
+    bool clearResolution = false,
+    bool? googleSearch,
+    bool? imageSearch,
+    String? thinkingLevel,
+    bool clearThinkingLevel = false,
+    String? quality,
+    String? complexity,
+    String? outputFormat,
+    int? outputCompression,
+    bool clearOutputCompression = false,
+    String? moderation,
+    String? safetyTolerance,
+    int? n,
+    bool? transparentOutput,
+    String? background,
+    bool? watermark,
+    int? frameCount,
+    int? frameDurationMs,
+  }) {
+    final nextBackground = background ?? this.background;
+    final nextFormat = outputFormat ?? this.outputFormat;
+    final resolvedTransparent = background != null
+        ? nextBackground == 'transparent'
+        : (transparentOutput ?? this.transparentOutput);
+
+    return TaskParams(
+      size: size ?? this.size,
+      aspectRatio: clearAspectRatio ? null : (aspectRatio ?? this.aspectRatio),
+      resolution: clearResolution ? null : (resolution ?? this.resolution),
+      googleSearch: googleSearch ?? this.googleSearch,
+      imageSearch: imageSearch ?? this.imageSearch,
+      thinkingLevel: clearThinkingLevel ? null : (thinkingLevel ?? this.thinkingLevel),
+      quality: quality ?? this.quality,
+      complexity: complexity ?? this.complexity,
+      outputFormat: nextFormat,
+      outputCompression: clearOutputCompression
+          ? null
+          : (outputCompression ?? this.outputCompression),
+      moderation: moderation ?? this.moderation,
+      safetyTolerance: safetyTolerance ?? this.safetyTolerance,
+      n: (n ?? this.n).clamp(1, 10),
+      transparentOutput: nextFormat == 'jpeg' ? false : resolvedTransparent,
+      background: nextFormat == 'jpeg' && nextBackground == 'transparent'
+          ? 'opaque'
+          : nextBackground,
+      watermark: watermark ?? this.watermark,
+      frameCount: (frameCount ?? this.frameCount).clamp(2, 30),
+      frameDurationMs: (frameDurationMs ?? this.frameDurationMs).clamp(50, 2000),
+    );
+  }
+
+  factory TaskParams.fromJson(Map<String, dynamic> json) {
+    return TaskParams(
+      size: json['size'] as String? ?? 'auto',
+      aspectRatio: json['aspect_ratio'] as String?,
+      resolution: json['resolution'] as String?,
+      googleSearch: json['google_search'] as bool? ?? false,
+      imageSearch: json['image_search'] as bool? ?? false,
+      thinkingLevel: json['thinking_level'] as String?,
+      quality: json['quality'] as String? ?? 'auto',
+      complexity: json['complexity'] as String? ?? 'auto',
+      outputFormat: json['output_format'] as String? ?? 'png',
+      outputCompression: (json['output_compression'] as num?)?.toInt(),
+      moderation: json['moderation'] as String? ?? 'auto',
+      safetyTolerance: json['safety_tolerance'] as String?,
+      n: (json['n'] as num?)?.toInt().clamp(1, 10) ?? 1,
+      transparentOutput: json['transparent_output'] as bool? ?? false,
+      background: json['background'] as String? ?? 'auto',
+      watermark: json['watermark'] as bool?,
+      frameCount: (json['frame_count'] as num?)?.toInt() ?? 9,
+      frameDurationMs: (json['frame_duration_ms'] as num?)?.toInt() ?? 200,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'size': size,
+        if (aspectRatio != null) 'aspect_ratio': aspectRatio,
+        if (resolution != null) 'resolution': resolution,
+        'google_search': googleSearch,
+        'image_search': imageSearch,
+        if (thinkingLevel != null) 'thinking_level': thinkingLevel,
+        'quality': quality,
+        'complexity': complexity,
+        'output_format': outputFormat,
+        if (outputCompression != null) 'output_compression': outputCompression,
+        'moderation': moderation,
+        if (safetyTolerance != null) 'safety_tolerance': safetyTolerance,
+        'n': n,
+        'transparent_output': transparentOutput,
+        'background': background,
+        if (watermark != null) 'watermark': watermark,
+        'frame_count': frameCount,
+        'frame_duration_ms': frameDurationMs,
+      };
+}
+
+enum TaskStatus {
+  running,
+  done,
+  error;
+
+  static TaskStatus fromString(String? value) {
+    switch (value) {
+      case 'done':
+        return TaskStatus.done;
+      case 'error':
+        return TaskStatus.error;
+      case 'running':
+      default:
+        return TaskStatus.running;
+    }
+  }
+}
+
+/// 异步任务持久化句柄（支持 fal.ai / sub2api-async / 自定义异步服务商断线重连恢复）
+class AsyncJobInfo {
+  final String kind; // 'fal' | 'custom'
+  final String taskId;
+  final String? endpoint;
+  final String? profileId;
+
+  const AsyncJobInfo({
+    required this.kind,
+    required this.taskId,
+    this.endpoint,
+    this.profileId,
+  });
+
+  factory AsyncJobInfo.fromJson(Map<String, dynamic> json) {
+    return AsyncJobInfo(
+      kind: json['kind'] as String? ?? 'custom',
+      taskId: json['taskId'] as String? ?? '',
+      endpoint: json['endpoint'] as String?,
+      profileId: json['profileId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'kind': kind,
+        'taskId': taskId,
+        if (endpoint != null) 'endpoint': endpoint,
+        if (profileId != null) 'profileId': profileId,
+      };
+}
+
+class ImageSearchSource {
+  final String uri;
+  final String title;
+  final String? imageUri;
+  final String? domain;
+
+  const ImageSearchSource({
+    required this.uri,
+    required this.title,
+    this.imageUri,
+    this.domain,
+  });
+
+  factory ImageSearchSource.fromJson(Map<String, dynamic> json) {
+    return ImageSearchSource(
+      uri: json['uri'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      imageUri: json['imageUri'] as String?,
+      domain: json['domain'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'uri': uri,
+        'title': title,
+        if (imageUri != null) 'imageUri': imageUri,
+        if (domain != null) 'domain': domain,
+      };
+}
+
+class ImageDimensions {
+  final int width;
+  final int height;
+
+  const ImageDimensions(this.width, this.height);
+
+  factory ImageDimensions.fromJson(Map<String, dynamic> json) {
+    return ImageDimensions(
+      (json['width'] as num?)?.toInt() ?? 0,
+      (json['height'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'width': width, 'height': height};
+}
+
+class TaskRecord {
+  final String id;
+  final String prompt;
+  final TaskParams params;
+  final TaskStatus status;
+  final int createdAt;
+  final int? startedAt;
+  final int? finishedAt;
+  final int? elapsedMs;
+  final String? apiProfileId;
+  final String? apiProfileName;
+  final String? apiProvider;
+  final String? apiModel;
+  final String? apiMode;
+  final List<String> inputImageIds;
+  final String? maskImageId;
+  final String? markupImageId;
+  final List<String> outputImageIds;
+  final Map<String, ImageDimensions> imageDimensions;
+  final String? partialPreviewImageId;
+  final List<String?> revisedPrompts;
+  final Map<String, dynamic>? actualParams;
+  final List<ImageSearchSource> searchSources;
+  final String? error;
+  final String? rawErrorPayload;
+  final bool favorite;
+  final List<String> favoriteCollectionIds;
+  final AsyncJobInfo? asyncJob;
+  final String? agentConversationId;
+  final String? agentRoundId;
+
+  const TaskRecord({
+    required this.id,
+    required this.prompt,
+    required this.params,
+    required this.status,
+    required this.createdAt,
+    this.startedAt,
+    this.finishedAt,
+    this.elapsedMs,
+    this.apiProfileId,
+    this.apiProfileName,
+    this.apiProvider,
+    this.apiModel,
+    this.apiMode,
+    this.inputImageIds = const [],
+    this.maskImageId,
+    this.markupImageId,
+    this.outputImageIds = const [],
+    this.imageDimensions = const {},
+    this.partialPreviewImageId,
+    this.revisedPrompts = const [],
+    this.actualParams,
+    this.searchSources = const [],
+    this.error,
+    this.rawErrorPayload,
+    this.favorite = false,
+    this.favoriteCollectionIds = const [],
+    this.asyncJob,
+    this.agentConversationId,
+    this.agentRoundId,
+  });
+
+  String? get primaryImageId {
+    if (outputImageIds.isNotEmpty) return outputImageIds.first;
+    return partialPreviewImageId;
+  }
+
+  TaskRecord copyWith({
+    String? prompt,
+    TaskParams? params,
+    TaskStatus? status,
+    int? startedAt,
+    int? finishedAt,
+    int? elapsedMs,
+    String? apiProfileId,
+    String? apiProfileName,
+    String? apiProvider,
+    String? apiModel,
+    String? apiMode,
+    List<String>? inputImageIds,
+    String? maskImageId,
+    String? markupImageId,
+    List<String>? outputImageIds,
+    Map<String, ImageDimensions>? imageDimensions,
+    String? partialPreviewImageId,
+    bool clearPartialPreview = false,
+    List<String?>? revisedPrompts,
+    Map<String, dynamic>? actualParams,
+    List<ImageSearchSource>? searchSources,
+    String? error,
+    bool clearError = false,
+    String? rawErrorPayload,
+    bool? favorite,
+    List<String>? favoriteCollectionIds,
+    AsyncJobInfo? asyncJob,
+    bool clearAsyncJob = false,
+  }) {
+    return TaskRecord(
+      id: id,
+      prompt: prompt ?? this.prompt,
+      params: params ?? this.params,
+      status: status ?? this.status,
+      createdAt: createdAt,
+      startedAt: startedAt ?? this.startedAt,
+      finishedAt: finishedAt ?? this.finishedAt,
+      elapsedMs: elapsedMs ?? this.elapsedMs,
+      apiProfileId: apiProfileId ?? this.apiProfileId,
+      apiProfileName: apiProfileName ?? this.apiProfileName,
+      apiProvider: apiProvider ?? this.apiProvider,
+      apiModel: apiModel ?? this.apiModel,
+      apiMode: apiMode ?? this.apiMode,
+      inputImageIds: inputImageIds ?? this.inputImageIds,
+      maskImageId: maskImageId ?? this.maskImageId,
+      markupImageId: markupImageId ?? this.markupImageId,
+      outputImageIds: outputImageIds ?? this.outputImageIds,
+      imageDimensions: imageDimensions ?? this.imageDimensions,
+      partialPreviewImageId: clearPartialPreview
+          ? null
+          : (partialPreviewImageId ?? this.partialPreviewImageId),
+      revisedPrompts: revisedPrompts ?? this.revisedPrompts,
+      actualParams: actualParams ?? this.actualParams,
+      searchSources: searchSources ?? this.searchSources,
+      error: clearError ? null : (error ?? this.error),
+      rawErrorPayload: clearError ? null : (rawErrorPayload ?? this.rawErrorPayload),
+      favorite: favorite ?? this.favorite,
+      favoriteCollectionIds: favoriteCollectionIds ?? this.favoriteCollectionIds,
+      asyncJob: clearAsyncJob ? null : (asyncJob ?? this.asyncJob),
+      agentConversationId: agentConversationId,
+      agentRoundId: agentRoundId,
+    );
+  }
+
+  factory TaskRecord.fromJson(Map<String, dynamic> json) {
+    final dimsMap = <String, ImageDimensions>{};
+    if (json['imageDimensions'] is Map) {
+      (json['imageDimensions'] as Map).forEach((k, v) {
+        if (v is Map) {
+          dimsMap['$k'] = ImageDimensions.fromJson(Map<String, dynamic>.from(v));
+        }
+      });
+    }
+    return TaskRecord(
+      id: json['id'] as String? ?? '',
+      prompt: json['prompt'] as String? ?? '',
+      params: json['params'] is Map
+          ? TaskParams.fromJson(Map<String, dynamic>.from(json['params'] as Map))
+          : const TaskParams(),
+      status: TaskStatus.fromString(json['status'] as String?),
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
+      startedAt: (json['startedAt'] as num?)?.toInt(),
+      finishedAt: (json['finishedAt'] as num?)?.toInt(),
+      elapsedMs: (json['elapsedMs'] as num?)?.toInt(),
+      apiProfileId: json['apiProfileId'] as String?,
+      apiProfileName: json['apiProfileName'] as String?,
+      apiProvider: json['apiProvider'] as String?,
+      apiModel: json['apiModel'] as String?,
+      apiMode: json['apiMode'] as String?,
+      inputImageIds: (json['inputImageIds'] as List?)?.whereType<String>().toList() ?? const [],
+      maskImageId: json['maskImageId'] as String?,
+      markupImageId: json['markupImageId'] as String?,
+      outputImageIds: (json['outputImageIds'] as List?)?.whereType<String>().toList() ?? const [],
+      imageDimensions: dimsMap,
+      partialPreviewImageId: json['partialPreviewImageId'] as String?,
+      revisedPrompts: (json['revisedPrompts'] as List?)
+              ?.map((e) => e is String ? e : null)
+              .toList() ??
+          const [],
+      actualParams: json['actualParams'] is Map
+          ? Map<String, dynamic>.from(json['actualParams'] as Map)
+          : null,
+      searchSources: (json['searchSources'] as List?)
+              ?.whereType<Map>()
+              .map((e) => ImageSearchSource.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          const [],
+      error: json['error'] as String?,
+      rawErrorPayload: json['rawErrorPayload'] as String?,
+      favorite: json['favorite'] as bool? ?? false,
+      favoriteCollectionIds:
+          (json['favoriteCollectionIds'] as List?)?.whereType<String>().toList() ?? const [],
+      asyncJob: json['asyncJob'] is Map
+          ? AsyncJobInfo.fromJson(Map<String, dynamic>.from(json['asyncJob'] as Map))
+          : null,
+      agentConversationId: json['agentConversationId'] as String?,
+      agentRoundId: json['agentRoundId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'prompt': prompt,
+        'params': params.toJson(),
+        'status': status.name,
+        'createdAt': createdAt,
+        if (startedAt != null) 'startedAt': startedAt,
+        if (finishedAt != null) 'finishedAt': finishedAt,
+        if (elapsedMs != null) 'elapsedMs': elapsedMs,
+        if (apiProfileId != null) 'apiProfileId': apiProfileId,
+        if (apiProfileName != null) 'apiProfileName': apiProfileName,
+        if (apiProvider != null) 'apiProvider': apiProvider,
+        if (apiModel != null) 'apiModel': apiModel,
+        if (apiMode != null) 'apiMode': apiMode,
+        'inputImageIds': inputImageIds,
+        if (maskImageId != null) 'maskImageId': maskImageId,
+        if (markupImageId != null) 'markupImageId': markupImageId,
+        'outputImageIds': outputImageIds,
+        'imageDimensions': imageDimensions.map((k, v) => MapEntry(k, v.toJson())),
+        if (partialPreviewImageId != null) 'partialPreviewImageId': partialPreviewImageId,
+        'revisedPrompts': revisedPrompts,
+        if (actualParams != null) 'actualParams': actualParams,
+        'searchSources': searchSources.map((e) => e.toJson()).toList(),
+        if (error != null) 'error': error,
+        if (rawErrorPayload != null) 'rawErrorPayload': rawErrorPayload,
+        'favorite': favorite,
+        'favoriteCollectionIds': favoriteCollectionIds,
+        if (asyncJob != null) 'asyncJob': asyncJob!.toJson(),
+        if (agentConversationId != null) 'agentConversationId': agentConversationId,
+        if (agentRoundId != null) 'agentRoundId': agentRoundId,
+      };
+}
+
+/// 首页待提交的参考图草稿
+class InputImageDraft {
+  final String id;
+  final Uint8List bytes;
+  final String mimeType;
+  final Uint8List? maskPngBytes;
+  final Uint8List? markupPngBytes;
+
+  const InputImageDraft({
+    required this.id,
+    required this.bytes,
+    this.mimeType = 'image/png',
+    this.maskPngBytes,
+    this.markupPngBytes,
+  });
+
+  InputImageDraft copyWith({
+    Uint8List? bytes,
+    String? mimeType,
+    Uint8List? maskPngBytes,
+    bool clearMask = false,
+    Uint8List? markupPngBytes,
+    bool clearMarkup = false,
+  }) {
+    return InputImageDraft(
+      id: id,
+      bytes: bytes ?? this.bytes,
+      mimeType: mimeType ?? this.mimeType,
+      maskPngBytes: clearMask ? null : (maskPngBytes ?? this.maskPngBytes),
+      markupPngBytes: clearMarkup ? null : (markupPngBytes ?? this.markupPngBytes),
+    );
+  }
+}
+
+class FavoriteCollection {
+  final String id;
+  final String name;
+  final int createdAt;
+
+  const FavoriteCollection({
+    required this.id,
+    required this.name,
+    required this.createdAt,
+  });
+
+  factory FavoriteCollection.fromJson(Map<String, dynamic> json) {
+    return FavoriteCollection(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'createdAt': createdAt,
+      };
+}

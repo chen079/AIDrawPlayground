@@ -1,0 +1,606 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gal/gal.dart';
+import 'package:uuid/uuid.dart';
+
+import '../domain/image_utils.dart';
+import '../models/api_profile.dart';
+import '../models/task_models.dart';
+import '../providers_api/provider_registry.dart';
+import '../providers_api/provider_types.dart';
+import 'services_provider.dart';
+
+class TasksState {
+  final List<TaskRecord> tasks;
+  final List<FavoriteCollection> collections;
+  final String searchQuery;
+  final String filterMode; // 'all' | 'running' | 'favorites' | 'failed' | 'col:<id>'
+  final bool initialized;
+
+  const TasksState({
+    this.tasks = const [],
+    this.collections = const [],
+    this.searchQuery = '',
+    this.filterMode = 'all',
+    this.initialized = false,
+  });
+
+  int get runningCount =>
+      tasks.where((t) => t.status == TaskStatus.running).length;
+
+  List<TaskRecord> get filteredTasks {
+    final q = searchQuery.trim().toLowerCase();
+    return tasks.where((t) {
+      if (filterMode == 'running' && t.status != TaskStatus.running) return false;
+      if (filterMode == 'favorites' && !t.favorite) return false;
+      if (filterMode == 'failed' && t.status != TaskStatus.error) return false;
+      if (filterMode.startsWith('col:')) {
+        final colId = filterMode.substring(4);
+        if (!t.favoriteCollectionIds.contains(colId)) return false;
+      }
+      if (q.isNotEmpty) {
+        final matchPrompt = t.prompt.toLowerCase().contains(q);
+        final matchModel = (t.apiModel ?? '').toLowerCase().contains(q);
+        final matchProfile = (t.apiProfileName ?? '').toLowerCase().contains(q);
+        if (!matchPrompt && !matchModel && !matchProfile) return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  TasksState copyWith({
+    List<TaskRecord>? tasks,
+    List<FavoriteCollection>? collections,
+    String? searchQuery,
+    String? filterMode,
+    bool? initialized,
+  }) {
+    return TasksState(
+      tasks: tasks ?? this.tasks,
+      collections: collections ?? this.collections,
+      searchQuery: searchQuery ?? this.searchQuery,
+      filterMode: filterMode ?? this.filterMode,
+      initialized: initialized ?? this.initialized,
+    );
+  }
+}
+
+class TasksNotifier extends Notifier<TasksState> {
+  static const _uuid = Uuid();
+  final Map<String, CancelToken> _activeCancels = {};
+
+  @override
+  TasksState build() => const TasksState();
+
+  Future<void> loadAndRecover() async {
+    final db = ref.read(localDatabaseProvider);
+    final tasks = await db.loadTasks();
+    final collections = await db.loadFavoriteCollections();
+
+    final recoveredTasks = <TaskRecord>[];
+    final resumableAsyncTasks = <TaskRecord>[];
+
+    for (final task in tasks) {
+      if (task.status == TaskStatus.running) {
+        if (task.asyncJob != null && task.asyncJob!.taskId.isNotEmpty) {
+          recoveredTasks.add(task);
+          resumableAsyncTasks.add(task);
+        } else {
+          // 同步任务若上次进程意外退出未能完成，标记为可重试的错误状态
+          final failed = task.copyWith(
+            status: TaskStatus.error,
+            error: '上次绘图时应用已关闭，请点击重试',
+            finishedAt: DateTime.now().millisecondsSinceEpoch,
+          );
+          await db.putTask(failed);
+          recoveredTasks.add(failed);
+        }
+      } else {
+        recoveredTasks.add(task);
+      }
+    }
+
+    state = state.copyWith(
+      tasks: recoveredTasks,
+      collections: collections,
+      initialized: true,
+    );
+
+    // 自动恢复未完成的异步队列任务（fal.ai / sub2api-async / 自定义异步）
+    for (final asyncTask in resumableAsyncTasks) {
+      unawaited(_resumeAsyncTask(asyncTask));
+    }
+    await _syncKeepAlive();
+  }
+
+  void setSearchQuery(String query) {
+    state = state.copyWith(searchQuery: query);
+  }
+
+  void setFilterMode(String mode) {
+    state = state.copyWith(filterMode: mode);
+  }
+
+  Future<void> _syncKeepAlive({String? latestPrompt}) async {
+    final settings = ref.read(settingsProvider);
+    await ref.read(keepAliveServiceProvider).updateActiveTasks(
+          runningCount: state.runningCount,
+          keepAliveEnabled: settings.enableForegroundKeepAlive,
+          keepScreenAwake: settings.keepScreenAwakeWhileDrawing,
+          latestPromptPreview: latestPrompt,
+        );
+  }
+
+  /// 提交单条或批量提示词绘图任务，返回创建的任务 ID 列表
+  Future<List<String>> submitFromComposer() async {
+    final composer = ref.read(composerProvider);
+    final settings = ref.read(settingsProvider);
+    final profile = settings.activeProfile;
+    final rawPrompt = composer.prompt.trim();
+
+    if (rawPrompt.isEmpty) {
+      throw const FormatException('请输入提示词');
+    }
+    if (profile.provider != BuiltInProviders.fal && profile.baseUrl.trim().isEmpty) {
+      throw const FormatException('请先在设置中配置 API Base URL');
+    }
+
+    final prompts = settings.batchPromptEnabled
+        ? ImageUtils.splitBatchPrompts(rawPrompt)
+        : [rawPrompt];
+
+    final inputDrafts = List<InputImageDraft>.from(composer.inputImages);
+    final params = composer.params;
+
+    if (settings.clearInputAfterSubmit) {
+      ref.read(composerProvider.notifier).clearAfterSubmit();
+    }
+
+    final taskIds = <String>[];
+    if (prompts.length == 1) {
+      final id = await submitSingleTask(
+        prompt: prompts.first,
+        params: params,
+        profile: profile,
+        inputDrafts: inputDrafts,
+      );
+      taskIds.add(id);
+      return taskIds;
+    }
+
+    // 批量提交：支持并发上限控制或顺序排队执行
+    final maxConc = settings.batchConcurrent ? settings.batchConcurrency : 1;
+    var index = 0;
+    Future<void> worker() async {
+      while (index < prompts.length) {
+        final current = prompts[index++];
+        final id = await submitSingleTask(
+          prompt: current,
+          params: params,
+          profile: profile,
+          inputDrafts: inputDrafts,
+          awaitCompletion: true,
+        );
+        taskIds.add(id);
+      }
+    }
+
+    unawaited(Future.wait(List.generate(maxConc.clamp(1, prompts.length), (_) => worker())));
+    return taskIds;
+  }
+
+  Future<String> submitSingleTask({
+    required String prompt,
+    required TaskParams params,
+    required ApiProfile profile,
+    String? overrideModel,
+    List<InputImageDraft> inputDrafts = const [],
+    String? agentConversationId,
+    String? agentRoundId,
+    bool awaitCompletion = false,
+  }) async {
+    final imageStore = ref.read(imageStoreProvider);
+    final db = ref.read(localDatabaseProvider);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final taskId = _uuid.v4();
+    final model = overrideModel ?? profile.activeModel;
+
+    // 若存在遮罩，优先把带遮罩的参考图排到第一位
+    final orderedDrafts = List<InputImageDraft>.from(inputDrafts);
+    final maskIdx = orderedDrafts.indexWhere((d) => d.maskPngBytes != null);
+    if (maskIdx > 0) {
+      final target = orderedDrafts.removeAt(maskIdx);
+      orderedDrafts.insert(0, target);
+    }
+
+    final inputImageIds = <String>[];
+    for (final d in orderedDrafts) {
+      inputImageIds.add(await imageStore.saveBytes(d.bytes, mimeType: d.mimeType));
+    }
+
+    Uint8List? maskPngBytes;
+    String? maskImageId;
+    Uint8List? markupPngBytes;
+    String? markupImageId;
+    if (orderedDrafts.isNotEmpty) {
+      maskPngBytes = orderedDrafts.first.maskPngBytes;
+      if (maskPngBytes != null) {
+        maskImageId = await imageStore.saveBytes(maskPngBytes, mimeType: 'image/png');
+      }
+      markupPngBytes = orderedDrafts.first.markupPngBytes;
+      if (markupPngBytes != null) {
+        markupImageId = await imageStore.saveBytes(markupPngBytes, mimeType: 'image/png');
+      }
+    }
+
+    final task = TaskRecord(
+      id: taskId,
+      prompt: prompt,
+      params: params,
+      status: TaskStatus.running,
+      createdAt: now,
+      startedAt: now,
+      apiProfileId: profile.id,
+      apiProfileName: profile.name,
+      apiProvider: profile.provider,
+      apiModel: model,
+      apiMode: profile.apiMode.name,
+      inputImageIds: inputImageIds,
+      maskImageId: maskImageId,
+      markupImageId: markupImageId,
+      agentConversationId: agentConversationId,
+      agentRoundId: agentRoundId,
+    );
+
+    await db.putTask(task);
+    state = state.copyWith(tasks: [task, ...state.tasks]);
+    await _syncKeepAlive(latestPrompt: prompt);
+
+    final runFuture = _executeTask(
+      task: task,
+      profile: profile,
+      model: model,
+      inputImages: orderedDrafts
+          .map((d) => (bytes: d.bytes, mimeType: d.mimeType))
+          .toList(),
+      maskPngBytes: maskPngBytes,
+      markupPngBytes: markupPngBytes,
+    );
+
+    if (awaitCompletion) {
+      await runFuture;
+    } else {
+      unawaited(runFuture);
+    }
+    return taskId;
+  }
+
+  Future<void> _executeTask({
+    required TaskRecord task,
+    required ApiProfile profile,
+    required String model,
+    required List<({Uint8List bytes, String mimeType})> inputImages,
+    Uint8List? maskPngBytes,
+    Uint8List? markupPngBytes,
+  }) async {
+    final cancelToken = CancelToken();
+    _activeCancels[task.id] = cancelToken;
+    final settings = ref.read(settingsProvider);
+    final imageStore = ref.read(imageStoreProvider);
+    final startedAt = task.startedAt ?? DateTime.now().millisecondsSinceEpoch;
+
+    try {
+      final result = await ProviderRegistry.generateImage(
+        GenerateImageRequest(
+          profile: profile,
+          model: model,
+          prompt: task.prompt,
+          params: task.params,
+          inputImages: inputImages,
+          maskPngBytes: maskPngBytes,
+          markupPngBytes: markupPngBytes,
+          cancelToken: cancelToken,
+          onPartialImage: (bytes, mime) async {
+            final partialId = await imageStore.saveBytes(bytes, mimeType: mime);
+            await _updateTask(
+              task.id,
+              (cur) => cur.copyWith(partialPreviewImageId: partialId),
+            );
+          },
+          onAsyncJobEnqueued: (job) async {
+            await _updateTask(
+              task.id,
+              (cur) => cur.copyWith(asyncJob: job),
+            );
+          },
+        ),
+        settings,
+      );
+
+      await _finishTaskSuccess(task.id, startedAt, result);
+    } on DioException catch (e) {
+      final msg = CancelToken.isCancel(e)
+          ? '已取消生成'
+          : (e.type == DioExceptionType.connectionTimeout ||
+                  e.type == DioExceptionType.receiveTimeout)
+              ? '请求超时，请检查网络或适当调大配置中的超时时间'
+              : '网络请求失败：${e.message ?? e.type.name}';
+      await _finishTaskError(task.id, startedAt, msg, null, notify: !CancelToken.isCancel(e));
+    } on ProviderApiException catch (e) {
+      await _finishTaskError(task.id, startedAt, e.message, e.rawPayload);
+    } catch (e) {
+      await _finishTaskError(task.id, startedAt, e.toString(), null);
+    } finally {
+      _activeCancels.remove(task.id);
+      await _syncKeepAlive();
+    }
+  }
+
+  Future<void> _resumeAsyncTask(TaskRecord task) async {
+    final job = task.asyncJob;
+    if (job == null) return;
+    final settings = ref.read(settingsProvider);
+    final profile = settings.profileById(job.profileId ?? task.apiProfileId) ??
+        settings.activeProfile;
+    final cancelToken = CancelToken();
+    _activeCancels[task.id] = cancelToken;
+    final startedAt = task.startedAt ?? task.createdAt;
+
+    try {
+      final result = await ProviderRegistry.resumeAsyncJob(
+        job: job,
+        profile: profile,
+        settings: settings,
+        outputFormat: task.params.outputFormat,
+        cancelToken: cancelToken,
+      );
+      await _finishTaskSuccess(task.id, startedAt, result);
+    } catch (e) {
+      await _finishTaskError(task.id, startedAt, '恢复异步任务失败：$e', null);
+    } finally {
+      _activeCancels.remove(task.id);
+      await _syncKeepAlive();
+    }
+  }
+
+  Future<void> _finishTaskSuccess(
+    String taskId,
+    int startedAt,
+    GenerateImageResult result,
+  ) async {
+    final imageStore = ref.read(imageStoreProvider);
+    final settings = ref.read(settingsProvider);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final elapsedMs = (now - startedAt).clamp(0, 86400000);
+
+    final outputIds = <String>[];
+    final dimsMap = <String, ImageDimensions>{};
+    final revised = <String?>[];
+    String? firstPath;
+
+    for (final img in result.images) {
+      final id = await imageStore.saveBytes(img.bytes, mimeType: img.mimeType);
+      outputIds.add(id);
+      revised.add(img.revisedPrompt);
+      final dims = ImageUtils.decodeDimensions(img.bytes, mimeType: img.mimeType);
+      if (dims != null) {
+        dimsMap[id] = ImageDimensions(dims.width, dims.height);
+      }
+      final filePath = await imageStore.getFilePath(id);
+      firstPath ??= filePath;
+
+      if (settings.autoSaveToGallery && filePath != null && !filePath.endsWith('.svg')) {
+        try {
+          await Gal.putImage(filePath, album: 'AIDrawPlayground');
+        } catch (_) {}
+      }
+    }
+
+    TaskRecord? updatedTask;
+    await _updateTask(taskId, (cur) {
+      updatedTask = cur.copyWith(
+        status: TaskStatus.done,
+        finishedAt: now,
+        elapsedMs: elapsedMs,
+        outputImageIds: outputIds,
+        imageDimensions: dimsMap,
+        revisedPrompts: revised,
+        actualParams: result.actualParams,
+        searchSources: result.searchSources,
+        clearPartialPreview: true,
+        clearAsyncJob: true,
+        clearError: true,
+      );
+      return updatedTask!;
+    });
+
+    if (updatedTask != null) {
+      await ref.read(notificationServiceProvider).showGenerationSuccess(
+            taskId: taskId,
+            prompt: updatedTask!.prompt,
+            imageCount: outputIds.length,
+            policy: settings.notificationPolicy,
+            previewImageFilePath: firstPath,
+            elapsedMs: elapsedMs,
+          );
+    }
+  }
+
+  Future<void> _finishTaskError(
+    String taskId,
+    int startedAt,
+    String error,
+    String? rawPayload, {
+    bool notify = true,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final elapsedMs = (now - startedAt).clamp(0, 86400000);
+    TaskRecord? updatedTask;
+
+    await _updateTask(taskId, (cur) {
+      updatedTask = cur.copyWith(
+        status: TaskStatus.error,
+        finishedAt: now,
+        elapsedMs: elapsedMs,
+        error: error,
+        rawErrorPayload: rawPayload,
+        clearAsyncJob: true,
+      );
+      return updatedTask!;
+    });
+
+    if (notify && updatedTask != null) {
+      await ref.read(notificationServiceProvider).showGenerationFailure(
+            taskId: taskId,
+            prompt: updatedTask!.prompt,
+            errorMessage: error,
+            policy: ref.read(settingsProvider).notificationPolicy,
+          );
+    }
+  }
+
+  Future<void> cancelTask(String taskId) async {
+    final token = _activeCancels[taskId];
+    if (token != null && !token.isCancelled) {
+      token.cancel('用户取消');
+    } else {
+      await _updateTask(
+        taskId,
+        (cur) => cur.copyWith(
+          status: TaskStatus.error,
+          error: '已取消生成',
+          finishedAt: DateTime.now().millisecondsSinceEpoch,
+          clearAsyncJob: true,
+        ),
+      );
+      await _syncKeepAlive();
+    }
+  }
+
+  Future<String> retryTask(TaskRecord task) async {
+    final settings = ref.read(settingsProvider);
+    final imageStore = ref.read(imageStoreProvider);
+    final profile = settings.profileById(task.apiProfileId) ?? settings.activeProfile;
+
+    final drafts = <InputImageDraft>[];
+    for (var i = 0; i < task.inputImageIds.length; i++) {
+      final id = task.inputImageIds[i];
+      final bytes = await imageStore.readBytes(id);
+      if (bytes == null) continue;
+      Uint8List? mask;
+      Uint8List? markup;
+      if (i == 0 && task.maskImageId != null) {
+        mask = await imageStore.readBytes(task.maskImageId!);
+      }
+      if (i == 0 && task.markupImageId != null) {
+        markup = await imageStore.readBytes(task.markupImageId!);
+      }
+      drafts.add(
+        InputImageDraft(
+          id: id,
+          bytes: bytes,
+          mimeType: ImageUtils.detectMimeFromBytes(bytes),
+          maskPngBytes: mask,
+          markupPngBytes: markup,
+        ),
+      );
+    }
+
+    return submitSingleTask(
+      prompt: task.prompt,
+      params: task.params,
+      profile: profile,
+      overrideModel: task.apiModel,
+      inputDrafts: drafts,
+    );
+  }
+
+  Future<void> toggleFavorite(String taskId) async {
+    await _updateTask(taskId, (cur) => cur.copyWith(favorite: !cur.favorite));
+  }
+
+  Future<void> toggleTaskCollection(String taskId, String collectionId) async {
+    await _updateTask(taskId, (cur) {
+      final ids = [...cur.favoriteCollectionIds];
+      if (ids.contains(collectionId)) {
+        ids.remove(collectionId);
+      } else {
+        ids.add(collectionId);
+      }
+      return cur.copyWith(
+        favoriteCollectionIds: ids,
+        favorite: ids.isNotEmpty ? true : cur.favorite,
+      );
+    });
+  }
+
+  Future<void> createCollection(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    final col = FavoriteCollection(
+      id: _uuid.v4(),
+      name: trimmed,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await ref.read(localDatabaseProvider).putFavoriteCollection(col);
+    state = state.copyWith(collections: [...state.collections, col]);
+  }
+
+  Future<void> deleteCollection(String id) async {
+    await ref.read(localDatabaseProvider).deleteFavoriteCollection(id);
+    final nextCols = state.collections.where((c) => c.id != id).toList();
+    final nextFilter = state.filterMode == 'col:$id' ? 'all' : state.filterMode;
+    state = state.copyWith(collections: nextCols, filterMode: nextFilter);
+  }
+
+  Future<void> deleteTask(String taskId) async {
+    _activeCancels[taskId]?.cancel('已删除');
+    _activeCancels.remove(taskId);
+    final target = state.tasks.where((t) => t.id == taskId).firstOrNull;
+    await ref.read(localDatabaseProvider).deleteTask(taskId);
+    final remaining = state.tasks.where((t) => t.id != taskId).toList();
+    state = state.copyWith(tasks: remaining);
+
+    if (target != null) {
+      final candidates = <String>{
+        ...target.outputImageIds,
+        ...target.inputImageIds,
+        if (target.maskImageId != null) target.maskImageId!,
+        if (target.markupImageId != null) target.markupImageId!,
+        if (target.partialPreviewImageId != null) target.partialPreviewImageId!,
+      };
+      final stillUsed = <String>{};
+      for (final t in remaining) {
+        stillUsed.addAll(t.outputImageIds);
+        stillUsed.addAll(t.inputImageIds);
+        if (t.maskImageId != null) stillUsed.add(t.maskImageId!);
+        if (t.markupImageId != null) stillUsed.add(t.markupImageId!);
+        if (t.partialPreviewImageId != null) stillUsed.add(t.partialPreviewImageId!);
+      }
+      await ref.read(imageStoreProvider).deleteIfUnreferenced(candidates, stillUsed);
+    }
+    await _syncKeepAlive();
+  }
+
+  Future<void> _updateTask(
+    String taskId,
+    TaskRecord Function(TaskRecord current) updater,
+  ) async {
+    TaskRecord? modified;
+    final nextList = state.tasks.map((t) {
+      if (t.id != taskId) return t;
+      modified = updater(t);
+      return modified!;
+    }).toList();
+    if (modified != null) {
+      state = state.copyWith(tasks: nextList);
+      await ref.read(localDatabaseProvider).putTask(modified!);
+    }
+  }
+}
+
+final tasksProvider = NotifierProvider<TasksNotifier, TasksState>(
+  TasksNotifier.new,
+);

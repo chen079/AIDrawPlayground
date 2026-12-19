@@ -1,0 +1,451 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gal/gal.dart';
+import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../domain/image_utils.dart';
+import '../../domain/size_utils.dart';
+import '../../models/task_models.dart';
+import '../../state/services_provider.dart';
+import '../../state/tasks_controller.dart';
+import '../widgets/stored_image_view.dart';
+import 'lightbox_screen.dart';
+
+/// 任务详情弹窗：展示多张结果图、实际参数、改写提示词、搜索来源、原始报错与收藏夹归类
+class TaskDetailSheet extends ConsumerWidget {
+  final String taskId;
+
+  const TaskDetailSheet({super.key, required this.taskId});
+
+  static Future<void> show(BuildContext context, String taskId) {
+    return showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.85,
+        minChildSize: 0.45,
+        maxChildSize: 0.96,
+        builder: (_, controller) => _TaskDetailContent(
+          taskId: taskId,
+          scrollController: controller,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return _TaskDetailContent(taskId: taskId, scrollController: ScrollController());
+  }
+}
+
+class _TaskDetailContent extends ConsumerWidget {
+  final String taskId;
+  final ScrollController scrollController;
+
+  const _TaskDetailContent({
+    required this.taskId,
+    required this.scrollController,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tasksState = ref.watch(tasksProvider);
+    final task = tasksState.tasks.where((t) => t.id == taskId).firstOrNull;
+    if (task == null) {
+      return const Center(child: Text('任务已删除'));
+    }
+
+    final theme = Theme.of(context);
+    final timeStr = DateFormat('yyyy-MM-dd HH:mm:ss')
+        .format(DateTime.fromMillisecondsSinceEpoch(task.createdAt));
+
+    return ListView(
+      controller: scrollController,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+      children: [
+        Center(
+          child: Container(
+            width: 38,
+            height: 4,
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '任务详情',
+                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            IconButton(
+              onPressed: () => ref.read(tasksProvider.notifier).toggleFavorite(task.id),
+              icon: Icon(
+                task.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
+                color: task.favorite ? Colors.amber : null,
+              ),
+            ),
+            if (task.outputImageIds.isNotEmpty)
+              IconButton(
+                tooltip: '全部保存到相册',
+                onPressed: () => _saveAll(context, ref, task),
+                icon: const Icon(Icons.download_rounded),
+              ),
+            if (task.outputImageIds.isNotEmpty)
+              IconButton(
+                tooltip: '分享',
+                onPressed: () => _shareAll(ref, task),
+                icon: const Icon(Icons.share_rounded),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+
+        // 生成结果图网格
+        if (task.outputImageIds.isNotEmpty)
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: task.outputImageIds.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: task.outputImageIds.length == 1 ? 1 : 2,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 8,
+              childAspectRatio: 1,
+            ),
+            itemBuilder: (context, idx) {
+              final imgId = task.outputImageIds[idx];
+              final dims = task.imageDimensions[imgId];
+              return GestureDetector(
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => LightboxScreen(
+                      imageIds: task.outputImageIds,
+                      initialIndex: idx,
+                      title: task.prompt,
+                    ),
+                  ),
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    StoredImageView(
+                      imageId: imgId,
+                      fit: BoxFit.cover,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    if (dims != null)
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.65),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${SizeUtils.formatAspectRatioBadge(dims.width, dims.height)}  ${dims.width}×${dims.height}',
+                            style: const TextStyle(color: Colors.white, fontSize: 11),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+
+        if (task.status == TaskStatus.error && task.error != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.errorContainer.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.colorScheme.error.withValues(alpha: 0.4)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '错误信息',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.error,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                SelectableText(task.error!, style: theme.textTheme.bodySmall),
+                if (task.rawErrorPayload != null && task.rawErrorPayload!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('查看原始接口响应', style: TextStyle(fontSize: 12)),
+                    children: [
+                      SelectableText(
+                        task.rawErrorPayload!,
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+
+        const SizedBox(height: 14),
+        _SectionHeader(
+          title: '提示词',
+          trailing: TextButton.icon(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: task.prompt));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('已复制提示词')),
+              );
+            },
+            icon: const Icon(Icons.copy_rounded, size: 14),
+            label: const Text('复制'),
+          ),
+        ),
+        SelectableText(task.prompt, style: theme.textTheme.bodyMedium),
+
+        // 改写后的提示词
+        if (task.revisedPrompts.any((e) => e != null && e.trim().isNotEmpty)) ...[
+          const SizedBox(height: 12),
+          const _SectionHeader(title: '模型改写提示词'),
+          for (final rp in task.revisedPrompts.whereType<String>().where((e) => e.trim().isNotEmpty))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: SelectableText(
+                rp,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
+
+        // 参考图预览
+        if (task.inputImageIds.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const _SectionHeader(title: '输入参考图'),
+          SizedBox(
+            height: 76,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: task.inputImageIds.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) => GestureDetector(
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => LightboxScreen(
+                      imageIds: task.inputImageIds,
+                      initialIndex: idx,
+                    ),
+                  ),
+                ),
+                child: StoredImageView(
+                  imageId: task.inputImageIds[idx],
+                  width: 76,
+                  height: 76,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ),
+        ],
+
+        // 参数明细
+        const SizedBox(height: 14),
+        const _SectionHeader(title: '生成参数'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            _ParamBadge('配置', task.apiProfileName ?? '-'),
+            _ParamBadge('模型', task.apiModel ?? '-'),
+            _ParamBadge('尺寸', task.params.aspectRatio ?? task.params.size),
+            if (task.params.resolution != null) _ParamBadge('分辨率', task.params.resolution!),
+            _ParamBadge('质量', task.params.quality),
+            _ParamBadge('格式', task.params.outputFormat.toUpperCase()),
+            if (task.elapsedMs != null)
+              _ParamBadge('耗时', '${(task.elapsedMs! / 1000).toStringAsFixed(1)}s'),
+            _ParamBadge('时间', timeStr),
+          ],
+        ),
+
+        // 收藏夹归类
+        if (tasksState.collections.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          const _SectionHeader(title: '收藏夹'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final col in tasksState.collections)
+                FilterChip(
+                  label: Text(col.name),
+                  selected: task.favoriteCollectionIds.contains(col.id),
+                  onSelected: (_) => ref
+                      .read(tasksProvider.notifier)
+                      .toggleTaskCollection(task.id, col.id),
+                ),
+            ],
+          ),
+        ],
+
+        // Google Search / Image Search 来源
+        if (task.searchSources.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          const _SectionHeader(title: '搜索来源 (Grounding)'),
+          for (final src in task.searchSources)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.public_rounded, size: 18),
+              title: Text(src.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(src.domain ?? src.uri, maxLines: 1),
+              onTap: () => launchUrl(Uri.parse(src.uri), mode: LaunchMode.externalApplication),
+            ),
+        ],
+
+        const SizedBox(height: 20),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  ref.read(composerProvider.notifier).setPrompt(task.prompt);
+                  ref.read(composerProvider.notifier).updateParams(task.params);
+                  ref.read(composerProvider.notifier).setExpanded(true);
+                  Navigator.of(context).pop();
+                },
+                icon: const Icon(Icons.edit_rounded, size: 18),
+                label: const Text('复用参数'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            if (task.outputImageIds.isNotEmpty)
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final firstId = task.outputImageIds.first;
+                    final bytes = await ref.read(imageStoreProvider).readBytes(firstId);
+                    if (bytes != null) {
+                      ref.read(composerProvider.notifier).addInputImage(
+                            InputImageDraft(
+                              id: firstId,
+                              bytes: bytes,
+                              mimeType: ImageUtils.detectMimeFromBytes(bytes),
+                            ),
+                          );
+                      ref.read(composerProvider.notifier).setExpanded(true);
+                    }
+                    if (context.mounted) Navigator.of(context).pop();
+                  },
+                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  label: const Text('继续编辑'),
+                ),
+              ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () {
+                  ref.read(tasksProvider.notifier).retryTask(task);
+                  Navigator.of(context).pop();
+                },
+                icon: const Icon(Icons.replay_rounded, size: 18),
+                label: const Text('重新生成'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _saveAll(BuildContext context, WidgetRef ref, TaskRecord task) async {
+    final store = ref.read(imageStoreProvider);
+    var saved = 0;
+    for (final id in task.outputImageIds) {
+      final path = await store.getFilePath(id);
+      if (path != null && !path.toLowerCase().endsWith('.svg')) {
+        try {
+          await Gal.putImage(path, album: 'AIDrawPlayground');
+          saved++;
+        } catch (_) {}
+      }
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已保存 $saved 张图片到系统相册')),
+      );
+    }
+  }
+
+  Future<void> _shareAll(WidgetRef ref, TaskRecord task) async {
+    final store = ref.read(imageStoreProvider);
+    final files = <XFile>[];
+    for (final id in task.outputImageIds) {
+      final path = await store.getFilePath(id);
+      if (path != null) files.add(XFile(path));
+    }
+    if (files.isEmpty) return;
+    await SharePlus.instance.share(ShareParams(files: files, text: task.prompt));
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final String title;
+  final Widget? trailing;
+
+  const _SectionHeader({required this.title, this.trailing});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(
+          title,
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+        ),
+        const Spacer(),
+        ?trailing,
+      ],
+    );
+  }
+}
+
+class _ParamBadge extends StatelessWidget {
+  final String k;
+  final String v;
+
+  const _ParamBadge(this.k, this.v);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text('$k: $v', style: theme.textTheme.labelSmall),
+    );
+  }
+}

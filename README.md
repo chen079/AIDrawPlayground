@@ -1,0 +1,117 @@
+<div align="center">
+
+# AI Draw Playground
+
+**基于 Flutter 的 Android 优先 AI 图像生成与编辑客户端**
+
+[![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=flat-square&logo=flutter&logoColor=white)](https://flutter.dev/)
+[![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
+[![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
+
+支持 **GPT Image**、**Google Gemini（Nano Banana 2 / Pro / 3）**、**xAI Grok Imagine**、**字节跳动 Seedream**、**New API**、**sub2api（异步）**、**fal.ai** 与 **自定义 HTTP 服务商**。<br>
+专为 Android 原生体验打造：支持 **前台服务防断联保活**、**生成完成大图通知**、**参考图编辑**、**局部遮罩**、**画板标注**、**Agent 多轮创作** 与 **本地 SQLite 画廊**。
+
+</div>
+
+---
+
+## ✨ 核心特性
+
+- **Android 优先的后台保活（防绘图断联）**
+  - 绘图或 Agent 多轮生成开始时，自动启动 Android 原生 `ForegroundService`（`foregroundServiceType="dataSync"`），通知栏实时展示运行中的任务数与已耗时。
+  - 通过原生 Kotlin `MethodChannel` 在生成期间持有 `PARTIAL_WAKE_LOCK` 与 `WIFI_MODE_FULL_LOW_LATENCY`，防止切后台或息屏进入 Doze 模式导致长连接 / SSE 流式生图中断。
+  - 所有任务结束后自动停止前台服务并释放锁，零待机耗电；设置页内置「后台保活诊断」，一键引导开启通知权限与忽略电池优化。
+  - 针对异步队列接口（`fal.ai`、`sub2api-async`、自定义异步服务商），任务 ID 持久化在本地 SQLite 中，即便进程被系统回收或网络重连，重新打开应用也会自动继续轮询并取回成品图。
+- **生成完成富媒体通知**
+  - 基于 `flutter_local_notifications` 实现独立通知渠道（完成 / 失败），适配 Android 13+ 运行时通知权限。
+  - 绘图完成后直接在通知栏以 `BigPictureStyle` 展示生成图片缩略图与耗时，点击通知直达对应任务详情页。
+  - 支持灵活策略：始终通知 / 仅在后台时通知 / 关闭。
+- **多模型、多服务商与自定义 HTTP 接入**
+  - 内置支持 OpenAI / OpenAI 兼容（Images API & Responses API）、Google Gemini（含流式思考图预览、Google Search / Image Search Grounding、Nano Banana 3 硬遮罩与 SVG 分层）、xAI Grok、字节跳动 Seedream、New API、sub2api（异步）及 fal.ai。
+  - 兼容 `gpt_image_playground` 的自定义 HTTP 服务商 JSON 模板（`$profile.*`、`$prompt`、`$params.*`、`$inputImages.*`、同步响应与异步轮询），支持一键拉取服务商模型列表。
+- **从生成到精修**
+  - 支持多张参考图（相册多选 / 相机拍照 / 画廊图片复用）。
+  - 内置触控友好的 **局部遮罩编辑器（Mask Editor）** 与 **自由画板标注（Sketch Board）**，自动适配 OpenAI Alpha 透明洞遮罩与 Gemini Nano Banana 3 二值遮罩格式。
+  - 支持流式生图预览（SSE）、多提示词批量提交（并发或排队）、多收藏夹分类、全屏双指缩放灯箱（`photo_view`）、一键保存到 Android 系统相册（`Pictures/AIDrawPlayground`）与系统分享。
+- **Agent 多轮创作**
+  - 支持自然语言多轮对话生图与连续修图，自动衔接上下文参考图，可选配独立文本 LLM 进行提示词规划，生成结果同步归档至本地画廊。
+- **本地存储与数据备份**
+  - 所有任务、配置、收藏夹与 Agent 对话保存在本机 SQLite，图片按 SHA-256 内容寻址去重存储，支持完整 ZIP 备份导出与导入恢复。
+
+---
+
+## 🛠️ 技术栈与核心三方库
+
+本项目遵循“优先复用成熟开源库，不重复造轮子”原则：
+
+| 模块 | 使用的开源库 |
+|------|--------------|
+| 状态管理 | [`flutter_riverpod`](https://pub.dev/packages/flutter_riverpod) |
+| 网络请求 / SSE 流式 / Multipart | [`dio`](https://pub.dev/packages/dio) |
+| Android 前台服务保活 | [`flutter_foreground_task`](https://pub.dev/packages/flutter_foreground_task) + 原生 Kotlin WakeLock / WifiLock |
+| 本地通知（支持大图预览） | [`flutter_local_notifications`](https://pub.dev/packages/flutter_local_notifications) + [`permission_handler`](https://pub.dev/packages/permission_handler) |
+| 本地数据库与存储 | [`sqflite`](https://pub.dev/packages/sqflite), [`sqflite_common_ffi`](https://pub.dev/packages/sqflite_common_ffi), [`path_provider`](https://pub.dev/packages/path_provider), [`crypto`](https://pub.dev/packages/crypto) |
+| 相册读写 / 分享 / 预览 | [`image_picker`](https://pub.dev/packages/image_picker), [`gal`](https://pub.dev/packages/gal), [`photo_view`](https://pub.dev/packages/photo_view), [`share_plus`](https://pub.dev/packages/share_plus) |
+| 图像处理与渲染 | [`image`](https://pub.dev/packages/image), [`flutter_svg`](https://pub.dev/packages/flutter_svg), [`flutter_markdown_plus`](https://pub.dev/packages/flutter_markdown_plus) |
+| 备份与屏幕常亮 | [`archive`](https://pub.dev/packages/archive), [`file_picker`](https://pub.dev/packages/file_picker), [`wakelock_plus`](https://pub.dev/packages/wakelock_plus) |
+
+---
+
+## 🚀 本地开发与构建
+
+### 环境要求
+
+- Flutter SDK `3.44+`（Dart `3.12+`）
+- Android SDK（API 24+，推荐 Android Studio / JDK 17+）
+
+### 运行与测试
+
+```bash
+# 安装依赖
+flutter pub get
+
+# 静态分析
+flutter analyze
+
+# 运行单元与组件测试
+flutter test
+
+# 在连接的 Android 设备上运行
+flutter run
+```
+
+### 构建 Android APK
+
+```bash
+# Debug APK
+flutter build apk --debug
+
+# Release APK（按 ABI 分包以减小体积）
+flutter build apk --release --split-per-abi
+```
+
+构建产物位于 `build/app/outputs/flutter-apk/`。
+
+---
+
+## ⚙️ Android 后台保活建议
+
+为确保在使用高耗时模型（如 4K / 多图 / 复杂推理生图）切出应用或锁屏时不断联，建议首次安装后进入应用内 **「设置 → Android 原生后台保活与通知」**：
+
+1. 点击 **「通知权限」** 授权通知，以便显示前台保活状态与成图预览通知。
+2. 点击 **「忽略电池优化」**，避免国产 ROM / Android Doze 强行挂起后台网络。
+
+---
+
+## 🙏 致谢 (Acknowledgements)
+
+本项目的设计灵感、多服务商协议适配方案、参数规范与交互细节深度参考了以下优秀开源项目，特此诚挚致谢：
+
+- **[CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground)**（MIT License）—— 本项目的核心参考库，参考了其多服务商配置体系（OpenAI Images/Responses、Google Gemini Nano Banana、xAI Grok、字节跳动 Seedream、New API、sub2api-async、fal.ai 与自定义 HTTP 服务商模板）、移动端卡片与底部参数面板交互设计以及遮罩/画板/Agent 创作理念。
+- **[Flutter](https://flutter.dev/)** 及上述所有优秀的 Dart / Flutter 开源社区库维护者。
+
+---
+
+## 📄 License
+
+本项目基于 [MIT License](LICENSE) 开源。
