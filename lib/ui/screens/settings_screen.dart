@@ -10,12 +10,14 @@ import 'package:uuid/uuid.dart';
 import '../../domain/reference_presets.dart';
 import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
+import '../../models/image_host_config.dart';
 import '../../providers_api/provider_registry.dart';
 import '../../services/background_keepalive_service.dart';
 import '../../state/agent_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../theme/app_theme.dart';
+import 'image_host_settings_screen.dart';
 
 /// 现代化设置页：一键导入参考项目预置服务商、多配置管理、Android 后台保活诊断、备份恢复与致谢
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -578,6 +580,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const SizedBox(height: 12),
 
+          // 3.5 图床直链上传配置（Lsky Pro 等）
+          Card(
+            margin: EdgeInsets.zero,
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              leading: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.cloud_upload_outlined, size: 20),
+              ),
+              title: const Text(
+                '图床直链上传 (Lsky Pro 等)',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                settings.imageHost.isConfigured
+                    ? '已启用 · ${ImageHostTypes.displayName(settings.imageHost.type)}'
+                    : '未启用 · 适配不支持 Base64 图片上传的供应商',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const ImageHostSettingsScreen(),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
           // 4. 绘图与外观偏好
           _SectionCard(
             title: '绘图偏好与外观',
@@ -724,7 +763,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.1.1 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.2.0 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -754,7 +793,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.1.1',
+                  applicationVersion: '1.2.0',
                 ),
               ),
             ],

@@ -57,9 +57,10 @@ class FalImageProvider {
       'num_images': params.n,
       'output_format': params.outputFormat,
       if (isEdit)
-        'image_urls': req.inputImages
-            .map((e) => ImageUtils.bytesToDataUrl(e.bytes, mimeType: e.mimeType))
-            .toList(),
+        'image_urls': List.generate(
+          req.inputImages.length,
+          (i) => req.resolvedInputImageUri(i),
+        ),
     };
 
     if (family == ImageModelFamily.gemini || family == ImageModelFamily.grok) {
@@ -97,8 +98,8 @@ class FalImageProvider {
       if (params.quality != 'auto') input['quality'] = params.quality;
       if (params.background != 'auto') input['background'] = params.background;
       if (params.complexity != 'auto') input['reasoning_effort'] = params.complexity;
-      if (req.maskPngBytes != null) {
-        input['mask_url'] = ImageUtils.bytesToDataUrl(req.maskPngBytes!, mimeType: 'image/png');
+      if (req.resolvedMaskUri != null) {
+        input['mask_url'] = req.resolvedMaskUri;
       }
       if (req.markupPngBytes != null) {
         input['markup_image_url'] =

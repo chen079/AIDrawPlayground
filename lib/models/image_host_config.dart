@@ -1,0 +1,192 @@
+/// 支持的主流图床类型
+class ImageHostTypes {
+  static const String lskyPro = 'lsky-pro';
+  static const String chevereto = 'chevereto';
+  static const String smms = 'smms';
+  static const String imgbb = 'imgbb';
+  static const String easyImages = 'easy-images';
+  static const String cfImgBed = 'cf-imgbed';
+  static const String custom = 'custom';
+
+  static const List<String> all = [
+    lskyPro,
+    chevereto,
+    smms,
+    imgbb,
+    easyImages,
+    cfImgBed,
+    custom,
+  ];
+
+  static String displayName(String type) {
+    switch (type) {
+      case lskyPro:
+        return 'Lsky Pro（兰空图床）';
+      case chevereto:
+        return 'Chevereto';
+      case smms:
+        return 'SM.MS';
+      case imgbb:
+        return 'ImgBB';
+      case easyImages:
+        return 'EasyImages（简单图床）';
+      case cfImgBed:
+        return 'Cloudflare ImgBed / Telegraph';
+      case custom:
+        return '自定义图床 (Multipart)';
+      default:
+        return type;
+    }
+  }
+
+  static String defaultBaseUrl(String type) {
+    switch (type) {
+      case smms:
+        return 'https://sm.ms/api/v2/upload';
+      case imgbb:
+        return 'https://api.imgbb.com/1/upload';
+      case lskyPro:
+        return 'https://your-lsky-domain.com';
+      case chevereto:
+        return 'https://your-chevereto-domain.com';
+      case easyImages:
+        return 'https://your-easyimages-domain.com';
+      case cfImgBed:
+        return 'https://your-imgbed.pages.dev';
+      case custom:
+      default:
+        return '';
+    }
+  }
+
+  static String defaultFieldName(String type) {
+    switch (type) {
+      case chevereto:
+        return 'source';
+      case smms:
+        return 'smfile';
+      case imgbb:
+      case easyImages:
+        return 'image';
+      case lskyPro:
+      case cfImgBed:
+      case custom:
+      default:
+        return 'file';
+    }
+  }
+
+  static String defaultResponseUrlPath(String type) {
+    switch (type) {
+      case lskyPro:
+        return 'data.links.url';
+      case chevereto:
+        return 'image.url';
+      case smms:
+      case imgbb:
+        return 'data.url';
+      case easyImages:
+        return 'url';
+      case cfImgBed:
+        return '0.src';
+      case custom:
+      default:
+        return 'data.url';
+    }
+  }
+}
+
+class ImageHostConfig {
+  final bool enabled;
+  final String type;
+  final String baseUrl;
+  final String token;
+  /// Lsky Pro 可选储存策略 ID
+  final String strategyId;
+  /// 自定义图床文件字段名（如 file / image / source）
+  final String customFileField;
+  /// 自定义图床鉴权请求头名（如 Authorization / X-API-Key）
+  final String customAuthHeader;
+  /// 自定义图床鉴权前缀（如 `Bearer `，可留空）
+  final String customAuthPrefix;
+  /// 自定义图床响应 JSON 直链路径（如 `data.links.url`）
+  final String customResponseUrlPath;
+  /// 开启后，对支持 URL 的服务商（APIMart / Grok / Seedream / fal / Responses）优先发送图床直链，替代大体积 Base64
+  final bool preferUrlOverBase64;
+
+  const ImageHostConfig({
+    this.enabled = false,
+    this.type = ImageHostTypes.lskyPro,
+    this.baseUrl = '',
+    this.token = '',
+    this.strategyId = '',
+    this.customFileField = 'file',
+    this.customAuthHeader = 'Authorization',
+    this.customAuthPrefix = 'Bearer ',
+    this.customResponseUrlPath = 'data.url',
+    this.preferUrlOverBase64 = true,
+  });
+
+  bool get isConfigured {
+    if (!enabled) return false;
+    if (type == ImageHostTypes.smms || type == ImageHostTypes.imgbb) {
+      return token.trim().isNotEmpty;
+    }
+    return baseUrl.trim().isNotEmpty;
+  }
+
+  ImageHostConfig copyWith({
+    bool? enabled,
+    String? type,
+    String? baseUrl,
+    String? token,
+    String? strategyId,
+    String? customFileField,
+    String? customAuthHeader,
+    String? customAuthPrefix,
+    String? customResponseUrlPath,
+    bool? preferUrlOverBase64,
+  }) {
+    return ImageHostConfig(
+      enabled: enabled ?? this.enabled,
+      type: type ?? this.type,
+      baseUrl: baseUrl ?? this.baseUrl,
+      token: token ?? this.token,
+      strategyId: strategyId ?? this.strategyId,
+      customFileField: customFileField ?? this.customFileField,
+      customAuthHeader: customAuthHeader ?? this.customAuthHeader,
+      customAuthPrefix: customAuthPrefix ?? this.customAuthPrefix,
+      customResponseUrlPath:
+          customResponseUrlPath ?? this.customResponseUrlPath,
+      preferUrlOverBase64: preferUrlOverBase64 ?? this.preferUrlOverBase64,
+    );
+  }
+
+  factory ImageHostConfig.fromJson(Map<String, dynamic> json) {
+    return ImageHostConfig(
+      enabled: json['enabled'] as bool? ?? false,
+      type: json['type'] as String? ?? ImageHostTypes.lskyPro,
+      baseUrl: json['baseUrl'] as String? ?? '',
+      token: json['token'] as String? ?? '',
+      strategyId: json['strategyId'] as String? ?? '',
+      customFileField: json['customFileField'] as String? ?? 'file',
+      customAuthHeader: json['customAuthHeader'] as String? ?? 'Authorization',
+      customAuthPrefix: json['customAuthPrefix'] as String? ?? 'Bearer ',
+      customResponseUrlPath: json['customResponseUrlPath'] as String? ?? 'data.url',
+      preferUrlOverBase64: json['preferUrlOverBase64'] as bool? ?? true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'type': type,
+        'baseUrl': baseUrl,
+        'token': token,
+        'strategyId': strategyId,
+        'customFileField': customFileField,
+        'customAuthHeader': customAuthHeader,
+        'customAuthPrefix': customAuthPrefix,
+        'customResponseUrlPath': customResponseUrlPath,
+        'preferUrlOverBase64': preferUrlOverBase64,
+      };
+}

@@ -36,9 +36,10 @@ class CompatImageProvider {
       if (params.background != 'auto') 'background': params.background,
       if (req.profile.responseFormatB64Json) 'response_format': 'b64_json',
       if (req.inputImages.isNotEmpty)
-        'image': req.inputImages
-            .map((e) => ImageUtils.bytesToDataUrl(e.bytes, mimeType: e.mimeType))
-            .toList(),
+        'image': List.generate(
+          req.inputImages.length,
+          (i) => req.resolvedInputImageUri(i),
+        ),
     };
 
     final n = params.n.clamp(1, 10);
@@ -97,12 +98,13 @@ class CompatImageProvider {
     };
 
     if (isEdit) {
-      final urls = req.inputImages
-          .map((e) => {
-                'type': 'image_url',
-                'url': ImageUtils.bytesToDataUrl(e.bytes, mimeType: e.mimeType),
-              })
-          .toList();
+      final urls = List.generate(
+        req.inputImages.length,
+        (i) => {
+          'type': 'image_url',
+          'url': req.resolvedInputImageUri(i),
+        },
+      );
       if (urls.length == 1) {
         body['image'] = urls.first;
       } else {

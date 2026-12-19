@@ -338,10 +338,10 @@ class OpenAIImageProvider {
 
     final content = <Map<String, dynamic>>[
       {'type': 'input_text', 'text': req.prompt},
-      for (final img in req.inputImages)
+      for (var i = 0; i < req.inputImages.length; i++)
         {
           'type': 'input_image',
-          'image_url': ImageUtils.bytesToDataUrl(img.bytes, mimeType: img.mimeType),
+          'image_url': req.resolvedInputImageUri(i),
         },
     ];
 
@@ -357,9 +357,9 @@ class OpenAIImageProvider {
       if (params.background != 'auto') 'background': params.background,
       if (stream && params.outputFormat != 'gif')
         'partial_images': req.profile.streamPartialImages,
-      if (req.maskPngBytes != null)
+      if (req.resolvedMaskUri != null)
         'input_image_mask': {
-          'image_url': ImageUtils.bytesToDataUrl(req.maskPngBytes!, mimeType: 'image/png'),
+          'image_url': req.resolvedMaskUri,
         },
     };
 

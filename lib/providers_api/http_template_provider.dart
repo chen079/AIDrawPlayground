@@ -45,16 +45,20 @@ class HttpTemplateImageProvider {
       },
       'inputImages': {
         if (req.inputImages.isNotEmpty)
-          'dataUrls': req.inputImages
-              .map((e) => ImageUtils.bytesToDataUrl(e.bytes, mimeType: e.mimeType))
-              .toList(),
+          'dataUrls': List.generate(
+            req.inputImages.length,
+            (i) => req.resolvedInputImageUri(i),
+          ),
+        if (req.inputImageUrls.whereType<String>().where((u) => u.isNotEmpty).isNotEmpty)
+          'urls': req.inputImageUrls.whereType<String>().where((u) => u.isNotEmpty).toList(),
         if (req.inputImages.isNotEmpty)
           'base64': req.inputImages.map((e) => base64Encode(e.bytes)).toList(),
         'count': req.inputImages.length,
       },
       'mask': {
-        if (req.maskPngBytes != null)
-          'dataUrl': ImageUtils.bytesToDataUrl(req.maskPngBytes!, mimeType: 'image/png'),
+        if (req.resolvedMaskUri != null) 'dataUrl': req.resolvedMaskUri,
+        if (req.maskImageUrl != null && req.maskImageUrl!.isNotEmpty)
+          'url': req.maskImageUrl,
       },
     };
   }

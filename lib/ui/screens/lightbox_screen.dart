@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:gal/gal.dart';
@@ -32,6 +33,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
   late PageController _pageController;
   late int _currentIndex;
   bool _saving = false;
+  bool _uploading = false;
 
   @override
   void initState() {
@@ -86,6 +88,41 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
     );
   }
 
+  Future<void> _uploadToImageHost() async {
+    if (_uploading) return;
+    final cfg = ref.read(settingsProvider).imageHost;
+    if (!cfg.isConfigured) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先在「设置 → 图床直链上传」中启用并配置图床')),
+      );
+      return;
+    }
+    setState(() => _uploading = true);
+    try {
+      final bytes = await ref.read(imageStoreProvider).readBytes(_currentImageId);
+      if (bytes == null) throw Exception('本地图片不存在');
+      final url = await ref.read(imageHostServiceProvider).uploadImage(
+            config: cfg,
+            bytes: bytes,
+            mimeType: ImageUtils.detectMimeFromBytes(bytes),
+          );
+      await Clipboard.setData(ClipboardData(text: url));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已上传图床并复制直链：$url')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('上传图床失败：$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
   Future<void> _useAsReference() async {
     final bytes = await ref.read(imageStoreProvider).readBytes(_currentImageId);
     if (bytes == null) return;
@@ -120,6 +157,17 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
           style: const TextStyle(color: Colors.white, fontSize: 16),
         ),
         actions: [
+          IconButton(
+            onPressed: _uploading ? null : _uploadToImageHost,
+            tooltip: '上传图床复制直链',
+            icon: _uploading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.cloud_upload_outlined),
+          ),
           IconButton(
             onPressed: _useAsReference,
             tooltip: '设为参考图',

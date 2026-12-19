@@ -292,6 +292,30 @@ class TasksNotifier extends Notifier<TasksState> {
     final startedAt = task.startedAt ?? DateTime.now().millisecondsSinceEpoch;
 
     try {
+      // 如果启用了图床，自动将参考图（与遮罩图）上传获取公网直链，供不支持 Base64 或偏好 URL 的服务商使用
+      final inputImageUrls = <String?>[];
+      String? maskImageUrl;
+      if (settings.imageHost.isConfigured) {
+        final hostService = ref.read(imageHostServiceProvider);
+        for (final img in inputImages) {
+          final url = await hostService.uploadImage(
+            config: settings.imageHost,
+            bytes: img.bytes,
+            mimeType: img.mimeType,
+            cancelToken: cancelToken,
+          );
+          inputImageUrls.add(url);
+        }
+        if (maskPngBytes != null) {
+          maskImageUrl = await hostService.uploadImage(
+            config: settings.imageHost,
+            bytes: maskPngBytes,
+            mimeType: 'image/png',
+            cancelToken: cancelToken,
+          );
+        }
+      }
+
       final result = await ProviderRegistry.generateImage(
         GenerateImageRequest(
           profile: profile,
@@ -299,8 +323,11 @@ class TasksNotifier extends Notifier<TasksState> {
           prompt: task.prompt,
           params: task.params,
           inputImages: inputImages,
+          inputImageUrls: inputImageUrls,
           maskPngBytes: maskPngBytes,
+          maskImageUrl: maskImageUrl,
           markupPngBytes: markupPngBytes,
+          preferHostedUrls: settings.imageHost.preferUrlOverBase64,
           cancelToken: cancelToken,
           onPartialImage: (bytes, mime) async {
             final partialId = await imageStore.saveBytes(bytes, mimeType: mime);

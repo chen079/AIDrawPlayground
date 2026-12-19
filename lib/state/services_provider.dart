@@ -4,6 +4,7 @@ import '../models/api_profile.dart';
 import '../models/app_settings.dart';
 import '../models/task_models.dart';
 import '../services/background_keepalive_service.dart';
+import '../services/image_host_service.dart';
 import '../services/notification_service.dart';
 import '../storage/backup_service.dart';
 import '../storage/image_store.dart';
@@ -26,6 +27,10 @@ final backupServiceProvider = Provider<BackupService>((ref) {
 
 final keepAliveServiceProvider = Provider<BackgroundKeepAliveService>((ref) {
   return BackgroundKeepAliveService();
+});
+
+final imageHostServiceProvider = Provider<ImageHostService>((ref) {
+  return ImageHostService();
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {

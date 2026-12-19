@@ -49,8 +49,12 @@ class GenerateImageRequest {
   final String prompt;
   final TaskParams params;
   final List<({Uint8List bytes, String mimeType})> inputImages;
+  /// 与 inputImages 对齐的图床公网直链列表（启用图床时由任务执行器自动上传填充）
+  final List<String?> inputImageUrls;
   final Uint8List? maskPngBytes;
+  final String? maskImageUrl;
   final Uint8List? markupPngBytes;
+  final bool preferHostedUrls;
   final CancelToken cancelToken;
   final void Function(Uint8List bytes, String mimeType)? onPartialImage;
   final void Function(AsyncJobInfo job)? onAsyncJobEnqueued;
@@ -61,12 +65,33 @@ class GenerateImageRequest {
     required this.prompt,
     required this.params,
     this.inputImages = const [],
+    this.inputImageUrls = const [],
     this.maskPngBytes,
+    this.maskImageUrl,
     this.markupPngBytes,
+    this.preferHostedUrls = true,
     required this.cancelToken,
     this.onPartialImage,
     this.onAsyncJobEnqueued,
   });
+
+  /// 根据索引优先返回已上传的图床 HTTP 直链，否则回退为 Data URL
+  String resolvedInputImageUri(int index) {
+    if (preferHostedUrls && index < inputImageUrls.length) {
+      final hosted = inputImageUrls[index];
+      if (hosted != null && hosted.isNotEmpty) return hosted;
+    }
+    final img = inputImages[index];
+    return ImageUtils.bytesToDataUrl(img.bytes, mimeType: img.mimeType);
+  }
+
+  String? get resolvedMaskUri {
+    if (preferHostedUrls && maskImageUrl != null && maskImageUrl!.isNotEmpty) {
+      return maskImageUrl;
+    }
+    if (maskPngBytes == null) return null;
+    return ImageUtils.bytesToDataUrl(maskPngBytes!, mimeType: 'image/png');
+  }
 }
 
 class ProviderHttpHelper {

@@ -29,8 +29,11 @@
   - 绘图完成后直接在通知栏以 `BigPictureStyle` 展示生成图片缩略图与耗时，点击通知直达对应任务详情页。
   - 支持灵活策略：始终通知 / 仅在后台时通知 / 关闭。
 - **多模型、多服务商与自定义 HTTP 接入**
-  - 内置支持 OpenAI / OpenAI 兼容（Images API & Responses API）、Google Gemini（含流式思考图预览、Google Search / Image Search Grounding、Nano Banana 3 硬遮罩与 SVG 分层）、xAI Grok、字节跳动 Seedream、New API、sub2api（异步）及 fal.ai。
-  - 兼容 `gpt_image_playground` 的自定义 HTTP 服务商 JSON 模板（`$profile.*`、`$prompt`、`$params.*`、`$inputImages.*`、同步响应与异步轮询），支持一键拉取服务商模型列表。
+  - 内置支持 OpenAI / OpenAI 兼容（Images API & Responses API）、Google Gemini（含流式思考图预览、Google Search / Image Search Grounding、Nano Banana 3 硬遮罩与 SVG 分层）、xAI Grok、字节跳动 Seedream、New API、sub2api（异步）及 fal.ai；提供一键导入预置服务商模板（APIMart、摸鱼 AI、JuCodex、MaruCode、Sublyx 等）。
+  - 兼容 `gpt_image_playground` 的自定义 HTTP 服务商 JSON 模板（支持 `modelOverrides`、`$profile.*`、`$prompt`、`$params.*`、`$inputImages.*`、同步响应与异步轮询），支持一键拉取服务商模型列表。
+- **图床 API 自动上传获取直链**
+  - 内置适配 **Lsky Pro（兰空图床）**、**Chevereto**、**SM.MS**、**ImgBB**、**EasyImages（简单图床）**、**Cloudflare ImgBed / Telegraph** 及 **自定义 Multipart 图床**。
+  - 启用后，编辑参考图/遮罩时自动上传获取公网 HTTP 直链（按 SHA-256 自动缓存去重），完美适配不支持直接传 Base64 图片的供应商；同时支持在图片灯箱中一键上传成品图并复制直链。
 - **从生成到精修**
   - 支持多张参考图（相册多选 / 相机拍照 / 画廊图片复用）。
   - 内置触控友好的 **局部遮罩编辑器（Mask Editor）** 与 **自由画板标注（Sketch Board）**，自动适配 OpenAI Alpha 透明洞遮罩与 Gemini Nano Banana 3 二值遮罩格式。

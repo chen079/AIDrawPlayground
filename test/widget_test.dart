@@ -12,11 +12,13 @@ import 'package:ai_draw_playground/domain/reference_presets.dart';
 import 'package:ai_draw_playground/domain/size_utils.dart';
 import 'package:ai_draw_playground/main.dart';
 import 'package:ai_draw_playground/models/api_profile.dart';
+import 'package:ai_draw_playground/models/image_host_config.dart';
 import 'package:ai_draw_playground/models/task_models.dart';
 import 'package:ai_draw_playground/providers_api/http_template_provider.dart';
 import 'package:ai_draw_playground/providers_api/openai_provider.dart';
 import 'package:ai_draw_playground/providers_api/provider_types.dart';
 import 'package:ai_draw_playground/providers_api/sse_parser.dart';
+import 'package:ai_draw_playground/services/image_host_service.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
 
 void main() {
@@ -193,6 +195,70 @@ void main() {
       expect(grokResolved.submit.body?['resolution'], r'$resolution.lower');
 
       expect(ReferenceProviderPresets.allPresets.length, greaterThanOrEqualTo(10));
+    });
+
+    test('resolves image host endpoints and extracts direct URLs for Lsky Pro & others', () {
+      const lsky = ImageHostConfig(
+        enabled: true,
+        type: ImageHostTypes.lskyPro,
+        baseUrl: 'https://img.demo.test',
+        token: 'abc',
+      );
+      expect(
+        ImageHostService.resolveUploadEndpoint(lsky),
+        'https://img.demo.test/api/v1/upload',
+      );
+      expect(
+        ImageHostService.extractDirectUrl(
+          lsky,
+          {
+            'status': true,
+            'data': {
+              'links': {'url': 'https://img.demo.test/i/2026/12/a.png'},
+            },
+          },
+          'https://img.demo.test/api/v1/upload',
+        ),
+        'https://img.demo.test/i/2026/12/a.png',
+      );
+
+      const cf = ImageHostConfig(
+        enabled: true,
+        type: ImageHostTypes.cfImgBed,
+        baseUrl: 'https://bed.pages.dev',
+        token: 'secret',
+      );
+      expect(
+        ImageHostService.resolveUploadEndpoint(cf),
+        'https://bed.pages.dev/upload?authCode=secret',
+      );
+      expect(
+        ImageHostService.extractDirectUrl(
+          cf,
+          [
+            {'src': '/file/demo.png'},
+          ],
+          'https://bed.pages.dev/upload',
+        ),
+        'https://bed.pages.dev/file/demo.png',
+      );
+
+      const custom = ImageHostConfig(
+        enabled: true,
+        type: ImageHostTypes.custom,
+        baseUrl: 'https://up.test/v2',
+        customResponseUrlPath: 'result.direct',
+      );
+      expect(
+        ImageHostService.extractDirectUrl(
+          custom,
+          {
+            'result': {'direct': 'https://cdn.up.test/1.webp'},
+          },
+          'https://up.test/v2',
+        ),
+        'https://cdn.up.test/1.webp',
+      );
     });
 
     test('parses JSON SSE stream chunks', () async {

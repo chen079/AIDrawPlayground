@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../domain/reference_presets.dart';
 import 'api_profile.dart';
+import 'image_host_config.dart';
 
 enum NotificationPolicy {
   always,
@@ -34,6 +35,7 @@ class AppSettings {
   final bool batchConcurrent;
   final int batchConcurrency;
   final bool autoSaveToGallery;
+  final ImageHostConfig imageHost;
   final String? agentTextProfileId;
   final String? agentImageProfileId;
 
@@ -51,6 +53,7 @@ class AppSettings {
     this.batchConcurrent = true,
     this.batchConcurrency = 2,
     this.autoSaveToGallery = false,
+    this.imageHost = const ImageHostConfig(),
     this.agentTextProfileId,
     this.agentImageProfileId,
   });
@@ -105,6 +108,7 @@ class AppSettings {
     bool? batchConcurrent,
     int? batchConcurrency,
     bool? autoSaveToGallery,
+    ImageHostConfig? imageHost,
     String? agentTextProfileId,
     bool clearAgentTextProfile = false,
     String? agentImageProfileId,
@@ -126,6 +130,7 @@ class AppSettings {
       batchConcurrent: batchConcurrent ?? this.batchConcurrent,
       batchConcurrency: (batchConcurrency ?? this.batchConcurrency).clamp(1, 6),
       autoSaveToGallery: autoSaveToGallery ?? this.autoSaveToGallery,
+      imageHost: imageHost ?? this.imageHost,
       agentTextProfileId: clearAgentTextProfile
           ? null
           : (agentTextProfileId ?? this.agentTextProfileId),
@@ -178,6 +183,11 @@ class AppSettings {
       batchConcurrent: json['batchConcurrent'] as bool? ?? true,
       batchConcurrency: (json['batchConcurrency'] as num?)?.toInt().clamp(1, 6) ?? 2,
       autoSaveToGallery: json['autoSaveToGallery'] as bool? ?? false,
+      imageHost: json['imageHost'] is Map
+          ? ImageHostConfig.fromJson(
+              Map<String, dynamic>.from(json['imageHost'] as Map),
+            )
+          : const ImageHostConfig(),
       agentTextProfileId: json['agentTextProfileId'] as String?,
       agentImageProfileId: json['agentImageProfileId'] as String?,
     );
@@ -197,6 +207,7 @@ class AppSettings {
         'batchConcurrent': batchConcurrent,
         'batchConcurrency': batchConcurrency,
         'autoSaveToGallery': autoSaveToGallery,
+        'imageHost': imageHost.toJson(),
         if (agentTextProfileId != null) 'agentTextProfileId': agentTextProfileId,
         if (agentImageProfileId != null) 'agentImageProfileId': agentImageProfileId,
       };
