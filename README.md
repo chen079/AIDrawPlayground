@@ -35,7 +35,7 @@
   - 内置适配 **Lsky Pro（兰空图床）**、**Chevereto**、**SM.MS**、**ImgBB**、**EasyImages（简单图床）**、**Cloudflare ImgBed / Telegraph** 及 **自定义 Multipart 图床**。
   - 启用后，编辑参考图/遮罩时自动上传获取公网 HTTP 直链（按 SHA-256 自动缓存去重），完美适配不支持直接传 Base64 图片的供应商；同时支持在图片灯箱中一键上传成品图并复制直链。
 - **从生成到精修**
-  - 支持多张参考图（相册多选 / 相机拍照 / 画廊图片复用）。
+  - 支持多张参考图（相册多选 / 相机拍照 / 画廊图片复用 / **系统相册单选或多选图片直接分享到本应用**）。
   - 内置触控友好的 **局部遮罩编辑器（Mask Editor）** 与 **自由画板标注（Sketch Board）**，自动适配 OpenAI Alpha 透明洞遮罩与 Gemini Nano Banana 3 二值遮罩格式。
   - 支持流式生图预览（SSE）、多提示词批量提交（并发或排队）、多收藏夹分类、全屏双指缩放灯箱（`photo_view`）、一键保存到 Android 系统相册（`Pictures/AIDrawPlayground`）与系统分享。
 - **Agent 多轮创作**

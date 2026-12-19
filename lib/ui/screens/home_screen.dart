@@ -29,6 +29,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   bool _showSearch = false;
   final TextEditingController _searchCtrl = TextEditingController();
   StreamSubscription<String>? _notifTapSub;
+  StreamSubscription<List<String>>? _shareSub;
 
   @override
   void initState() {
@@ -54,6 +55,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       setState(() => _tabIndex = 0);
       TaskDetailSheet.show(context, taskId);
     });
+
+    // 监听从系统相册等应用分享进来的单张/多张参考图
+    final shareService = ref.read(shareIntentServiceProvider);
+    _shareSub = shareService.onSharedImagePaths.listen(_importSharedImages);
+    final initialShared = await shareService.initAndConsumeInitial();
+    if (initialShared.isNotEmpty) {
+      await _importSharedImages(initialShared);
+    }
+  }
+
+  Future<void> _importSharedImages(List<String> paths) async {
+    final drafts =
+        await ref.read(shareIntentServiceProvider).loadDraftsFromPaths(paths);
+    if (drafts.isEmpty || !mounted) return;
+    final notifier = ref.read(composerProvider.notifier);
+    final before = ref.read(composerProvider).inputImages.length;
+    for (final d in drafts) {
+      notifier.addInputImage(d);
+    }
+    final added = ref.read(composerProvider).inputImages.length - before;
+    setState(() => _tabIndex = 0);
+    if (added > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已添加 $added 张分享图片作为参考图')),
+      );
+    }
   }
 
   @override
@@ -66,6 +93,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _notifTapSub?.cancel();
+    _shareSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }

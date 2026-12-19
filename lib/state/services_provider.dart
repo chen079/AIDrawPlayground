@@ -6,6 +6,7 @@ import '../models/task_models.dart';
 import '../services/background_keepalive_service.dart';
 import '../services/image_host_service.dart';
 import '../services/notification_service.dart';
+import '../services/share_intent_service.dart';
 import '../storage/backup_service.dart';
 import '../storage/image_store.dart';
 import '../storage/local_database.dart';
@@ -35,6 +36,12 @@ final imageHostServiceProvider = Provider<ImageHostService>((ref) {
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
   final service = NotificationService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
+final shareIntentServiceProvider = Provider<ShareIntentService>((ref) {
+  final service = ShareIntentService();
   ref.onDispose(service.dispose);
   return service;
 });

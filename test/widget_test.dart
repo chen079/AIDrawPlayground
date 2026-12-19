@@ -19,6 +19,7 @@ import 'package:ai_draw_playground/providers_api/openai_provider.dart';
 import 'package:ai_draw_playground/providers_api/provider_types.dart';
 import 'package:ai_draw_playground/providers_api/sse_parser.dart';
 import 'package:ai_draw_playground/services/image_host_service.dart';
+import 'package:ai_draw_playground/services/share_intent_service.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
 
 void main() {
@@ -312,6 +313,18 @@ void main() {
         final cleared = await svc2.clearCache();
         expect(cleared, 1);
         expect(await svc2.cachedUrlCount(), 0);
+
+        // 验证系统分享临时图片读取与自动清理
+        final shareFile = File(p.join(tmpDir.path, 'shared.png'));
+        final tinyPng = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+        );
+        await shareFile.writeAsBytes(tinyPng);
+        final shareSvc = ShareIntentService();
+        final drafts = await shareSvc.loadDraftsFromPaths([shareFile.path]);
+        expect(drafts.length, 1);
+        expect(drafts.first.mimeType, 'image/png');
+        expect(await shareFile.exists(), isFalse);
       } finally {
         await db.close();
         await tmpDir.delete(recursive: true);
