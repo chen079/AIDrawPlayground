@@ -52,6 +52,7 @@ app.*.map.json
 # Android / Gradle
 /android/local.properties
 /android/.gradle/
+/android/build/
 /android/captures/
 /android/gradlew
 /android/gradlew.bat
