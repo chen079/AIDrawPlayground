@@ -67,7 +67,7 @@ class CompatImageProvider {
           rawPayload: jsonEncode(resp.data),
         );
       }
-      return OpenAIImageProvider.parseImagesJsonPayload(resp.data, dio, mime, req.cancelToken);
+      return OpenAIImageProvider.parseOrPollImagesPayload(resp.data, dio, mime, req);
     }
 
     if (n <= 1) return callOne();
@@ -130,11 +130,11 @@ class CompatImageProvider {
         rawPayload: jsonEncode(resp.data),
       );
     }
-    return OpenAIImageProvider.parseImagesJsonPayload(
+    return OpenAIImageProvider.parseOrPollImagesPayload(
       resp.data,
       dio,
       'image/jpeg',
-      req.cancelToken,
+      req,
     );
   }
 

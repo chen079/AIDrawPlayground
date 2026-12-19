@@ -404,6 +404,41 @@ class CustomProviderDefinition {
       ),
     ),
   );
+
+  /// 兼容 OpenAI Images / APIMart 等接口返回 `data.0.task_id` 时的自动异步轮询协议
+  static const CustomProviderDefinition openAiCompatAsyncTask =
+      CustomProviderDefinition(
+    id: 'openai-compat-async-task',
+    name: 'OpenAI Images 异步任务',
+    submit: CustomProviderSubmitMapping(
+      path: 'images/generations',
+      taskIdPath: 'data.0.task_id',
+    ),
+    poll: CustomProviderPollMapping(
+      path: 'tasks/{task_id}',
+      method: 'GET',
+      intervalSeconds: 4,
+      statusPath: 'data.status',
+      successValues: ['completed', 'succeeded', 'success', 'COMPLETED', 'SUCCESS'],
+      failureValues: ['failed', 'cancelled', 'error', 'FAILED', 'FAILURE'],
+      errorPath: 'data.error.message',
+      result: CustomProviderResultMapping(
+        imageUrlPaths: [
+          'data.result.images.*.url',
+          'data.result.images.*.url.*',
+          'data.result.data.*.url',
+          'result.data.*.url',
+          'data.*.url',
+        ],
+        b64JsonPaths: [
+          'data.result.images.*.b64_json',
+          'data.result.data.*.b64_json',
+          'result.data.*.b64_json',
+          'data.*.b64_json',
+        ],
+      ),
+    ),
+  );
 }
 
 class ApiProfile {

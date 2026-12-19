@@ -5,6 +5,8 @@ import '../domain/image_utils.dart';
 import '../domain/model_catalog.dart';
 import '../domain/size_utils.dart';
 import '../models/api_profile.dart';
+import '../models/task_models.dart';
+import 'http_template_provider.dart';
 import 'provider_types.dart';
 import 'sse_parser.dart';
 
@@ -181,10 +183,49 @@ class OpenAIImageProvider {
       }
       final text = await utf8.decoder.bind(body.stream).join();
       final decoded = jsonDecode(text);
-      return parseImagesJsonPayload(decoded, dio, mime, req.cancelToken);
+      return parseOrPollImagesPayload(decoded, dio, mime, req);
     }
 
-    return parseImagesJsonPayload(response.data, dio, mime, req.cancelToken);
+    return parseOrPollImagesPayload(response.data, dio, mime, req);
+  }
+
+  /// 检测兼容接口是否返回了异步任务 ID（如 APIMart 的 `data.0.task_id`），若是则自动轮询 `/tasks/{task_id}`
+  static String? extractAsyncTaskId(dynamic payload) {
+    final fromList = ProviderHttpHelper.getByPath(payload, 'data.0.task_id');
+    if (fromList is String && fromList.trim().isNotEmpty) return fromList.trim();
+    if (ProviderHttpHelper.getByPath(payload, 'data.object') == 'generation.task') {
+      final id = ProviderHttpHelper.getByPath(payload, 'data.id');
+      if (id is String && id.trim().isNotEmpty) return id.trim();
+    }
+    final topTaskId = ProviderHttpHelper.getByPath(payload, 'task_id');
+    if (topTaskId is String && topTaskId.trim().isNotEmpty) return topTaskId.trim();
+    return null;
+  }
+
+  static Future<GenerateImageResult> parseOrPollImagesPayload(
+    dynamic payload,
+    Dio dio,
+    String mime,
+    GenerateImageRequest req,
+  ) async {
+    final taskId = extractAsyncTaskId(payload);
+    if (taskId != null) {
+      req.onAsyncJobEnqueued?.call(
+        AsyncJobInfo(
+          kind: 'openai_task',
+          taskId: taskId,
+          profileId: req.profile.id,
+        ),
+      );
+      return HttpTemplateImageProvider.pollTask(
+        profile: req.profile,
+        poll: CustomProviderDefinition.openAiCompatAsyncTask.poll!,
+        taskId: taskId,
+        fallbackMime: mime,
+        cancelToken: req.cancelToken,
+      );
+    }
+    return parseImagesJsonPayload(payload, dio, mime, req.cancelToken);
   }
 
   static Future<GenerateImageResult> _parseImagesSseStream(

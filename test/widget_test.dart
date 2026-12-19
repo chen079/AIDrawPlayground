@@ -13,6 +13,7 @@ import 'package:ai_draw_playground/main.dart';
 import 'package:ai_draw_playground/models/api_profile.dart';
 import 'package:ai_draw_playground/models/task_models.dart';
 import 'package:ai_draw_playground/providers_api/http_template_provider.dart';
+import 'package:ai_draw_playground/providers_api/openai_provider.dart';
 import 'package:ai_draw_playground/providers_api/provider_types.dart';
 import 'package:ai_draw_playground/providers_api/sse_parser.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
@@ -143,6 +144,41 @@ void main() {
         null,
       );
       expect(resolved, {'model': 'gpt-image-2', 'prompt': 'sunset', 'size': '1024x1024'});
+    });
+
+    test('detects async task_id and extracts APIMart/OpenAI async poll results', () {
+      final submitPayload = {
+        'code': 200,
+        'data': [
+          {'status': 'submitted', 'task_id': 'task_01MA7R6TA6A13RM383C5VNCTWR'},
+        ],
+      };
+      expect(
+        OpenAIImageProvider.extractAsyncTaskId(submitPayload),
+        'task_01MA7R6TA6A13RM383C5VNCTWR',
+      );
+
+      final pollPayloadArrayUrl = {
+        'code': 200,
+        'data': {
+          'status': 'completed',
+          'result': {
+            'images': [
+              {
+                'url': ['https://cdn.example.com/out1.png'],
+              },
+            ],
+          },
+        },
+      };
+      expect(
+        ProviderHttpHelper.getAllByPath(pollPayloadArrayUrl, 'data.result.images.*.url'),
+        ['https://cdn.example.com/out1.png'],
+      );
+      expect(
+        ProviderHttpHelper.getAllByPath(pollPayloadArrayUrl, 'data.result.images.*.url.*'),
+        ['https://cdn.example.com/out1.png'],
+      );
     });
 
     test('parses JSON SSE stream chunks', () async {

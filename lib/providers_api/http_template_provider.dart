@@ -224,9 +224,13 @@ class HttpTemplateImageProvider {
           ),
         );
         if ((resp.statusCode ?? 0) >= 200 && (resp.statusCode ?? 0) < 300) {
-          final statusText =
-              ProviderHttpHelper.getByPath(resp.data, poll.statusPath)?.toString() ?? '';
-          if (poll.successValues.contains(statusText)) {
+          final rawStatus = ProviderHttpHelper.getByPath(resp.data, poll.statusPath) ??
+              ProviderHttpHelper.getByPath(resp.data, 'status');
+          final statusText = rawStatus?.toString().trim() ?? '';
+          final statusLower = statusText.toLowerCase();
+          final isSuccess = poll.successValues.any((s) => s.toLowerCase() == statusLower);
+          final isFailure = poll.failureValues.any((s) => s.toLowerCase() == statusLower);
+          if (isSuccess) {
             return await _extractImagesFromPayload(
               resp.data,
               poll.result,
@@ -235,13 +239,15 @@ class HttpTemplateImageProvider {
               cancelToken,
             );
           }
-          if (poll.failureValues.contains(statusText)) {
-            final errVal = poll.errorPath != null
-                ? ProviderHttpHelper.getByPath(resp.data, poll.errorPath)?.toString()
-                : null;
+          if (isFailure) {
+            final errVal = (poll.errorPath != null
+                    ? ProviderHttpHelper.getByPath(resp.data, poll.errorPath)
+                    : null) ??
+                ProviderHttpHelper.getByPath(resp.data, 'data.fail_reason') ??
+                ProviderHttpHelper.getByPath(resp.data, 'error.message');
             throw ProviderApiException(
-              errVal?.trim().isNotEmpty == true
-                  ? errVal!
+              errVal?.toString().trim().isNotEmpty == true
+                  ? errVal.toString()
                   : '异步生成任务失败 (status=$statusText)',
               rawPayload: jsonEncode(resp.data),
             );

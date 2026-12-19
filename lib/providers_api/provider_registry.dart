@@ -71,6 +71,15 @@ class ProviderRegistry {
         cancelToken: cancelToken,
       );
     }
+    if (job.kind == 'openai_task') {
+      return HttpTemplateImageProvider.pollTask(
+        profile: profile,
+        poll: CustomProviderDefinition.openAiCompatAsyncTask.poll!,
+        taskId: job.taskId,
+        fallbackMime: ImageUtils.mimeFromExtension(outputFormat),
+        cancelToken: cancelToken,
+      );
+    }
     final def = settings.customProviderById(profile.provider);
     if (def?.poll == null) {
       throw ProviderApiException('服务商不支持异步轮询恢复');
