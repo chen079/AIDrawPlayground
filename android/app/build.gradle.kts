@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.chen079.ai_draw_playground"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
