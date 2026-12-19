@@ -8,10 +8,11 @@ import '../../domain/image_utils.dart';
 import '../../models/agent_models.dart';
 import '../../models/task_models.dart';
 import '../../state/agent_controller.dart';
+import '../theme/app_theme.dart';
 import '../widgets/stored_image_view.dart';
 import 'lightbox_screen.dart';
 
-/// Agent 多轮对话创作页：支持对话连续生图/改图，自动引用上一轮生成结果并同步至画廊
+/// 现代化 Agent 多轮对话创作页
 class AgentTab extends ConsumerStatefulWidget {
   const AgentTab({super.key});
 
@@ -123,21 +124,25 @@ class _AgentTabState extends ConsumerState<AgentTab> {
 
     return Column(
       children: [
-        // 顶部会话切换栏
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
           child: Row(
             children: [
               Expanded(
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                   onTap: _openConversationList,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: theme.cardColor.withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
                     child: Row(
                       children: [
-                        const Icon(Icons.forum_outlined, size: 17),
-                        const SizedBox(width: 6),
+                        const Icon(Icons.forum_outlined, size: 16),
+                        const SizedBox(width: 7),
                         Expanded(
                           child: Text(
                             conv?.title ?? '新对话',
@@ -152,7 +157,8 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                   ),
                 ),
               ),
-              IconButton(
+              const SizedBox(width: 8),
+              IconButton.filledTonal(
                 onPressed: () => ref.read(agentProvider.notifier).createNewConversation(),
                 tooltip: '新建对话',
                 icon: const Icon(Icons.add_rounded, size: 20),
@@ -160,42 +166,56 @@ class _AgentTabState extends ConsumerState<AgentTab> {
             ],
           ),
         ),
-        const Divider(height: 1),
 
-        // 消息流
         Expanded(
           child: (conv == null || conv.messages.isEmpty)
               ? Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(28),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.auto_awesome_rounded,
-                          size: 46,
-                          color: theme.colorScheme.primary.withValues(alpha: 0.75),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Agent 多轮绘图模式',
-                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '通过自然语言连续生成与迭代修改图片。生成的作品将自动同步到画廊，并支持 Android 后台防断联与完成通知。',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                    padding: const EdgeInsets.all(24),
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 340),
+                      padding: const EdgeInsets.all(22),
+                      decoration: BoxDecoration(
+                        color: theme.cardColor.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: theme.dividerColor),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 56,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              gradient: AppTheme.brandGradient,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: const Icon(Icons.auto_awesome_rounded,
+                                size: 28, color: Colors.white),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 14),
+                          Text(
+                            'Agent 多轮创作',
+                            style: theme.textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '像聊天一样连续生图与迭代修图，自动衔接上下文参考图，生成结果同步归档到画廊。',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                              height: 1.45,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 )
               : ListView.builder(
                   controller: _scrollCtrl,
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(14),
                   itemCount: conv.messages.length,
                   itemBuilder: (_, idx) {
                     final msg = conv.messages[idx];
@@ -204,18 +224,24 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
                       child: Container(
                         margin: const EdgeInsets.symmetric(vertical: 5),
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(13),
                         constraints: BoxConstraints(
                           maxWidth: MediaQuery.of(context).size.width * 0.86,
                         ),
                         decoration: BoxDecoration(
-                          color: isUser
-                              ? theme.colorScheme.primary.withValues(alpha: 0.2)
-                              : theme.cardColor,
-                          borderRadius: BorderRadius.circular(16),
+                          gradient: isUser
+                              ? LinearGradient(
+                                  colors: [
+                                    AppTheme.brandIndigo.withValues(alpha: 0.28),
+                                    AppTheme.brandViolet.withValues(alpha: 0.22),
+                                  ],
+                                )
+                              : null,
+                          color: isUser ? null : theme.cardColor,
+                          borderRadius: BorderRadius.circular(18),
                           border: Border.all(
                             color: isUser
-                                ? theme.colorScheme.primary.withValues(alpha: 0.4)
+                                ? AppTheme.brandIndigo.withValues(alpha: 0.45)
                                 : theme.dividerColor,
                           ),
                         ),
@@ -223,16 +249,13 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (msg.text.isNotEmpty)
-                              MarkdownBody(
-                                data: msg.text,
-                                selectable: true,
-                              ),
+                              MarkdownBody(data: msg.text, selectable: true),
                             if (msg.isStreaming) ...[
                               const SizedBox(height: 8),
                               const LinearProgressIndicator(minHeight: 2),
                             ],
                             if (msg.imageIds.isNotEmpty) ...[
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 10),
                               Wrap(
                                 spacing: 8,
                                 runSpacing: 8,
@@ -249,9 +272,9 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                                       ),
                                       child: StoredImageView(
                                         imageId: msg.imageIds[i],
-                                        width: 180,
-                                        height: 180,
-                                        borderRadius: BorderRadius.circular(12),
+                                        width: 185,
+                                        height: 185,
+                                        borderRadius: BorderRadius.circular(14),
                                       ),
                                     ),
                                 ],
@@ -265,7 +288,6 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                 ),
         ),
 
-        // 底部对话输入框
         Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
           decoration: BoxDecoration(
@@ -287,7 +309,7 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                       itemBuilder: (_, idx) => Stack(
                         children: [
                           ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.circular(10),
                             child: Image.memory(
                               _attachments[idx].bytes,
                               width: 54,
@@ -333,15 +355,23 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                     const SizedBox(width: 8),
                     agentState.isRunning
                         ? IconButton.filled(
-                            onPressed: () => ref.read(agentProvider.notifier).stopGeneration(),
+                            onPressed: () =>
+                                ref.read(agentProvider.notifier).stopGeneration(),
                             style: IconButton.styleFrom(
                               backgroundColor: theme.colorScheme.error,
                             ),
                             icon: const Icon(Icons.stop_rounded, color: Colors.white),
                           )
-                        : IconButton.filled(
-                            onPressed: _send,
-                            icon: const Icon(Icons.send_rounded),
+                        : Container(
+                            decoration: const BoxDecoration(
+                              gradient: AppTheme.buttonGradient,
+                              shape: BoxShape.circle,
+                            ),
+                            child: IconButton(
+                              onPressed: _send,
+                              icon: const Icon(Icons.send_rounded,
+                                  color: Colors.white, size: 20),
+                            ),
                           ),
                   ],
                 ),

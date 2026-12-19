@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../domain/reference_presets.dart';
 import 'api_profile.dart';
 
 enum NotificationPolicy {
@@ -83,6 +84,9 @@ class AppSettings {
     }
     for (final c in customProviders) {
       if (c.id == id) return c;
+    }
+    if (id == ReferenceProviderPresets.apimartProviderId) {
+      return ReferenceProviderPresets.apimartCustomProvider;
     }
     return null;
   }

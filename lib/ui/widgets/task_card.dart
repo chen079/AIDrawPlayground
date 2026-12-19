@@ -4,9 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/size_utils.dart';
 import '../../models/task_models.dart';
+import '../theme/app_theme.dart';
 import 'stored_image_view.dart';
 
-/// 参考参考项目移动端卡片布局：左侧圆角缩略图 + 尺寸比例徽标，右侧提示词、配置/模型标签与快捷操作
+/// 现代化画廊任务卡片：精致缩略图、渐变运行态描边、服务商色标与快捷操作条
 class TaskCard extends ConsumerStatefulWidget {
   final TaskRecord task;
   final VoidCallback onTapImage;
@@ -71,7 +72,9 @@ class _TaskCardState extends ConsumerState<TaskCard> {
         ? (DateTime.now().millisecondsSinceEpoch - (task.startedAt ?? task.createdAt))
         : (task.elapsedMs ?? 0);
     final sec = (ms / 1000).clamp(0, 86400);
-    if (sec < 60) return '${sec.toStringAsFixed(task.status == TaskStatus.running ? 0 : 1)}s';
+    if (sec < 60) {
+      return '${sec.toStringAsFixed(task.status == TaskStatus.running ? 0 : 1)}s';
+    }
     final m = sec ~/ 60;
     final s = (sec % 60).floor().toString().padLeft(2, '0');
     return '${m}m${s}s';
@@ -86,98 +89,148 @@ class _TaskCardState extends ConsumerState<TaskCard> {
     final ratioLabel = dims != null
         ? SizeUtils.formatAspectRatioBadge(dims.width, dims.height)
         : null;
+    final accent = AppTheme.providerColor(task.apiProvider);
+    final isRunning = task.status == TaskStatus.running;
+    final isError = task.status == TaskStatus.error;
 
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isRunning
+              ? AppTheme.brandIndigo.withValues(alpha: 0.65)
+              : isError
+                  ? theme.colorScheme.error.withValues(alpha: 0.45)
+                  : theme.dividerColor,
+          width: isRunning ? 1.3 : 1,
+        ),
+        boxShadow: theme.brightness == Brightness.dark
+            ? [
+                if (isRunning)
+                  BoxShadow(
+                    color: AppTheme.brandIndigo.withValues(alpha: 0.18),
+                    blurRadius: 16,
+                    spreadRadius: -2,
+                  ),
+              ]
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: widget.onTapCard,
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(11),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 左侧图片/进度预览区
+              // 左侧艺术缩略图区
               GestureDetector(
                 onTap: primaryId != null ? widget.onTapImage : widget.onTapCard,
                 child: SizedBox(
-                  width: 132,
-                  height: 132,
+                  width: 134,
+                  height: 134,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
                       if (primaryId != null)
-                        StoredImageView(
-                          imageId: primaryId,
-                          fit: BoxFit.cover,
-                          borderRadius: BorderRadius.circular(12),
+                        Hero(
+                          tag: 'task-img-${task.id}-$primaryId',
+                          child: StoredImageView(
+                            imageId: primaryId,
+                            fit: BoxFit.cover,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                         )
                       else
                         Container(
                           decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(14),
+                            gradient: isRunning
+                                ? LinearGradient(
+                                    colors: [
+                                      AppTheme.brandIndigo.withValues(alpha: 0.16),
+                                      AppTheme.brandViolet.withValues(alpha: 0.12),
+                                    ],
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                  )
+                                : null,
+                            color: isRunning
+                                ? null
+                                : theme.colorScheme.surfaceContainerHighest,
                           ),
                           child: Center(
-                            child: task.status == TaskStatus.running
+                            child: isRunning
                                 ? Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       const SizedBox(
-                                        width: 26,
-                                        height: 26,
-                                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                                        width: 28,
+                                        height: 28,
+                                        child: CircularProgressIndicator(strokeWidth: 2.6),
                                       ),
-                                      const SizedBox(height: 8),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        task.asyncJob != null ? '队列绘制中' : '生成中',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
                                       Text(
                                         _formatElapsed(),
-                                        style: theme.textTheme.labelSmall,
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: theme.colorScheme.primary,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
                                       ),
                                     ],
                                   )
-                                : Icon(
-                                    Icons.error_outline_rounded,
-                                    color: theme.colorScheme.error,
-                                    size: 32,
+                                : Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.error_outline_rounded,
+                                        color: theme.colorScheme.error,
+                                        size: 30,
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        '生成失败',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: theme.colorScheme.error,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                           ),
                         ),
 
-                      // 尺寸比例角标
+                      // 尺寸比例玻璃角标
                       if (dims != null)
                         Positioned(
                           top: 6,
                           left: 6,
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
                             decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.68),
-                              borderRadius: BorderRadius.circular(6),
+                              color: Colors.black.withValues(alpha: 0.66),
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.14),
+                                width: 0.5,
+                              ),
                             ),
                             child: Text(
                               '${ratioLabel ?? ''} ${dims.width}×${dims.height}'.trim(),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // 多图数量角标
-                      if (task.outputImageIds.length > 1)
-                        Positioned(
-                          bottom: 6,
-                          right: 6,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.72),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              '${task.outputImageIds.length} 张',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 10,
@@ -187,15 +240,45 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                           ),
                         ),
 
-                      // 流式预览进行中叠加层
-                      if (task.status == TaskStatus.running && primaryId != null)
+                      // 多图计数角标
+                      if (task.outputImageIds.length > 1)
+                        Positioned(
+                          bottom: 6,
+                          right: 6,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.collections_outlined,
+                                    size: 11, color: Colors.white),
+                                const SizedBox(width: 3),
+                                Text(
+                                  '${task.outputImageIds.length}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                      // 流式中间图状态角标
+                      if (isRunning && primaryId != null)
                         Positioned(
                           bottom: 6,
                           left: 6,
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                             decoration: BoxDecoration(
-                              color: theme.colorScheme.primary.withValues(alpha: 0.88),
+                              gradient: AppTheme.buttonGradient,
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Row(
@@ -209,10 +292,14 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                                     color: Colors.white,
                                   ),
                                 ),
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 5),
                                 Text(
-                                  '预览 ${_formatElapsed()}',
-                                  style: const TextStyle(color: Colors.white, fontSize: 10),
+                                  '流式 ${_formatElapsed()}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ],
                             ),
@@ -224,10 +311,10 @@ class _TaskCardState extends ConsumerState<TaskCard> {
               ),
               const SizedBox(width: 12),
 
-              // 右侧信息与操作
+              // 右侧提示词 + 元数据胶囊 + 操作图标
               Expanded(
                 child: SizedBox(
-                  height: 132,
+                  height: 134,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -241,23 +328,31 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      if (task.status == TaskStatus.error && task.error != null)
-                        Text(
-                          task.error!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.error,
+                      if (isError && task.error != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.errorContainer.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: Text(
+                            task.error!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.error,
+                              fontSize: 11,
+                            ),
                           ),
                         )
                       else
                         Wrap(
-                          spacing: 6,
+                          spacing: 5,
                           runSpacing: 4,
                           children: [
                             if (task.apiProfileName != null)
                               _MetaPill(
-                                icon: Icons.code_rounded,
+                                dotColor: accent,
                                 label: task.apiProfileName!,
                               ),
                             if (task.apiModel != null)
@@ -267,7 +362,7 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                               ),
                             if (task.status == TaskStatus.done && task.elapsedMs != null)
                               _MetaPill(
-                                icon: Icons.timer_outlined,
+                                icon: Icons.bolt_rounded,
                                 label: _formatElapsed(),
                               ),
                           ],
@@ -276,14 +371,15 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          if (task.status == TaskStatus.running)
-                            TextButton.icon(
+                          if (isRunning)
+                            FilledButton.tonalIcon(
                               onPressed: widget.onCancel,
-                              icon: const Icon(Icons.stop_circle_outlined, size: 16),
-                              label: const Text('停止'),
-                              style: TextButton.styleFrom(
+                              icon: const Icon(Icons.stop_rounded, size: 16),
+                              label: const Text('停止', style: TextStyle(fontSize: 12)),
+                              style: FilledButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
                                 foregroundColor: theme.colorScheme.error,
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
                               ),
                             )
                           else ...[
@@ -291,7 +387,7 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                               icon: task.favorite
                                   ? Icons.star_rounded
                                   : Icons.star_outline_rounded,
-                              color: task.favorite ? Colors.amber : null,
+                              color: task.favorite ? const Color(0xFFFBBF24) : null,
                               tooltip: '收藏',
                               onTap: widget.onToggleFavorite,
                             ),
@@ -302,7 +398,7 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                             ),
                             if (task.outputImageIds.isNotEmpty)
                               _ActionIcon(
-                                icon: Icons.edit_note_rounded,
+                                icon: Icons.auto_fix_high_rounded,
                                 tooltip: '作为参考图编辑',
                                 onTap: widget.onUseAsReference,
                               ),
@@ -327,26 +423,36 @@ class _TaskCardState extends ConsumerState<TaskCard> {
 }
 
 class _MetaPill extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
+  final Color? dotColor;
   final String label;
 
-  const _MetaPill({required this.icon, required this.label});
+  const _MetaPill({this.icon, this.dotColor, required this.label});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Container(
-      constraints: const BoxConstraints(maxWidth: 130),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      constraints: const BoxConstraints(maxWidth: 132),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(6),
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(7),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 11, color: theme.colorScheme.onSurfaceVariant),
-          const SizedBox(width: 3),
+          if (dotColor != null) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 4),
+          ] else if (icon != null) ...[
+            Icon(icon, size: 11, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(width: 3),
+          ],
           Flexible(
             child: Text(
               label,
@@ -382,7 +488,7 @@ class _ActionIcon extends StatelessWidget {
       visualDensity: VisualDensity.compact,
       iconSize: 19,
       padding: const EdgeInsets.all(6),
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
       icon: Icon(icon, color: color ?? Theme.of(context).colorScheme.onSurfaceVariant),
     );
   }

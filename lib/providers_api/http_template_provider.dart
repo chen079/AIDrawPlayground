@@ -20,9 +20,15 @@ class HttpTemplateImageProvider {
       },
       'prompt': req.prompt,
       'mode': req.inputImages.isNotEmpty ? 'image-to-image' : 'text-to-image',
+      if (params.resolution != null && params.resolution!.isNotEmpty)
+        'resolution': {
+          'upper': params.resolution!.toUpperCase(),
+          'lower': params.resolution!.toLowerCase(),
+        },
       'params': {
         'size': normalizedSize,
-        if (params.aspectRatio != null) 'aspect_ratio': params.aspectRatio,
+        if (params.aspectRatio != null && params.aspectRatio != 'auto')
+          'aspect_ratio': params.aspectRatio,
         if (params.resolution != null) 'resolution': params.resolution,
         if (params.quality != 'auto') 'quality': params.quality,
         if (params.complexity != 'auto') 'complexity': params.complexity,
@@ -31,6 +37,9 @@ class HttpTemplateImageProvider {
         if (params.moderation != 'auto') 'moderation': params.moderation,
         'n': params.n,
         if (params.background != 'auto') 'background': params.background,
+        if (params.watermark != null) 'watermark': params.watermark,
+        if (params.googleSearch) 'google_search': true,
+        if (params.imageSearch) 'image_search': true,
         if (params.outputFormat == 'gif') 'frame_count': params.frameCount,
         if (params.outputFormat == 'gif') 'frame_duration_ms': params.frameDurationMs,
       },
@@ -86,7 +95,10 @@ class HttpTemplateImageProvider {
   ) async {
     final dio = ProviderHttpHelper.createDio(req.profile.timeout);
     final isEdit = req.inputImages.isNotEmpty;
-    final mapping = (isEdit && def.editSubmit != null) ? def.editSubmit! : def.submit;
+    final resolved = def.resolveForModel(req.model);
+    final mapping =
+        (isEdit && resolved.editSubmit != null) ? resolved.editSubmit! : resolved.submit;
+    final pollMapping = resolved.poll;
     final ctx = _buildContext(req);
     final url = ProviderHttpHelper.buildUrl(req.profile.baseUrl, mapping.path);
     final headers = <String, dynamic>{
@@ -166,7 +178,7 @@ class HttpTemplateImageProvider {
     }
 
     final mime = ImageUtils.mimeFromExtension(req.params.outputFormat);
-    if (mapping.taskIdPath != null && def.poll != null) {
+    if (mapping.taskIdPath != null && pollMapping != null) {
       final taskId = ProviderHttpHelper.getByPath(resp.data, mapping.taskIdPath)?.toString().trim();
       if (taskId == null || taskId.isEmpty) {
         throw ProviderApiException(
@@ -179,7 +191,7 @@ class HttpTemplateImageProvider {
       );
       return pollTask(
         profile: req.profile,
-        poll: def.poll!,
+        poll: pollMapping,
         taskId: taskId,
         fallbackMime: mime,
         cancelToken: req.cancelToken,

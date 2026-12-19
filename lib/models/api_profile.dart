@@ -294,23 +294,144 @@ class CustomProviderModelListMapping {
       };
 }
 
-/// 自定义 HTTP 图像服务商配置，兼容 gpt_image_playground 的 schema
+class CustomProviderImageSize {
+  final String mode; // 'pixels' | 'aspect-ratio'
+  final List<String> ratios;
+  final List<String> resolutions;
+
+  const CustomProviderImageSize({
+    required this.mode,
+    this.ratios = const [],
+    this.resolutions = const [],
+  });
+
+  factory CustomProviderImageSize.fromJson(Map<String, dynamic> json) {
+    return CustomProviderImageSize(
+      mode: json['mode'] == 'aspect-ratio' ? 'aspect-ratio' : 'pixels',
+      ratios: (json['ratios'] as List?)?.whereType<String>().toList() ?? const [],
+      resolutions:
+          (json['resolutions'] as List?)?.whereType<String>().toList() ?? const [],
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode,
+        if (ratios.isNotEmpty) 'ratios': ratios,
+        if (resolutions.isNotEmpty) 'resolutions': resolutions,
+      };
+}
+
+class CustomProviderModelOverride {
+  final List<String> models;
+  final CustomProviderImageSize? imageSize;
+  final CustomProviderSubmitMapping submit;
+  final CustomProviderSubmitMapping? editSubmit;
+  final CustomProviderPollMapping? poll;
+
+  const CustomProviderModelOverride({
+    required this.models,
+    this.imageSize,
+    required this.submit,
+    this.editSubmit,
+    this.poll,
+  });
+
+  bool matchesModel(String model) {
+    final target = model.trim().toLowerCase();
+    for (final raw in models) {
+      final pattern = raw.trim().toLowerCase();
+      if (pattern.isEmpty) continue;
+      if (!pattern.contains('*')) {
+        if (target == pattern) return true;
+        continue;
+      }
+      final escaped = RegExp.escape(pattern).replaceAll(r'\*', '.*');
+      if (RegExp('^$escaped\$').hasMatch(target)) return true;
+    }
+    return false;
+  }
+
+  factory CustomProviderModelOverride.fromJson(Map<String, dynamic> json) {
+    return CustomProviderModelOverride(
+      models: (json['models'] as List?)?.whereType<String>().toList() ?? const [],
+      imageSize: json['imageSize'] is Map
+          ? CustomProviderImageSize.fromJson(
+              Map<String, dynamic>.from(json['imageSize'] as Map),
+            )
+          : null,
+      submit: CustomProviderSubmitMapping.fromJson(
+        json['submit'] is Map
+            ? Map<String, dynamic>.from(json['submit'] as Map)
+            : const {'path': 'images/generations'},
+      ),
+      editSubmit: json['editSubmit'] is Map
+          ? CustomProviderSubmitMapping.fromJson(
+              Map<String, dynamic>.from(json['editSubmit'] as Map),
+            )
+          : null,
+      poll: json['poll'] is Map
+          ? CustomProviderPollMapping.fromJson(
+              Map<String, dynamic>.from(json['poll'] as Map),
+            )
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'models': models,
+        if (imageSize != null) 'imageSize': imageSize!.toJson(),
+        'submit': submit.toJson(),
+        if (editSubmit != null) 'editSubmit': editSubmit!.toJson(),
+        if (poll != null) 'poll': poll!.toJson(),
+      };
+}
+
+/// 自定义 HTTP 图像服务商配置，完整兼容 gpt_image_playground 的 schema（含 modelOverrides）
 class CustomProviderDefinition {
   final String id;
   final String name;
   final CustomProviderModelListMapping? modelList;
+  final CustomProviderImageSize? imageSize;
   final CustomProviderSubmitMapping submit;
   final CustomProviderSubmitMapping? editSubmit;
   final CustomProviderPollMapping? poll;
+  final List<CustomProviderModelOverride> modelOverrides;
 
   const CustomProviderDefinition({
     required this.id,
     required this.name,
     this.modelList,
+    this.imageSize,
     required this.submit,
     this.editSubmit,
     this.poll,
+    this.modelOverrides = const [],
   });
+
+  /// 按模型 ID 顺序匹配 modelOverrides（支持 * 通配符），返回实际生效的映射
+  ({
+    CustomProviderSubmitMapping submit,
+    CustomProviderSubmitMapping? editSubmit,
+    CustomProviderPollMapping? poll,
+    CustomProviderImageSize? imageSize,
+  }) resolveForModel(String model) {
+    for (final ov in modelOverrides) {
+      if (ov.matchesModel(model)) {
+        return (
+          submit: ov.submit,
+          editSubmit: ov.editSubmit ?? editSubmit,
+          poll: ov.poll ?? poll,
+          imageSize: ov.imageSize ?? imageSize,
+        );
+      }
+    }
+    return (
+      submit: submit,
+      editSubmit: editSubmit,
+      poll: poll,
+      imageSize: imageSize,
+    );
+  }
 
   factory CustomProviderDefinition.fromJson(Map<String, dynamic> json) {
     return CustomProviderDefinition(
@@ -319,6 +440,10 @@ class CustomProviderDefinition {
       modelList: json['modelList'] is Map
           ? CustomProviderModelListMapping.fromJson(
               Map<String, dynamic>.from(json['modelList'] as Map))
+          : null,
+      imageSize: json['imageSize'] is Map
+          ? CustomProviderImageSize.fromJson(
+              Map<String, dynamic>.from(json['imageSize'] as Map))
           : null,
       submit: CustomProviderSubmitMapping.fromJson(
         json['submit'] is Map
@@ -333,6 +458,13 @@ class CustomProviderDefinition {
           ? CustomProviderPollMapping.fromJson(
               Map<String, dynamic>.from(json['poll'] as Map))
           : null,
+      modelOverrides: (json['modelOverrides'] as List?)
+              ?.whereType<Map>()
+              .map((e) => CustomProviderModelOverride.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ))
+              .toList() ??
+          const [],
     );
   }
 
@@ -341,9 +473,12 @@ class CustomProviderDefinition {
         'name': name,
         'template': 'http-image',
         if (modelList != null) 'modelList': modelList!.toJson(),
+        if (imageSize != null) 'imageSize': imageSize!.toJson(),
         'submit': submit.toJson(),
         if (editSubmit != null) 'editSubmit': editSubmit!.toJson(),
         if (poll != null) 'poll': poll!.toJson(),
+        if (modelOverrides.isNotEmpty)
+          'modelOverrides': modelOverrides.map((e) => e.toJson()).toList(),
       };
 
   /// 内置 sub2api（异步）模板定义

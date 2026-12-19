@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icon/app_icon.png" alt="AI Draw Playground" width="112" height="112" style="border-radius: 24px;" />
+
 # AI Draw Playground
 
 **基于 Flutter 的 Android 优先 AI 图像生成与编辑客户端**

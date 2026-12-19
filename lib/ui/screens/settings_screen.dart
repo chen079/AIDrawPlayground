@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../domain/reference_presets.dart';
 import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
 import '../../providers_api/provider_registry.dart';
@@ -14,10 +15,13 @@ import '../../services/background_keepalive_service.dart';
 import '../../state/agent_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
+import '../theme/app_theme.dart';
 
-/// 设置页：多供应商 API 配置、自定义 HTTP 供应商、Android 后台保活与通知诊断、备份恢复与开源致谢
+/// 现代化设置页：一键导入参考项目预置服务商、多配置管理、Android 后台保活诊断、备份恢复与致谢
 class SettingsScreen extends ConsumerStatefulWidget {
-  const SettingsScreen({super.key});
+  final bool autoOpenPresets;
+
+  const SettingsScreen({super.key, this.autoOpenPresets = false});
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -31,6 +35,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     _refreshDiagnostics();
+    if (widget.autoOpenPresets) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openPresetsSheet();
+      });
+    }
   }
 
   Future<void> _refreshDiagnostics() async {
@@ -38,7 +47,163 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (mounted) setState(() => _diagnostics = diag);
   }
 
-  Future<void> _openProfileEditor([ApiProfile? existing]) async {
+  Future<void> _openPresetsSheet() async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.82,
+        maxChildSize: 0.95,
+        builder: (_, sc) => ListView(
+          controller: sc,
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .onSurfaceVariant
+                      .withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            Text(
+              '预置服务商模板库',
+              style: Theme.of(context)
+                  .textTheme
+                  .titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '完整适配参考项目内置与预置服务商，一键导入后只需填入你的 API Key 即可开画。',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+            ),
+            const SizedBox(height: 14),
+            for (final preset in ReferenceProviderPresets.allPresets)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).cardColor,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Theme.of(context).dividerColor),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: AppTheme.providerColor(preset.provider),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              preset.name,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AppTheme.providerColor(preset.provider)
+                                  .withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              preset.badge,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.providerColor(preset.provider),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        preset.description,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              height: 1.4,
+                            ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          if (preset.websiteUrl != null)
+                            TextButton.icon(
+                              onPressed: () => launchUrl(
+                                Uri.parse(preset.websiteUrl!),
+                                mode: LaunchMode.externalApplication,
+                              ),
+                              icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                              label: const Text('官网', style: TextStyle(fontSize: 12)),
+                            ),
+                          const Spacer(),
+                          FilledButton.tonalIcon(
+                            onPressed: () async {
+                              if (preset.bundledCustomProvider != null) {
+                                await ref
+                                    .read(settingsProvider.notifier)
+                                    .upsertCustomProvider(
+                                      preset.bundledCustomProvider!,
+                                    );
+                              }
+                              final draft = preset.toApiProfile(_uuid.v4());
+                              if (!ctx.mounted) return;
+                              Navigator.of(ctx).pop();
+                              await _openProfileEditorImpl(
+                                existing: draft,
+                                isNewFromPreset: true,
+                              );
+                            },
+                            icon: const Icon(Icons.add_rounded, size: 16),
+                            label: const Text('添加并填 Key'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openProfileEditor([
+    ApiProfile? existing,
+  ]) async {
+    await _openProfileEditorImpl(existing: existing);
+  }
+
+  Future<void> _openProfileEditorImpl({
+    ApiProfile? existing,
+    bool isNewFromPreset = false,
+  }) async {
     final settings = ref.read(settingsProvider);
     final result = await Navigator.of(context).push<ApiProfile>(
       MaterialPageRoute(
@@ -52,27 +217,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 apiKey: '',
                 model: BuiltInProviders.defaultModel(BuiltInProviders.openai),
               ),
-          customProviders: settings.customProviders,
+          customProviders: [
+            ReferenceProviderPresets.apimartCustomProvider,
+            ...settings.customProviders
+                .where((c) => c.id != ReferenceProviderPresets.apimartProviderId),
+          ],
         ),
       ),
     );
     if (result != null) {
-      await ref
-          .read(settingsProvider.notifier)
-          .upsertProfile(result, makeActive: existing == null);
+      await ref.read(settingsProvider.notifier).upsertProfile(
+            result,
+            makeActive: existing == null || isNewFromPreset,
+          );
     }
   }
 
   Future<void> _openCustomProviderEditor([CustomProviderDefinition? existing]) async {
     final ctrl = TextEditingController(
       text: const JsonEncoder.withIndent('  ').convert(
-        (existing ?? CustomProviderDefinition.sub2apiBuiltin).toJson(),
+        (existing ?? ReferenceProviderPresets.apimartCustomProvider).toJson(),
       ),
     );
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(existing != null ? '编辑自定义服务商' : '新增自定义服务商 (JSON)'),
+        title: Text(existing != null ? '编辑自定义服务商' : '导入自定义服务商 (JSON)'),
         content: SizedBox(
           width: double.maxFinite,
           child: TextField(
@@ -80,7 +250,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             maxLines: 16,
             style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
             decoration: const InputDecoration(
-              hintText: '粘贴与 gpt_image_playground 兼容的自定义服务商 JSON',
+              hintText: '粘贴与 gpt_image_playground 兼容的自定义服务商 JSON（支持 modelOverrides）',
             ),
           ),
         ),
@@ -170,9 +340,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 8, 14, 32),
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 32),
         children: [
-          // 1. Android 后台保活与通知状态卡片
+          // 快速导入 Reference 预置服务商横幅
+          Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  AppTheme.brandIndigo.withValues(alpha: 0.24),
+                  AppTheme.brandViolet.withValues(alpha: 0.16),
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: AppTheme.brandIndigo.withValues(alpha: 0.4),
+              ),
+            ),
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              leading: Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  gradient: AppTheme.buttonGradient,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.rocket_launch_rounded,
+                    color: Colors.white, size: 20),
+              ),
+              title: const Text(
+                '一键导入预置服务商',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                'APIMart · 摸鱼 AI · JuCodex · MaruCode · Sublyx · Gemini · fal.ai',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12),
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: _openPresetsSheet,
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 1. Android 后台保活与通知
           _SectionCard(
             title: 'Android 原生后台保活与通知',
             icon: Icons.shield_outlined,
@@ -183,7 +398,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   runSpacing: 6,
                   children: [
                     _StatusChip(
-                      label: diag.isNotificationPermissionGranted ? '通知权限已授权' : '通知权限未授权',
+                      label: diag.isNotificationPermissionGranted
+                          ? '通知权限已授权'
+                          : '点击授权通知',
                       ok: diag.isNotificationPermissionGranted,
                       onTap: () async {
                         await ref.read(notificationServiceProvider).requestPermission();
@@ -191,7 +408,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       },
                     ),
                     _StatusChip(
-                      label: diag.isIgnoringBatteryOptimizations ? '已忽略电池优化' : '建议关闭电池优化',
+                      label: diag.isIgnoringBatteryOptimizations
+                          ? '已忽略电池优化'
+                          : '点击关闭电池优化',
                       ok: diag.isIgnoringBatteryOptimizations,
                       onTap: () async {
                         await ref
@@ -201,7 +420,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       },
                     ),
                     _StatusChip(
-                      label: diag.isServiceRunning ? '前台服务保活中' : '前台服务待命',
+                      label: diag.isServiceRunning ? '前台保活运行中' : '前台保活就绪',
                       ok: true,
                     ),
                   ],
@@ -211,7 +430,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('绘图时启用 Android 前台服务保活'),
-                subtitle: const Text('生成期间自动持有前台服务、WakeLock 与 WiFi 锁，切后台/息屏不断联'),
+                subtitle: const Text('自动持有前台服务、WakeLock 与 WiFi 锁，切后台/息屏不断联'),
                 value: settings.enableForegroundKeepAlive,
                 onChanged: (v) => ref
                     .read(settingsProvider.notifier)
@@ -228,13 +447,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('生成完成通知策略'),
-                subtitle: const Text('支持在通知栏直接展示生成图片预览'),
+                subtitle: const Text('通知栏直接展示成图 BigPicture 预览'),
                 trailing: DropdownButton<NotificationPolicy>(
                   value: settings.notificationPolicy,
                   underline: const SizedBox.shrink(),
                   items: const [
                     DropdownMenuItem(value: NotificationPolicy.always, child: Text('始终通知')),
-                    DropdownMenuItem(value: NotificationPolicy.backgroundOnly, child: Text('仅后台时')),
+                    DropdownMenuItem(
+                        value: NotificationPolicy.backgroundOnly, child: Text('仅后台时')),
                     DropdownMenuItem(value: NotificationPolicy.off, child: Text('关闭')),
                   ],
                   onChanged: (v) async {
@@ -262,28 +482,41 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const SizedBox(height: 12),
 
-          // 2. API 配置列表
+          // 2. 我的 API 配置列表
           _SectionCard(
-            title: 'API 服务商配置',
+            title: '我的 API 配置',
             icon: Icons.api_rounded,
             trailing: TextButton.icon(
               onPressed: () => _openProfileEditor(),
               icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('新增'),
+              label: const Text('手动新增'),
             ),
             children: [
               for (final p in settings.profiles)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    p.id == settings.activeProfileId
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_off_rounded,
-                    color: p.id == settings.activeProfileId
-                        ? theme.colorScheme.primary
-                        : null,
+                  leading: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: AppTheme.providerColor(p.provider).withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                      border: p.id == settings.activeProfileId
+                          ? Border.all(
+                              color: AppTheme.providerColor(p.provider),
+                              width: 1.5,
+                            )
+                          : null,
+                    ),
+                    child: Icon(
+                      p.id == settings.activeProfileId
+                          ? Icons.check_rounded
+                          : Icons.hub_outlined,
+                      size: 18,
+                      color: AppTheme.providerColor(p.provider),
+                    ),
                   ),
-                  title: Text(p.name),
+                  title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(
                     '${BuiltInProviders.displayName(p.provider)} · ${p.activeModel}',
                     maxLines: 1,
@@ -312,7 +545,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 3. 自定义 HTTP 服务商
           _SectionCard(
-            title: '自定义 HTTP 服务商',
+            title: '自定义 HTTP 服务商（支持 modelOverrides）',
             icon: Icons.extension_outlined,
             trailing: TextButton.icon(
               onPressed: () => _openCustomProviderEditor(),
@@ -322,9 +555,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: [
               if (settings.customProviders.isEmpty)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  padding: const EdgeInsets.symmetric(vertical: 6),
                   child: Text(
-                    '暂无自定义服务商。兼容 gpt_image_playground 的 http-image 模板配置，可接入任意同步或异步中转接口。',
+                    '已内置 APIMart 与 sub2api（异步）模板；也可以导入任意与 gpt_image_playground 兼容的 JSON 自定义服务商。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -335,7 +568,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(cp.name),
-                    subtitle: Text('ID: ${cp.id} · ${cp.submit.path}'),
+                    subtitle: Text(
+                      'ID: ${cp.id} · ${cp.modelOverrides.length} 条模型覆写规则',
+                    ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -359,7 +594,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // 4. 绘图与外观偏好
           _SectionCard(
             title: '绘图偏好与外观',
-            icon: Icons.tune_rounded,
+            icon: Icons.palette_outlined,
             children: [
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -368,8 +603,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   value: settings.themeMode,
                   underline: const SizedBox.shrink(),
                   items: const [
-                    DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
-                    DropdownMenuItem(value: ThemeMode.light, child: Text('浅色')),
+                    DropdownMenuItem(value: ThemeMode.dark, child: Text('曜石深色')),
+                    DropdownMenuItem(value: ThemeMode.light, child: Text('纯净浅色')),
                     DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
                   ],
                   onChanged: (v) {
@@ -441,7 +676,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const SizedBox(height: 12),
 
-          // 5. 数据备份
+          // 5. 本地数据与备份
           _SectionCard(
             title: '本地数据与备份',
             icon: Icons.backup_outlined,
@@ -474,17 +709,49 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: '关于与致谢',
             icon: Icons.favorite_outline_rounded,
             children: [
-              const Text(
-                'AI Draw Playground (Flutter Android 优先版)\n'
-                '本项目在产品设计、多供应商适配协议与交互体验上深受以下开源项目启发与参考，特此致谢：',
-                style: TextStyle(fontSize: 13, height: 1.5),
+              Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image.asset(
+                      'assets/icon/app_icon.png',
+                      width: 52,
+                      height: 52,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 52,
+                        height: 52,
+                        decoration:
+                            const BoxDecoration(gradient: AppTheme.brandGradient),
+                        child: const Icon(Icons.auto_awesome, color: Colors.white),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'AI Draw Playground',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          'v1.1.0 · Flutter Android 优先 AI 绘画客户端',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.code_rounded),
                 title: const Text('CookSleep / gpt_image_playground'),
-                subtitle: const Text('MIT License · 核心参考项目与多服务商协议设计参考'),
+                subtitle: const Text('MIT License · 核心参考项目与多服务商/预置协议设计来源'),
                 trailing: const Icon(Icons.open_in_new_rounded, size: 16),
                 onTap: () => launchUrl(
                   Uri.parse('https://github.com/CookSleep/gpt_image_playground'),
@@ -495,12 +762,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.article_outlined),
                 title: const Text('查看第三方开源组件许可'),
-                subtitle: const Text('Flutter, Riverpod, Dio, sqflite, flutter_foreground_task, flutter_local_notifications 等'),
+                subtitle: const Text(
+                    'Flutter, Riverpod, Dio, sqflite, flutter_foreground_task, flutter_local_notifications 等'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.0.0',
+                  applicationVersion: '1.1.0',
                 ),
               ),
             ],
@@ -541,7 +809,8 @@ class _SectionCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
-                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                    style: theme.textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
                   ),
                 ),
                 ?trailing,
@@ -731,17 +1000,18 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
       for (final id in BuiltInProviders.all)
         DropdownMenuItem(value: id, child: Text(BuiltInProviders.displayName(id))),
       for (final cp in widget.customProviders)
-        DropdownMenuItem(value: cp.id, child: Text('${cp.name}（自定义）')),
+        DropdownMenuItem(value: cp.id, child: Text('${cp.name}（预置/自定义）')),
     ];
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('编辑 API 配置'),
         actions: [
-          TextButton(
+          FilledButton(
             onPressed: () => Navigator.of(context).pop(_buildDraft()),
             child: const Text('保存'),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: ListView(
@@ -762,9 +1032,15 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
               if (v == null) return;
               setState(() {
                 _provider = v;
-                final defUrl = BuiltInProviders.defaultBaseUrl(v);
-                if (defUrl.isNotEmpty) _baseUrlCtrl.text = defUrl;
-                _modelCtrl.text = BuiltInProviders.defaultModel(v, apiMode: _apiMode.name);
+                if (v == ReferenceProviderPresets.apimartProviderId) {
+                  _baseUrlCtrl.text = 'https://api.apimart.ai/v1';
+                  _modelCtrl.text =
+                      'gpt-image-2.6-sunburst, gpt-image-2.6-flare, gemini-nano-banana-2.1, seedream-5-5, grok-imagine-image-2.0';
+                } else {
+                  final defUrl = BuiltInProviders.defaultBaseUrl(v);
+                  if (defUrl.isNotEmpty) _baseUrlCtrl.text = defUrl;
+                  _modelCtrl.text = BuiltInProviders.defaultModel(v, apiMode: _apiMode.name);
+                }
               });
             },
           ),
@@ -780,10 +1056,14 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
           TextField(
             controller: _apiKeyCtrl,
             obscureText: _obscureKey,
+            autofocus: widget.initial.apiKey.isEmpty,
             decoration: InputDecoration(
               labelText: 'API Key',
+              hintText: '粘贴你的服务商 API Key',
               suffixIcon: IconButton(
-                icon: Icon(_obscureKey ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                icon: Icon(_obscureKey
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined),
                 onPressed: () => setState(() => _obscureKey = !_obscureKey),
               ),
             ),
@@ -808,13 +1088,16 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          if (_provider == BuiltInProviders.openai || _provider == BuiltInProviders.newApi)
+          if (_provider == BuiltInProviders.openai ||
+              _provider == BuiltInProviders.newApi)
             DropdownButtonFormField<ApiMode>(
               initialValue: _apiMode,
               decoration: const InputDecoration(labelText: 'OpenAI 接口模式'),
               items: const [
-                DropdownMenuItem(value: ApiMode.images, child: Text('Images API (/images/generations)')),
-                DropdownMenuItem(value: ApiMode.responses, child: Text('Responses API (/responses)')),
+                DropdownMenuItem(
+                    value: ApiMode.images, child: Text('Images API (/images/generations)')),
+                DropdownMenuItem(
+                    value: ApiMode.responses, child: Text('Responses API (/responses)')),
               ],
               onChanged: (v) {
                 if (v != null) setState(() => _apiMode = v);

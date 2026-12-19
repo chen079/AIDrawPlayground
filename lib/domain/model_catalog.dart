@@ -143,14 +143,51 @@ class ModelCatalog {
         family == ImageModelFamily.gptImage;
   }
 
-  static ModelCapabilities capabilitiesFor(ApiProfile profile, [String? overrideModel]) {
+  static ModelCapabilities capabilitiesFor(
+    ApiProfile profile, [
+    String? overrideModel,
+    CustomProviderDefinition? customProvider,
+  ]) {
     final model = overrideModel ?? profile.activeModel;
     final family = detectFamily(profile, model);
+    final customImageSize = customProvider?.resolveForModel(model).imageSize;
+
+    ModelCapabilities applyCustomImageSize(ModelCapabilities base) {
+      if (customImageSize == null) return base;
+      if (customImageSize.mode == 'aspect-ratio') {
+        return ModelCapabilities(
+          family: base.family,
+          sizeMode: ImageSizeMode.aspectRatio,
+          maxInputImages: base.maxInputImages,
+          supportsQuality: base.supportsQuality,
+          qualityOptions: base.qualityOptions,
+          supportsOutputFormat: base.supportsOutputFormat,
+          outputFormats: base.outputFormats,
+          supportsBackground: base.supportsBackground,
+          supportsComplexity: base.supportsComplexity,
+          supportsModeration: base.supportsModeration,
+          supportsCompression: base.supportsCompression,
+          supportsMask: base.supportsMask,
+          supportsMarkup: base.supportsMarkup,
+          supportsWatermark: base.supportsWatermark,
+          supportsGoogleSearch: base.supportsGoogleSearch,
+          supportsImageSearch: base.supportsImageSearch,
+          supportsThinkingLevel: base.supportsThinkingLevel,
+          aspectRatios: customImageSize.ratios.isNotEmpty
+              ? customImageSize.ratios
+              : base.aspectRatios,
+          resolutions: customImageSize.resolutions.isNotEmpty
+              ? customImageSize.resolutions
+              : base.resolutions,
+        );
+      }
+      return base;
+    }
 
     switch (family) {
       case ImageModelFamily.gemini:
         final nb3 = isNanoBanana3(model);
-        return ModelCapabilities(
+        return applyCustomImageSize(ModelCapabilities(
           family: ImageModelFamily.gemini,
           sizeMode: ImageSizeMode.aspectRatio,
           maxInputImages: 14,
@@ -169,10 +206,10 @@ class ModelCatalog {
           resolutions: nb3
               ? const ['512', '1K', '2K', '4K', '8K']
               : const ['512', '1K', '2K', '4K'],
-        );
+        ));
 
       case ImageModelFamily.grok:
-        return const ModelCapabilities(
+        return applyCustomImageSize(const ModelCapabilities(
           family: ImageModelFamily.grok,
           sizeMode: ImageSizeMode.aspectRatio,
           maxInputImages: 5,
@@ -185,10 +222,10 @@ class ModelCatalog {
             '21:9', '1:2', '2:1', '9:19.5', '19.5:9'
           ],
           resolutions: ['1K', '2K'],
-        );
+        ));
 
       case ImageModelFamily.seedream:
-        return const ModelCapabilities(
+        return applyCustomImageSize(const ModelCapabilities(
           family: ImageModelFamily.seedream,
           sizeMode: ImageSizeMode.seedream,
           maxInputImages: 10,
@@ -198,7 +235,7 @@ class ModelCatalog {
           supportsBackground: true,
           supportsWatermark: true,
           resolutions: ['1K', '1.5K', '2K', '4K'],
-        );
+        ));
 
       case ImageModelFamily.gptImage:
       case ImageModelFamily.custom:
@@ -209,7 +246,7 @@ class ModelCatalog {
         final is25 = isGptImage25Plus(effectiveModel);
         final is26 = isGptImage26Plus(effectiveModel);
         final extendedQuality = is25 && profile.provider != BuiltInProviders.fal;
-        return ModelCapabilities(
+        return applyCustomImageSize(ModelCapabilities(
           family: family,
           sizeMode: ImageSizeMode.pixels,
           maxInputImages: 16,
@@ -228,7 +265,7 @@ class ModelCatalog {
           supportsMask: true,
           supportsMarkup: is25,
           resolutions: const ['1K', '2K', '4K'],
-        );
+        ));
     }
   }
 }

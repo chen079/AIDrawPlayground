@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:ai_draw_playground/domain/image_utils.dart';
 import 'package:ai_draw_playground/domain/model_catalog.dart';
+import 'package:ai_draw_playground/domain/reference_presets.dart';
 import 'package:ai_draw_playground/domain/size_utils.dart';
 import 'package:ai_draw_playground/main.dart';
 import 'package:ai_draw_playground/models/api_profile.dart';
@@ -179,6 +180,19 @@ void main() {
         ProviderHttpHelper.getAllByPath(pollPayloadArrayUrl, 'data.result.images.*.url.*'),
         ['https://cdn.example.com/out1.png'],
       );
+    });
+
+    test('resolves APIMart modelOverrides and custom aspect-ratio capabilities', () {
+      final apimart = ReferenceProviderPresets.apimartCustomProvider;
+      final nbResolved = apimart.resolveForModel('gemini-nano-banana-2.1');
+      expect(nbResolved.imageSize?.mode, 'aspect-ratio');
+      expect(nbResolved.submit.body?['size'], r'$params.aspect_ratio');
+
+      final grokResolved = apimart.resolveForModel('grok-imagine-image-2.0');
+      expect(grokResolved.submit.body?['aspect_ratio'], r'$params.aspect_ratio');
+      expect(grokResolved.submit.body?['resolution'], r'$resolution.lower');
+
+      expect(ReferenceProviderPresets.allPresets.length, greaterThanOrEqualTo(10));
     });
 
     test('parses JSON SSE stream chunks', () async {
