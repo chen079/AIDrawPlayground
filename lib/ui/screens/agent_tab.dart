@@ -8,7 +8,6 @@ import '../../domain/image_utils.dart';
 import '../../models/agent_models.dart';
 import '../../models/task_models.dart';
 import '../../state/agent_controller.dart';
-import '../theme/app_theme.dart';
 import '../widgets/stored_image_view.dart';
 import 'lightbox_screen.dart';
 
@@ -184,14 +183,14 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Container(
-                            width: 56,
-                            height: 56,
+                            width: 52,
+                            height: 52,
                             decoration: BoxDecoration(
-                              gradient: AppTheme.brandGradient,
-                              borderRadius: BorderRadius.circular(16),
+                              color: theme.colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(14),
                             ),
-                            child: const Icon(Icons.auto_awesome_rounded,
-                                size: 28, color: Colors.white),
+                            child: Icon(Icons.chat_bubble_outline_rounded,
+                                size: 26, color: theme.colorScheme.onSurface),
                           ),
                           const SizedBox(height: 14),
                           Text(
@@ -229,19 +228,13 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                           maxWidth: MediaQuery.of(context).size.width * 0.86,
                         ),
                         decoration: BoxDecoration(
-                          gradient: isUser
-                              ? LinearGradient(
-                                  colors: [
-                                    AppTheme.brandIndigo.withValues(alpha: 0.28),
-                                    AppTheme.brandViolet.withValues(alpha: 0.22),
-                                  ],
-                                )
-                              : null,
-                          color: isUser ? null : theme.cardColor,
-                          borderRadius: BorderRadius.circular(18),
+                          color: isUser
+                              ? theme.colorScheme.surfaceContainerHighest
+                              : theme.cardColor,
+                          borderRadius: BorderRadius.circular(16),
                           border: Border.all(
                             color: isUser
-                                ? AppTheme.brandIndigo.withValues(alpha: 0.45)
+                                ? theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35)
                                 : theme.dividerColor,
                           ),
                         ),
@@ -362,16 +355,9 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                             ),
                             icon: const Icon(Icons.stop_rounded, color: Colors.white),
                           )
-                        : Container(
-                            decoration: const BoxDecoration(
-                              gradient: AppTheme.buttonGradient,
-                              shape: BoxShape.circle,
-                            ),
-                            child: IconButton(
-                              onPressed: _send,
-                              icon: const Icon(Icons.send_rounded,
-                                  color: Colors.white, size: 20),
-                            ),
+                        : IconButton.filled(
+                            onPressed: _send,
+                            icon: const Icon(Icons.arrow_upward_rounded, size: 20),
                           ),
                   ],
                 ),

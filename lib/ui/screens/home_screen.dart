@@ -8,7 +8,6 @@ import '../../models/task_models.dart';
 import '../../state/agent_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
-import '../theme/app_theme.dart';
 import '../widgets/composer_sheet.dart';
 import '../widgets/task_card.dart';
 import 'agent_tab.dart';
@@ -16,7 +15,7 @@ import 'lightbox_screen.dart';
 import 'settings_screen.dart';
 import 'task_detail_sheet.dart';
 
-/// 现代化主界面：应用图标品牌头、流光暗色背景、分段导航、收藏夹筛选与底部毛玻璃输入面板
+/// 极简纯色现代主界面
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
@@ -109,11 +108,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final tasksState = ref.watch(tasksProvider);
     final runningCount = tasksState.runningCount;
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     return WithForegroundTask(
       child: Scaffold(
-        extendBodyBehindAppBar: false,
         appBar: AppBar(
           titleSpacing: 14,
           title: _showSearch
@@ -132,24 +129,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               : Row(
                   children: [
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(9),
+                      borderRadius: BorderRadius.circular(8),
                       child: Image.asset(
                         'assets/icon/app_icon.png',
-                        width: 30,
-                        height: 30,
+                        width: 28,
+                        height: 28,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => Container(
-                          width: 30,
-                          height: 30,
-                          decoration: const BoxDecoration(
-                            gradient: AppTheme.brandGradient,
-                          ),
-                          child: const Icon(Icons.auto_awesome,
-                              size: 16, color: Colors.white),
+                          width: 28,
+                          height: 28,
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          child: const Icon(Icons.brush_rounded, size: 16),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 9),
                     const Text('AI Draw Playground'),
                     if (runningCount > 0) ...[
                       const SizedBox(width: 8),
@@ -157,26 +151,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         padding:
                             const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          gradient: AppTheme.buttonGradient,
-                          borderRadius: BorderRadius.circular(12),
+                          color: theme.colorScheme.primary,
+                          borderRadius: BorderRadius.circular(10),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const SizedBox(
+                            SizedBox(
                               width: 10,
                               height: 10,
                               child: CircularProgressIndicator(
                                 strokeWidth: 1.8,
-                                color: Colors.white,
+                                color: theme.colorScheme.onPrimary,
                               ),
                             ),
                             const SizedBox(width: 5),
                             Text(
                               '$runningCount',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11,
-                                color: Colors.white,
+                                color: theme.colorScheme.onPrimary,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -200,198 +194,170 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 },
               ),
             IconButton(
-              tooltip: '设置与服务商预置',
-              icon: const Icon(Icons.tune_rounded),
+              tooltip: '设置',
+              icon: const Icon(Icons.settings_outlined),
               onPressed: () => _openSettings(),
             ),
             const SizedBox(width: 4),
           ],
         ),
-        body: Stack(
+        body: Column(
           children: [
-            // 深色模式顶部柔和氛围极光背景
-            if (isDark)
-              Positioned(
-                top: -90,
-                left: -40,
-                right: -40,
-                height: 240,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: Alignment.topCenter,
-                        radius: 0.9,
-                        colors: [
-                          AppTheme.brandIndigo.withValues(alpha: 0.16),
-                          AppTheme.brandViolet.withValues(alpha: 0.06),
-                          Colors.transparent,
-                        ],
-                      ),
+            // 纯色分段导航条
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: theme.cardColor,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: theme.dividerColor),
+                ),
+                child: Row(
+                  children: [
+                    _SegmentButton(
+                      icon: Icons.photo_library_outlined,
+                      label: '画廊',
+                      selected: _tabIndex == 0,
+                      onTap: () => setState(() => _tabIndex = 0),
                     ),
-                  ),
+                    _SegmentButton(
+                      icon: Icons.chat_bubble_outline_rounded,
+                      label: 'Agent',
+                      selected: _tabIndex == 1,
+                      onTap: () => setState(() => _tabIndex = 1),
+                    ),
+                  ],
                 ),
               ),
-            Column(
-              children: [
-                // 现代化分段导航条
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: theme.cardColor.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: theme.dividerColor),
+            ),
+
+            if (_tabIndex == 0) ...[
+              SizedBox(
+                height: 36,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  children: [
+                    _FilterPill(
+                      label: '全部 (${tasksState.tasks.length})',
+                      selected: tasksState.filterMode == 'all',
+                      onTap: () =>
+                          ref.read(tasksProvider.notifier).setFilterMode('all'),
                     ),
-                    child: Row(
-                      children: [
-                        _SegmentButton(
-                          icon: Icons.photo_library_outlined,
-                          label: '画廊',
-                          selected: _tabIndex == 0,
-                          onTap: () => setState(() => _tabIndex = 0),
-                        ),
-                        _SegmentButton(
-                          icon: Icons.auto_awesome_outlined,
-                          label: 'Agent',
-                          selected: _tabIndex == 1,
-                          onTap: () => setState(() => _tabIndex = 1),
-                        ),
-                      ],
+                    const SizedBox(width: 6),
+                    if (runningCount > 0) ...[
+                      _FilterPill(
+                        label: '进行中 ($runningCount)',
+                        selected: tasksState.filterMode == 'running',
+                        onTap: () => ref
+                            .read(tasksProvider.notifier)
+                            .setFilterMode('running'),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    _FilterPill(
+                      label: '收藏',
+                      selected: tasksState.filterMode == 'favorites',
+                      onTap: () => ref
+                          .read(tasksProvider.notifier)
+                          .setFilterMode('favorites'),
                     ),
-                  ),
+                    const SizedBox(width: 6),
+                    for (final col in tasksState.collections) ...[
+                      _FilterPill(
+                        label: col.name,
+                        selected: tasksState.filterMode == 'col:${col.id}',
+                        onTap: () => ref
+                            .read(tasksProvider.notifier)
+                            .setFilterMode('col:${col.id}'),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    _FilterPill(
+                      label: '失败',
+                      selected: tasksState.filterMode == 'failed',
+                      onTap: () =>
+                          ref.read(tasksProvider.notifier).setFilterMode('failed'),
+                    ),
+                    const SizedBox(width: 6),
+                    ActionChip(
+                      avatar: const Icon(Icons.create_new_folder_outlined, size: 15),
+                      label: const Text('收藏夹', style: TextStyle(fontSize: 12)),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _createCollectionDialog,
+                    ),
+                  ],
                 ),
+              ),
+              const SizedBox(height: 6),
 
-                if (_tabIndex == 0) ...[
-                  SizedBox(
-                    height: 38,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      children: [
-                        _FilterPill(
-                          label: '全部 (${tasksState.tasks.length})',
-                          selected: tasksState.filterMode == 'all',
-                          onTap: () =>
-                              ref.read(tasksProvider.notifier).setFilterMode('all'),
-                        ),
-                        const SizedBox(width: 6),
-                        if (runningCount > 0) ...[
-                          _FilterPill(
-                            label: '进行中 ($runningCount)',
-                            selected: tasksState.filterMode == 'running',
-                            onTap: () => ref
-                                .read(tasksProvider.notifier)
-                                .setFilterMode('running'),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        _FilterPill(
-                          label: '收藏',
-                          selected: tasksState.filterMode == 'favorites',
-                          onTap: () => ref
-                              .read(tasksProvider.notifier)
-                              .setFilterMode('favorites'),
-                        ),
-                        const SizedBox(width: 6),
-                        for (final col in tasksState.collections) ...[
-                          _FilterPill(
-                            label: col.name,
-                            selected: tasksState.filterMode == 'col:${col.id}',
-                            onTap: () => ref
-                                .read(tasksProvider.notifier)
-                                .setFilterMode('col:${col.id}'),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        _FilterPill(
-                          label: '失败',
-                          selected: tasksState.filterMode == 'failed',
-                          onTap: () =>
-                              ref.read(tasksProvider.notifier).setFilterMode('failed'),
-                        ),
-                        const SizedBox(width: 6),
-                        ActionChip(
-                          avatar: const Icon(Icons.create_new_folder_outlined, size: 15),
-                          label: const Text('收藏夹', style: TextStyle(fontSize: 12)),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _createCollectionDialog,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-
-                  Expanded(
-                    child: tasksState.filteredTasks.isEmpty
-                        ? _EmptyGalleryHero(
-                            hasAnyTasks: tasksState.tasks.isNotEmpty,
-                            onOpenPresets: () => _openSettings(openPresets: true),
-                          )
-                        : ListView.builder(
-                            padding: const EdgeInsets.only(bottom: 16),
-                            itemCount: tasksState.filteredTasks.length,
-                            itemBuilder: (_, idx) {
-                              final task = tasksState.filteredTasks[idx];
-                              return TaskCard(
-                                key: ValueKey(task.id),
-                                task: task,
-                                onTapImage: () {
-                                  final ids = task.outputImageIds.isNotEmpty
-                                      ? task.outputImageIds
-                                      : [
-                                          if (task.partialPreviewImageId != null)
-                                            task.partialPreviewImageId!
-                                        ];
-                                  if (ids.isEmpty) return;
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => LightboxScreen(
-                                        imageIds: ids,
-                                        title: task.prompt,
-                                      ),
-                                    ),
-                                  );
-                                },
-                                onTapCard: () => TaskDetailSheet.show(context, task.id),
-                                onToggleFavorite: () => ref
-                                    .read(tasksProvider.notifier)
-                                    .toggleFavorite(task.id),
-                                onRetry: () =>
-                                    ref.read(tasksProvider.notifier).retryTask(task),
-                                onUseAsReference: () async {
-                                  if (task.outputImageIds.isEmpty) return;
-                                  final firstId = task.outputImageIds.first;
-                                  final bytes = await ref
-                                      .read(imageStoreProvider)
-                                      .readBytes(firstId);
-                                  if (bytes != null) {
-                                    ref.read(composerProvider.notifier).addInputImage(
-                                          InputImageDraft(
-                                            id: firstId,
-                                            bytes: bytes,
-                                            mimeType:
-                                                ImageUtils.detectMimeFromBytes(bytes),
-                                          ),
-                                        );
-                                    ref.read(composerProvider.notifier).setExpanded(true);
-                                  }
-                                },
-                                onDelete: () =>
-                                    ref.read(tasksProvider.notifier).deleteTask(task.id),
-                                onCancel: () =>
-                                    ref.read(tasksProvider.notifier).cancelTask(task.id),
+              Expanded(
+                child: tasksState.filteredTasks.isEmpty
+                    ? _EmptyGalleryHero(
+                        hasAnyTasks: tasksState.tasks.isNotEmpty,
+                        onOpenPresets: () => _openSettings(openPresets: true),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        itemCount: tasksState.filteredTasks.length,
+                        itemBuilder: (_, idx) {
+                          final task = tasksState.filteredTasks[idx];
+                          return TaskCard(
+                            key: ValueKey(task.id),
+                            task: task,
+                            onTapImage: () {
+                              final ids = task.outputImageIds.isNotEmpty
+                                  ? task.outputImageIds
+                                  : [
+                                      if (task.partialPreviewImageId != null)
+                                        task.partialPreviewImageId!
+                                    ];
+                              if (ids.isEmpty) return;
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => LightboxScreen(
+                                    imageIds: ids,
+                                    title: task.prompt,
+                                  ),
+                                ),
                               );
                             },
-                          ),
-                  ),
+                            onTapCard: () => TaskDetailSheet.show(context, task.id),
+                            onToggleFavorite: () => ref
+                                .read(tasksProvider.notifier)
+                                .toggleFavorite(task.id),
+                            onRetry: () =>
+                                ref.read(tasksProvider.notifier).retryTask(task),
+                            onUseAsReference: () async {
+                              if (task.outputImageIds.isEmpty) return;
+                              final firstId = task.outputImageIds.first;
+                              final bytes = await ref
+                                  .read(imageStoreProvider)
+                                  .readBytes(firstId);
+                              if (bytes != null) {
+                                ref.read(composerProvider.notifier).addInputImage(
+                                      InputImageDraft(
+                                        id: firstId,
+                                        bytes: bytes,
+                                        mimeType:
+                                            ImageUtils.detectMimeFromBytes(bytes),
+                                      ),
+                                    );
+                              }
+                            },
+                            onDelete: () =>
+                                ref.read(tasksProvider.notifier).deleteTask(task.id),
+                            onCancel: () =>
+                                ref.read(tasksProvider.notifier).cancelTask(task.id),
+                          );
+                        },
+                      ),
+              ),
 
-                  const ComposerSheet(),
-                ] else
-                  const Expanded(child: AgentTab()),
-              ],
-            ),
+              const ComposerSheet(),
+            ] else
+              const Expanded(child: AgentTab()),
           ],
         ),
       ),
@@ -415,50 +381,41 @@ class _EmptyGalleryHero extends StatelessWidget {
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Container(
-          constraints: const BoxConstraints(maxWidth: 360),
+          constraints: const BoxConstraints(maxWidth: 340),
           padding: const EdgeInsets.all(22),
           decoration: BoxDecoration(
-            color: theme.cardColor.withValues(alpha: 0.85),
-            borderRadius: BorderRadius.circular(24),
+            color: theme.cardColor,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: theme.dividerColor),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 68,
-                height: 68,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppTheme.brandIndigo.withValues(alpha: 0.3),
-                      blurRadius: 20,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                clipBehavior: Clip.antiAlias,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
                 child: Image.asset(
                   'assets/icon/app_icon.png',
+                  width: 60,
+                  height: 60,
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => Container(
-                    decoration: const BoxDecoration(gradient: AppTheme.brandGradient),
-                    child: const Icon(Icons.auto_awesome_rounded,
-                        size: 34, color: Colors.white),
+                    width: 60,
+                    height: 60,
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    child: const Icon(Icons.brush_rounded, size: 28),
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               Text(
-                hasAnyTasks ? '当前筛选暂无匹配作品' : '开启你的 AI 绘画工作台',
+                hasAnyTasks ? '当前筛选暂无匹配作品' : '开始你的 AI 绘画创作',
                 style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(
                 hasAnyTasks
                     ? '尝试切换筛选条件或清除搜索关键词。'
-                    : '内置 APIMart、摸鱼 AI、JuCodex、MaruCode、Sublyx、Google Gemini、OpenAI、fal.ai 等预置服务商，支持 Android 后台防断联与成图大图通知。',
+                    : '内置 APIMart、摸鱼 AI、JuCodex、MaruCode、Sublyx、Google Gemini、OpenAI、fal.ai 等预置服务商，支持 Android 后台防断联与成图通知。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
@@ -466,12 +423,12 @@ class _EmptyGalleryHero extends StatelessWidget {
                 ),
               ),
               if (!hasAnyTasks) ...[
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
-                  child: FilledButton.tonalIcon(
+                  child: FilledButton.icon(
                     onPressed: onOpenPresets,
-                    icon: const Icon(Icons.rocket_launch_outlined, size: 18),
+                    icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
                     label: const Text('一键导入预置服务商'),
                   ),
                 ),
@@ -504,21 +461,13 @@ class _SegmentButton extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 9),
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
-            gradient: selected ? AppTheme.buttonGradient : null,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: selected
-                ? [
-                    BoxShadow(
-                      color: AppTheme.brandIndigo.withValues(alpha: 0.28),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
+            color: selected
+                ? theme.colorScheme.surfaceContainerHighest
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -527,7 +476,7 @@ class _SegmentButton extends StatelessWidget {
                 icon,
                 size: 16,
                 color: selected
-                    ? Colors.white
+                    ? theme.colorScheme.onSurface
                     : theme.colorScheme.onSurfaceVariant,
               ),
               const SizedBox(width: 6),
@@ -536,7 +485,7 @@ class _SegmentButton extends StatelessWidget {
                 style: TextStyle(
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected
-                      ? Colors.white
+                      ? theme.colorScheme.onSurface
                       : theme.colorScheme.onSurfaceVariant,
                 ),
               ),

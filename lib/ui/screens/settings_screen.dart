@@ -342,34 +342,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 32),
         children: [
-          // 快速导入 Reference 预置服务商横幅
-          Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [
-                  AppTheme.brandIndigo.withValues(alpha: 0.24),
-                  AppTheme.brandViolet.withValues(alpha: 0.16),
-                ],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: AppTheme.brandIndigo.withValues(alpha: 0.4),
-              ),
-            ),
+          // 快速导入 Reference 预置服务商卡片（纯色极简）
+          Card(
+            margin: EdgeInsets.zero,
             child: ListTile(
               contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               leading: Container(
-                width: 42,
-                height: 42,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
-                  gradient: AppTheme.buttonGradient,
-                  borderRadius: BorderRadius.circular(12),
+                  color: theme.colorScheme.primary,
+                  borderRadius: BorderRadius.circular(11),
                 ),
-                child: const Icon(Icons.rocket_launch_rounded,
-                    color: Colors.white, size: 20),
+                child: Icon(Icons.layers_outlined,
+                    color: theme.colorScheme.onPrimary, size: 20),
               ),
               title: const Text(
                 '一键导入预置服务商',
@@ -603,8 +590,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   value: settings.themeMode,
                   underline: const SizedBox.shrink(),
                   items: const [
-                    DropdownMenuItem(value: ThemeMode.dark, child: Text('曜石深色')),
-                    DropdownMenuItem(value: ThemeMode.light, child: Text('纯净浅色')),
+                    DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
+                    DropdownMenuItem(value: ThemeMode.light, child: Text('浅色')),
                     DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
                   ],
                   onChanged: (v) {
@@ -721,9 +708,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       errorBuilder: (_, _, _) => Container(
                         width: 52,
                         height: 52,
-                        decoration:
-                            const BoxDecoration(gradient: AppTheme.brandGradient),
-                        child: const Icon(Icons.auto_awesome, color: Colors.white),
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        child: const Icon(Icons.brush_rounded),
                       ),
                     ),
                   ),
@@ -738,7 +724,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.1.0 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.1.1 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -768,7 +754,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.1.0',
+                  applicationVersion: '1.1.1',
                 ),
               ),
             ],

@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -15,7 +14,7 @@ import '../screens/settings_screen.dart';
 import '../screens/sketch_board_screen.dart';
 import '../theme/app_theme.dart';
 
-/// 现代化毛玻璃底部悬浮绘图面板（平滑展开/收起、服务商色标模型选择器、渐变主按钮）
+/// 极简紧凑底部绘图输入栏：所有生成参数收纳在统一的参数设置按钮下拉面板内
 class ComposerSheet extends ConsumerStatefulWidget {
   const ComposerSheet({super.key});
 
@@ -27,7 +26,6 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   static const _uuid = Uuid();
   final TextEditingController _promptCtrl = TextEditingController();
   final ImagePicker _picker = ImagePicker();
-  bool _showMore = false;
   bool _submitting = false;
 
   @override
@@ -63,7 +61,6 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               );
         }
       }
-      ref.read(composerProvider.notifier).setExpanded(true);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -85,7 +82,6 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               mimeType: 'image/png',
             ),
           );
-      ref.read(composerProvider.notifier).setExpanded(true);
     }
   }
 
@@ -187,7 +183,6 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       if (ref.read(settingsProvider).clearInputAfterSubmit) {
         _promptCtrl.clear();
       }
-      ref.read(composerProvider.notifier).setExpanded(false);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -199,55 +194,370 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     }
   }
 
-  Future<void> _pickModelSheet() async {
-    final settings = ref.read(settingsProvider);
+  /// 统一绘图参数面板：集中管理模型/服务商、尺寸/比例、质量、数量、格式、背景、思考等级与搜索开关
+  Future<void> _openGenerationSettingsMenu() async {
     await showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => Consumer(
+        builder: (ctx, modalRef, _) {
+          final settings = modalRef.watch(settingsProvider);
+          final composer = modalRef.watch(composerProvider);
+          final profile = settings.activeProfile;
+          final customDef = settings.customProviderById(profile.provider);
+          final caps =
+              ModelCatalog.capabilitiesFor(profile, profile.activeModel, customDef);
+          final params = composer.params;
+          final theme = Theme.of(ctx);
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.72,
+            minChildSize: 0.45,
+            maxChildSize: 0.92,
+            builder: (_, sc) => ListView(
+              controller: sc,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Text(
+                      '绘图参数设置',
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                        );
+                      },
+                      icon: const Icon(Icons.settings_outlined, size: 16),
+                      label: const Text('管理服务商'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                // 1. 模型与配置下拉选择
+                _SettingLabel('模型与配置'),
+                const SizedBox(height: 6),
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _pickModelSubSheet(ctx),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: AppTheme.providerColor(profile.provider),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                profile.activeModel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600, fontSize: 13.5),
+                              ),
+                              Text(
+                                '${profile.name} (${profile.provider})',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // 2. 尺寸 / 比例与分辨率
+                _SettingLabel(
+                  caps.sizeMode == ImageSizeMode.aspectRatio ? '画面比例与分辨率' : '图像尺寸',
+                ),
+                const SizedBox(height: 6),
+                if (caps.sizeMode == ImageSizeMode.aspectRatio) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final r in caps.aspectRatios)
+                        ChoiceChip(
+                          label: Text(r),
+                          selected: (params.aspectRatio ?? 'auto') == r,
+                          onSelected: (_) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(aspectRatio: r)),
+                        ),
+                    ],
+                  ),
+                  if (caps.resolutions.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('默认分辨率'),
+                          selected: params.resolution == null,
+                          onSelected: (_) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(clearResolution: true)),
+                        ),
+                        for (final res in caps.resolutions)
+                          ChoiceChip(
+                            label: Text(res),
+                            selected: params.resolution == res,
+                            onSelected: (_) => modalRef
+                                .read(composerProvider.notifier)
+                                .updateParams(params.copyWith(resolution: res)),
+                          ),
+                      ],
+                    ),
+                  ],
+                ] else ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final preset in const [
+                        'auto',
+                        '1024x1024',
+                        '1024x1536',
+                        '1536x1024',
+                        '1360x768',
+                        '768x1360',
+                        '2048x2048',
+                      ])
+                        ChoiceChip(
+                          label: Text(preset),
+                          selected: params.size == preset,
+                          onSelected: (_) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(size: preset)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final tier in caps.resolutions)
+                        for (final ratio in const ['1:1', '2:3', '3:2', '16:9', '9:16'])
+                          ActionChip(
+                            label: Text('$tier $ratio',
+                                style: const TextStyle(fontSize: 11.5)),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              final px = SizeUtils.calculateSizeFromTierAndRatio(
+                                tier,
+                                ratio,
+                                seedream: caps.sizeMode == ImageSizeMode.seedream,
+                              );
+                              if (px != null) {
+                                modalRef
+                                    .read(composerProvider.notifier)
+                                    .updateParams(params.copyWith(size: px));
+                              }
+                            },
+                          ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 14),
+
+                // 3. 质量、数量、格式、背景、复杂度、思考等级
+                _SettingLabel('基础与高级参数'),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (caps.supportsQuality)
+                      SizedBox(
+                        width: 145,
+                        child: _MenuDropdown(
+                          prefix: '质量',
+                          value: caps.qualityOptions.contains(params.quality)
+                              ? params.quality
+                              : 'auto',
+                          items: caps.qualityOptions,
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(quality: v)),
+                        ),
+                      ),
+                    SizedBox(
+                      width: 130,
+                      child: _MenuDropdown(
+                        prefix: '数量',
+                        value: '${params.n}',
+                        items: const ['1', '2', '3', '4'],
+                        onChanged: (v) => modalRef
+                            .read(composerProvider.notifier)
+                            .updateParams(params.copyWith(n: int.tryParse(v) ?? 1)),
+                      ),
+                    ),
+                    if (caps.supportsOutputFormat)
+                      SizedBox(
+                        width: 140,
+                        child: _MenuDropdown(
+                          prefix: '格式',
+                          value: caps.outputFormats.contains(params.outputFormat)
+                              ? params.outputFormat
+                              : caps.outputFormats.first,
+                          items: caps.outputFormats,
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(outputFormat: v)),
+                        ),
+                      ),
+                    if (caps.supportsBackground)
+                      SizedBox(
+                        width: 155,
+                        child: _MenuDropdown(
+                          prefix: '背景',
+                          value: params.background,
+                          items: const ['auto', 'transparent', 'opaque'],
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(background: v)),
+                        ),
+                      ),
+                    if (caps.supportsComplexity)
+                      SizedBox(
+                        width: 150,
+                        child: _MenuDropdown(
+                          prefix: '复杂度',
+                          value: params.complexity,
+                          items: const ['auto', 'low', 'medium', 'high'],
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(complexity: v)),
+                        ),
+                      ),
+                    if (caps.supportsThinkingLevel)
+                      SizedBox(
+                        width: 155,
+                        child: _MenuDropdown(
+                          prefix: '思考',
+                          value: params.thinkingLevel ?? 'auto',
+                          items: const ['auto', 'minimal', 'low', 'medium', 'high'],
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(thinkingLevel: v)),
+                        ),
+                      ),
+                  ],
+                ),
+
+                if (caps.supportsGoogleSearch ||
+                    caps.supportsImageSearch ||
+                    caps.supportsWatermark) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (caps.supportsGoogleSearch)
+                        FilterChip(
+                          label: const Text('联网搜索'),
+                          selected: params.googleSearch,
+                          onSelected: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(googleSearch: v)),
+                        ),
+                      if (caps.supportsImageSearch)
+                        FilterChip(
+                          label: const Text('图片搜索'),
+                          selected: params.imageSearch,
+                          onSelected: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(imageSearch: v)),
+                        ),
+                      if (caps.supportsWatermark)
+                        FilterChip(
+                          label: const Text('去除水印'),
+                          selected: !(params.watermark ?? false),
+                          onSelected: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(watermark: !v)),
+                        ),
+                    ],
+                  ),
+                ],
+
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('完成'),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _pickModelSubSheet(BuildContext parentContext) async {
+    final settings = ref.read(settingsProvider);
+    await showModalBottomSheet(
+      context: parentContext,
       isScrollControlled: true,
       builder: (ctx) => SafeArea(
         child: DraggableScrollableSheet(
           expand: false,
-          initialChildSize: 0.62,
+          initialChildSize: 0.65,
           maxChildSize: 0.9,
           builder: (_, sc) => ListView(
             controller: sc,
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
             children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .onSurfaceVariant
-                        .withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  Text(
-                    '选择模型与服务商',
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                      );
-                    },
-                    icon: const Icon(Icons.tune_rounded, size: 16),
-                    label: const Text('管理 / 预置'),
-                  ),
-                ],
+              Text(
+                '切换模型与配置',
+                style: Theme.of(ctx)
+                    .textTheme
+                    .titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 8),
               for (final p in settings.profiles.where((e) => e.showInModelList)) ...[
@@ -256,8 +566,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                   child: Row(
                     children: [
                       Container(
-                        width: 8,
-                        height: 8,
+                        width: 7,
+                        height: 7,
                         decoration: BoxDecoration(
                           color: AppTheme.providerColor(p.provider),
                           shape: BoxShape.circle,
@@ -266,9 +576,9 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                       const SizedBox(width: 6),
                       Text(
                         '${p.name} · ${p.provider}',
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                              color: AppTheme.providerColor(p.provider),
+                        style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
                               fontWeight: FontWeight.w700,
+                              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                             ),
                       ),
                     ],
@@ -277,14 +587,13 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 for (final m in p.modelList)
                   ListTile(
                     dense: true,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
                     selected: p.id == settings.activeProfileId && p.activeModel == m,
-                    selectedTileColor: AppTheme.brandIndigo.withValues(alpha: 0.14),
-                    leading: const Icon(Icons.auto_awesome_rounded, size: 18),
-                    title: Text(m, style: const TextStyle(fontWeight: FontWeight.w500)),
+                    leading: const Icon(Icons.auto_awesome_outlined, size: 17),
+                    title: Text(m),
                     trailing: p.id == settings.activeProfileId && p.activeModel == m
-                        ? const Icon(Icons.check_circle_rounded,
-                            size: 18, color: AppTheme.brandIndigo)
+                        ? const Icon(Icons.check_rounded, size: 18)
                         : null,
                     onTap: () {
                       ref.read(settingsProvider.notifier).selectProfile(p.id, model: m);
@@ -299,144 +608,6 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     );
   }
 
-  Future<void> _pickSizeSheet(ModelCapabilities caps) async {
-    final composer = ref.read(composerProvider);
-    final params = composer.params;
-
-    await showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          final currentParams = ref.read(composerProvider).params;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    caps.sizeMode == ImageSizeMode.aspectRatio ? '比例与分辨率档位' : '图像尺寸设置',
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 12),
-                  if (caps.sizeMode == ImageSizeMode.aspectRatio) ...[
-                    const Text('画面比例', style: TextStyle(fontSize: 12)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final r in caps.aspectRatios)
-                          ChoiceChip(
-                            label: Text(r),
-                            selected: (currentParams.aspectRatio ?? 'auto') == r,
-                            onSelected: (_) {
-                              ref.read(composerProvider.notifier).updateParams(
-                                    currentParams.copyWith(aspectRatio: r),
-                                  );
-                              setModalState(() {});
-                            },
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    const Text('分辨率档位', style: TextStyle(fontSize: 12)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('默认'),
-                          selected: currentParams.resolution == null,
-                          onSelected: (_) {
-                            ref.read(composerProvider.notifier).updateParams(
-                                  currentParams.copyWith(clearResolution: true),
-                                );
-                            setModalState(() {});
-                          },
-                        ),
-                        for (final res in caps.resolutions)
-                          ChoiceChip(
-                            label: Text(res),
-                            selected: currentParams.resolution == res,
-                            onSelected: (_) {
-                              ref.read(composerProvider.notifier).updateParams(
-                                    currentParams.copyWith(resolution: res),
-                                  );
-                              setModalState(() {});
-                            },
-                          ),
-                      ],
-                    ),
-                  ] else ...[
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final preset in [
-                          'auto',
-                          '1024x1024',
-                          '1024x1536',
-                          '1536x1024',
-                          '1360x768',
-                          '768x1360',
-                          '2048x2048',
-                        ])
-                          ChoiceChip(
-                            label: Text(preset),
-                            selected: currentParams.size == preset,
-                            onSelected: (_) {
-                              ref.read(composerProvider.notifier).updateParams(
-                                    currentParams.copyWith(size: preset),
-                                  );
-                              setModalState(() {});
-                            },
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text('按档位 + 比例快速计算：', style: TextStyle(fontSize: 12)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final tier in caps.resolutions)
-                          for (final ratio in const ['1:1', '2:3', '3:2', '16:9', '9:16'])
-                            ActionChip(
-                              label: Text('$tier $ratio'),
-                              onPressed: () {
-                                final px = SizeUtils.calculateSizeFromTierAndRatio(
-                                  tier,
-                                  ratio,
-                                  seedream: caps.sizeMode == ImageSizeMode.seedream,
-                                );
-                                if (px != null) {
-                                  ref.read(composerProvider.notifier).updateParams(
-                                        params.copyWith(size: px),
-                                      );
-                                  Navigator.of(ctx).pop();
-                                }
-                              },
-                            ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final composer = ref.watch(composerProvider);
@@ -445,7 +616,6 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     final customDef = settings.customProviderById(profile.provider);
     final caps = ModelCatalog.capabilitiesFor(profile, profile.activeModel, customDef);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     if (_promptCtrl.text != composer.prompt) {
       _promptCtrl.value = TextEditingValue(
@@ -454,446 +624,226 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       );
     }
 
-    final sizeDisplay = caps.sizeMode == ImageSizeMode.aspectRatio
-        ? '${composer.params.aspectRatio ?? 'auto'}${composer.params.resolution != null ? ' · ${composer.params.resolution}' : ''}'
+    final sizeSummary = caps.sizeMode == ImageSizeMode.aspectRatio
+        ? '${composer.params.aspectRatio ?? 'auto'}${composer.params.resolution != null ? ' ${composer.params.resolution}' : ''}'
         : composer.params.size;
+    final summaryParts = [
+      profile.activeModel,
+      sizeSummary,
+      if (composer.params.n > 1) '${composer.params.n}张',
+      if (composer.params.quality != 'auto') composer.params.quality,
+    ];
 
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          decoration: BoxDecoration(
-            color: (theme.bottomSheetTheme.backgroundColor ?? theme.cardColor)
-                .withValues(alpha: isDark ? 0.90 : 0.95),
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border(
-              top: BorderSide(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.10)
-                    : theme.dividerColor,
-                width: 1,
-              ),
-            ),
-          ),
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
-              child: AnimatedSize(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // 顶部展开手柄
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => ref
-                          .read(composerProvider.notifier)
-                          .setExpanded(!composer.expanded),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Center(
-                          child: Container(
-                            width: 40,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.onSurfaceVariant
-                                  .withValues(alpha: 0.35),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-
-                    // 参考图横向预览条
-                    if (composer.inputImages.isNotEmpty) ...[
-                      SizedBox(
-                        height: 66,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: composer.inputImages.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 8),
-                          itemBuilder: (_, idx) {
-                            final item = composer.inputImages[idx];
-                            return GestureDetector(
-                              onTap: () => _showReferenceActions(item),
-                              child: Stack(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: Image.memory(
-                                      item.bytes,
-                                      width: 66,
-                                      height: 66,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
-                                  if (item.maskPngBytes != null ||
-                                      item.markupPngBytes != null)
-                                    Positioned(
-                                      bottom: 4,
-                                      left: 4,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 5, vertical: 1.5),
-                                        decoration: BoxDecoration(
-                                          gradient: AppTheme.buttonGradient,
-                                          borderRadius: BorderRadius.circular(5),
-                                        ),
-                                        child: Text(
-                                          item.maskPngBytes != null ? '遮罩' : '标注',
-                                          style: const TextStyle(
-                                              color: Colors.white, fontSize: 9.5),
-                                        ),
-                                      ),
-                                    ),
-                                  Positioned(
-                                    top: 3,
-                                    right: 3,
-                                    child: GestureDetector(
-                                      onTap: () => ref
-                                          .read(composerProvider.notifier)
-                                          .removeInputImage(item.id),
-                                      child: Container(
-                                        decoration: const BoxDecoration(
-                                          color: Colors.black87,
-                                          shape: BoxShape.circle,
-                                        ),
-                                        padding: const EdgeInsets.all(2.5),
-                                        child: const Icon(Icons.close,
-                                            size: 12, color: Colors.white),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // 提示词输入框
-                    TextField(
-                      controller: _promptCtrl,
-                      minLines: composer.expanded ? 2 : 1,
-                      maxLines: 5,
-                      onTap: () {
-                        if (!composer.expanded) {
-                          ref.read(composerProvider.notifier).setExpanded(true);
-                        }
-                      },
-                      onChanged: (v) => ref.read(composerProvider.notifier).setPrompt(v),
-                      decoration: InputDecoration(
-                        hintText: settings.batchPromptEnabled
-                            ? '批量模式：输入多条提示词，空两行分隔…'
-                            : '描述你想生成的画面，或点 + 添加参考图…',
-                        isDense: true,
-                      ),
-                    ),
-
-                    if (composer.expanded) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            flex: 6,
-                            child: _PillButton(
-                              dotColor: AppTheme.providerColor(profile.provider),
-                              label: profile.activeModel,
-                              trailing: Icons.keyboard_arrow_down_rounded,
-                              onTap: _pickModelSheet,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 4,
-                            child: _PillButton(
-                              prefix: '尺寸',
-                              label: sizeDisplay,
-                              onTap: () => _pickSizeSheet(caps),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          if (caps.supportsQuality) ...[
-                            Expanded(
-                              child: _PillDropdown(
-                                prefix: '质量',
-                                value: caps.qualityOptions.contains(composer.params.quality)
-                                    ? composer.params.quality
-                                    : 'auto',
-                                items: caps.qualityOptions,
-                                onChanged: (v) =>
-                                    ref.read(composerProvider.notifier).updateParams(
-                                          composer.params.copyWith(quality: v),
-                                        ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                          Expanded(
-                            child: _PillDropdown(
-                              prefix: '数量',
-                              value: '${composer.params.n}',
-                              items: const ['1', '2', '3', '4'],
-                              onChanged: (v) =>
-                                  ref.read(composerProvider.notifier).updateParams(
-                                        composer.params.copyWith(n: int.tryParse(v) ?? 1),
-                                      ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-
-                      InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () => setState(() => _showMore = !_showMore),
-                        child: Container(
-                          width: double.infinity,
-                          padding:
-                              const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHighest
-                                .withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  '更多 · ${composer.params.outputFormat.toUpperCase()} · 背景 ${composer.params.background}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ),
-                              Icon(
-                                _showMore
-                                    ? Icons.keyboard_arrow_up_rounded
-                                    : Icons.keyboard_arrow_down_rounded,
-                                size: 18,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      if (_showMore) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.bottomSheetTheme.backgroundColor,
+        border: Border(top: BorderSide(color: theme.dividerColor, width: 1)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 参考图横向条
+              if (composer.inputImages.isNotEmpty) ...[
+                SizedBox(
+                  height: 60,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: composer.inputImages.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (_, idx) {
+                      final item = composer.inputImages[idx];
+                      return GestureDetector(
+                        onTap: () => _showReferenceActions(item),
+                        child: Stack(
                           children: [
-                            if (caps.supportsOutputFormat)
-                              SizedBox(
-                                width: 130,
-                                child: _PillDropdown(
-                                  prefix: '格式',
-                                  value: caps.outputFormats
-                                          .contains(composer.params.outputFormat)
-                                      ? composer.params.outputFormat
-                                      : caps.outputFormats.first,
-                                  items: caps.outputFormats,
-                                  onChanged: (v) =>
-                                      ref.read(composerProvider.notifier).updateParams(
-                                            composer.params.copyWith(outputFormat: v),
-                                          ),
-                                ),
-                              ),
-                            if (caps.supportsBackground)
-                              SizedBox(
-                                width: 150,
-                                child: _PillDropdown(
-                                  prefix: '背景',
-                                  value: composer.params.background,
-                                  items: const ['auto', 'transparent', 'opaque'],
-                                  onChanged: (v) =>
-                                      ref.read(composerProvider.notifier).updateParams(
-                                            composer.params.copyWith(background: v),
-                                          ),
-                                ),
-                              ),
-                            if (caps.supportsComplexity)
-                              SizedBox(
-                                width: 145,
-                                child: _PillDropdown(
-                                  prefix: '复杂度',
-                                  value: composer.params.complexity,
-                                  items: const ['auto', 'low', 'medium', 'high'],
-                                  onChanged: (v) =>
-                                      ref.read(composerProvider.notifier).updateParams(
-                                            composer.params.copyWith(complexity: v),
-                                          ),
-                                ),
-                              ),
-                            if (caps.supportsThinkingLevel)
-                              SizedBox(
-                                width: 150,
-                                child: _PillDropdown(
-                                  prefix: '思考',
-                                  value: composer.params.thinkingLevel ?? 'auto',
-                                  items: const ['auto', 'minimal', 'low', 'medium', 'high'],
-                                  onChanged: (v) =>
-                                      ref.read(composerProvider.notifier).updateParams(
-                                            composer.params.copyWith(thinkingLevel: v),
-                                          ),
-                                ),
-                              ),
-                            if (caps.supportsGoogleSearch)
-                              FilterChip(
-                                label: const Text('联网搜索'),
-                                selected: composer.params.googleSearch,
-                                onSelected: (v) =>
-                                    ref.read(composerProvider.notifier).updateParams(
-                                          composer.params.copyWith(googleSearch: v),
-                                        ),
-                              ),
-                            if (caps.supportsImageSearch)
-                              FilterChip(
-                                label: const Text('图片搜索'),
-                                selected: composer.params.imageSearch,
-                                onSelected: (v) =>
-                                    ref.read(composerProvider.notifier).updateParams(
-                                          composer.params.copyWith(imageSearch: v),
-                                        ),
-                              ),
-                            if (caps.supportsWatermark)
-                              FilterChip(
-                                label: const Text('去水印'),
-                                selected: !(composer.params.watermark ?? false),
-                                onSelected: (v) =>
-                                    ref.read(composerProvider.notifier).updateParams(
-                                          composer.params.copyWith(watermark: !v),
-                                        ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ],
-
-                    const SizedBox(height: 10),
-                    // 底部主操作栏
-                    Row(
-                      children: [
-                        PopupMenuButton<String>(
-                          tooltip: '添加参考图或草图',
-                          onSelected: (val) {
-                            if (val == 'gallery') _pickImages(ImageSource.gallery);
-                            if (val == 'camera') _pickImages(ImageSource.camera);
-                            if (val == 'sketch') _openBlankSketch();
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'gallery',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(Icons.photo_library_outlined),
-                                title: Text('从相册选择参考图'),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.memory(
+                                item.bytes,
+                                width: 60,
+                                height: 60,
+                                fit: BoxFit.cover,
                               ),
                             ),
-                            PopupMenuItem(
-                              value: 'camera',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(Icons.camera_alt_outlined),
-                                title: Text('拍照作为参考图'),
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'sketch',
-                              child: ListTile(
-                                dense: true,
-                                leading: Icon(Icons.draw_outlined),
-                                title: Text('打开空白画板'),
-                              ),
-                            ),
-                          ],
-                          child: Container(
-                            width: 46,
-                            height: 46,
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surfaceContainerHighest
-                                  .withValues(alpha: 0.72),
-                              borderRadius: BorderRadius.circular(15),
-                              border: Border.all(color: theme.dividerColor),
-                            ),
-                            child: const Icon(Icons.add_rounded),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Container(
-                            height: 46,
-                            decoration: BoxDecoration(
-                              gradient: _submitting ? null : AppTheme.buttonGradient,
-                              color: _submitting
-                                  ? theme.colorScheme.surfaceContainerHighest
-                                  : null,
-                              borderRadius: BorderRadius.circular(15),
-                              boxShadow: _submitting
-                                  ? null
-                                  : [
-                                      BoxShadow(
-                                        color: AppTheme.brandIndigo.withValues(alpha: 0.35),
-                                        blurRadius: 14,
-                                        offset: const Offset(0, 4),
-                                      ),
-                                    ],
-                            ),
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(15),
-                                onTap: _submitting ? null : _submit,
-                                child: Center(
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (_submitting)
-                                        const SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white,
-                                          ),
-                                        )
-                                      else
-                                        const Icon(Icons.auto_awesome_rounded,
-                                            size: 18, color: Colors.white),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        composer.inputImages.isNotEmpty
-                                            ? '编辑图像'
-                                            : '生成图像',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 15,
-                                        ),
-                                      ),
-                                    ],
+                            if (item.maskPngBytes != null ||
+                                item.markupPngBytes != null)
+                              Positioned(
+                                bottom: 3,
+                                left: 3,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 4, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.8),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    item.maskPngBytes != null ? '遮罩' : '标注',
+                                    style: const TextStyle(
+                                        color: Colors.white, fontSize: 9),
                                   ),
                                 ),
                               ),
+                            Positioned(
+                              top: 2,
+                              right: 2,
+                              child: GestureDetector(
+                                onTap: () => ref
+                                    .read(composerProvider.notifier)
+                                    .removeInputImage(item.id),
+                                child: Container(
+                                  decoration: const BoxDecoration(
+                                    color: Colors.black87,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  padding: const EdgeInsets.all(2),
+                                  child: const Icon(Icons.close,
+                                      size: 11, color: Colors.white),
+                                ),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ],
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+
+              // 提示词输入区
+              TextField(
+                controller: _promptCtrl,
+                minLines: 1,
+                maxLines: 5,
+                onChanged: (v) => ref.read(composerProvider.notifier).setPrompt(v),
+                decoration: InputDecoration(
+                  hintText: settings.batchPromptEnabled
+                      ? '批量模式：输入多条提示词，空两行分隔…'
+                      : '描述你想生成的画面…',
+                  isDense: true,
                 ),
               ),
-            ),
+              const SizedBox(height: 8),
+
+              // 底部单行工具栏：+参考图 / 统一参数设置下拉按钮 / 纯色生成主按钮
+              Row(
+                children: [
+                  PopupMenuButton<String>(
+                    tooltip: '添加参考图或草图',
+                    onSelected: (val) {
+                      if (val == 'gallery') _pickImages(ImageSource.gallery);
+                      if (val == 'camera') _pickImages(ImageSource.camera);
+                      if (val == 'sketch') _openBlankSketch();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'gallery',
+                        child: ListTile(
+                          dense: true,
+                          leading: Icon(Icons.photo_library_outlined),
+                          title: Text('从相册选择参考图'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'camera',
+                        child: ListTile(
+                          dense: true,
+                          leading: Icon(Icons.camera_alt_outlined),
+                          title: Text('拍照作为参考图'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'sketch',
+                        child: ListTile(
+                          dense: true,
+                          leading: Icon(Icons.draw_outlined),
+                          title: Text('打开空白画板'),
+                        ),
+                      ),
+                    ],
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: theme.dividerColor),
+                      ),
+                      child: const Icon(Icons.add_rounded, size: 20),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+
+                  // 统一参数设置下拉按钮（展示当前模型与关键参数摘要，点击展开全部参数菜单）
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _openGenerationSettingsMenu,
+                      child: Container(
+                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: theme.dividerColor),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.tune_rounded, size: 16),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                summaryParts.join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+
+                  // 纯色高对比度主操作按钮
+                  SizedBox(
+                    height: 40,
+                    child: FilledButton.icon(
+                      onPressed: _submitting ? null : _submit,
+                      style: FilledButton.styleFrom(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                      ),
+                      icon: _submitting
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: theme.colorScheme.onPrimary,
+                              ),
+                            )
+                          : const Icon(Icons.arrow_upward_rounded, size: 18),
+                      label: Text(
+                        composer.inputImages.isNotEmpty ? '编辑' : '生成',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -901,77 +851,30 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   }
 }
 
-class _PillButton extends StatelessWidget {
-  final String? prefix;
-  final Color? dotColor;
-  final String label;
-  final IconData? trailing;
-  final VoidCallback onTap;
+class _SettingLabel extends StatelessWidget {
+  final String text;
 
-  const _PillButton({
-    this.prefix,
-    this.dotColor,
-    required this.label,
-    this.trailing,
-    required this.onTap,
-  });
+  const _SettingLabel(this.text);
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: onTap,
-      child: Container(
-        height: 38,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: theme.dividerColor.withValues(alpha: 0.8)),
-        ),
-        child: Row(
-          children: [
-            if (dotColor != null) ...[
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 7),
-            ],
-            if (prefix != null) ...[
-              Text(
-                prefix!,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(width: 6),
-            ],
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-              ),
-            ),
-            if (trailing != null) Icon(trailing, size: 16),
-          ],
-        ),
-      ),
+    return Text(
+      text,
+      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            fontWeight: FontWeight.w700,
+          ),
     );
   }
 }
 
-class _PillDropdown extends StatelessWidget {
+class _MenuDropdown extends StatelessWidget {
   final String prefix;
   final String value;
   final List<String> items;
   final ValueChanged<String> onChanged;
 
-  const _PillDropdown({
+  const _MenuDropdown({
     required this.prefix,
     required this.value,
     required this.items,
@@ -983,11 +886,11 @@ class _PillDropdown extends StatelessWidget {
     final theme = Theme.of(context);
     return Container(
       height: 38,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: theme.dividerColor.withValues(alpha: 0.8)),
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: theme.dividerColor),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
