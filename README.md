@@ -92,6 +92,12 @@ flutter build apk --release --split-per-abi
 
 构建产物位于 `build/app/outputs/flutter-apk/`。
 
+### GitHub Actions 自动构建与发布
+
+仓库已配置 [Android Build & Release](.github/workflows/android-build.yml) 工作流：
+- 推送到 `main` 分支：自动执行静态分析、单元测试，使用仓库 Secrets 中的签名密钥编译分 ABI 正式版 APK，并上传至 Actions Artifacts。
+- 推送 `v*` 标签（例如 `git tag v1.0.1 && git push origin v1.0.1`）或在 Actions 页面手动点击 **Run workflow** 并填写 `release_tag`：自动编译正式签名 APK、生成 `SHA256SUMS.txt` 并发布/更新对应的 GitHub Release。
+
 ---
 
 ## ⚙️ Android 后台保活建议
