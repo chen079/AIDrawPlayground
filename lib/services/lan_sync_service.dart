@@ -267,6 +267,7 @@ class LanSyncService {
           }
           final bytes = builder.takeBytes();
           await cloudSyncService.imageStore.saveRawWithId(rawId, bytes);
+          _lastSyncIdToSourceId = {..._lastSyncIdToSourceId, rawId: rawId};
           _lastAvailableImages = {..._lastAvailableImages, rawId};
           req.response.statusCode = HttpStatus.ok;
           req.response.write('OK');
@@ -287,9 +288,15 @@ class LanSyncService {
           await req.response.close();
           return;
         }
+        final modeHeader = (req.headers.value('x-sync-asset-mode') ?? '').trim();
+        final effectiveOptions = modeHeader.isNotEmpty
+            ? _serverOptions.copyWith(
+                assetSyncMode: AssetSyncMode.fromString(modeHeader),
+              )
+            : _serverOptions;
         final summary = await cloudSyncService.applyIncomingMergedManifest(
           Map<String, dynamic>.from(decoded),
-          options: _serverOptions,
+          options: effectiveOptions,
         );
         _onHostLog?.call(
           '双向同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库',
@@ -349,7 +356,12 @@ class LanSyncService {
     onProgress?.call(const CloudSyncProgress('正在握手并校验局域网配对码…'));
     await pingHost(host: host, port: port, pin: pin);
 
-    final dio = _clientDio(host: host, port: port, pin: pin);
+    final dio = _clientDio(
+      host: host,
+      port: port,
+      pin: pin,
+      extraHeaders: {'x-sync-asset-mode': config.assetSyncMode.name},
+    );
     final transport = _LanRemoteTransport(dio: dio);
     return cloudSyncService.syncWithTransport(
       transport,
@@ -364,15 +376,19 @@ class LanSyncService {
     required String host,
     required int port,
     required String pin,
+    Map<String, String> extraHeaders = const {},
   }) {
     final cleanHost = host.trim();
     return Dio(
       BaseOptions(
         baseUrl: 'http://$cleanHost:$port',
-        connectTimeout: const Duration(seconds: 8),
-        sendTimeout: const Duration(seconds: 60),
-        receiveTimeout: const Duration(seconds: 60),
-        headers: {'x-sync-pin': pin.trim()},
+        connectTimeout: const Duration(seconds: 10),
+        sendTimeout: const Duration(seconds: 180),
+        receiveTimeout: const Duration(seconds: 180),
+        headers: {
+          'x-sync-pin': pin.trim(),
+          ...extraHeaders,
+        },
         validateStatus: (_) => true,
       ),
     );

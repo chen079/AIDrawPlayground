@@ -344,12 +344,11 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     await _persist();
   }
 
-  /// 删除资产库（同时移除库内资产条目，不删除仍被历史任务引用的图片文件）
+  /// 删除资产库（同时移除库内资产条目并批量记录墓碑，不删除仍被历史任务引用的图片或电脑原文件）
   Future<void> deleteLibrary(String libraryId) async {
-    final removedAssetIds = state.assets
-        .where((a) => a.libraryId == libraryId)
-        .map((a) => a.id)
-        .toSet();
+    final removedAssets =
+        state.assets.where((a) => a.libraryId == libraryId).toList();
+    final removedAssetIds = removedAssets.map((a) => a.id).toSet();
     final nextLibs = state.libraries.where((l) => l.id != libraryId).toList();
     final nextAssets =
         state.assets.where((a) => a.libraryId != libraryId).toList();
@@ -367,11 +366,17 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       packs: nextPacks,
     );
     await _persist();
-    final syncSvc = ref.read(cloudSyncServiceProvider);
-    await syncSvc.recordTombstone('assetLib', libraryId);
-    for (final aid in removedAssetIds) {
-      await syncSvc.recordTombstone('assetItem', aid);
-    }
+    final tombstones = <(String, String)>[
+      ('assetLib', libraryId),
+      for (final a in removedAssets) ...[
+        ('assetItem', a.id),
+        if (!ImageStore.isLinkedFileId(a.imageId))
+          ('assetContent', '${a.libraryId}::${a.imageId}')
+        else if (a.contentHash != null && a.contentHash!.isNotEmpty)
+          ('assetContent', '${a.libraryId}::${a.contentHash!}'),
+      ],
+    ];
+    await ref.read(cloudSyncServiceProvider).recordTombstonesBatch(tombstones);
   }
 
   static String _pathKey(String path) {
@@ -546,6 +551,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     }
 
     final existingKeys = <String>{};
+    final removedAssets = <ReferenceAssetItem>[];
     final removedAssetIds = <String>{};
     final keptAssets = <ReferenceAssetItem>[];
     var hasPinnedRef = false;
@@ -554,6 +560,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       if (a.libraryId == lib.id && ImageStore.isLinkedFileId(a.imageId)) {
         final key = _pathKey(ImageStore.linkedFilePath(a.imageId));
         if (!diskFiles.containsKey(key)) {
+          removedAssets.add(a);
           removedAssetIds.add(a.id);
           continue;
         }
@@ -612,6 +619,17 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       packs: nextPacks,
     );
     await _persist();
+    // 在电脑资源管理器中删掉直连文件夹里的图片时，也写入删除墓碑，防止下次双向同步又从手机“复活”回来
+    if (removedAssets.isNotEmpty) {
+      final tombstones = <(String, String)>[
+        for (final a in removedAssets) ...[
+          ('assetItem', a.id),
+          if (a.contentHash != null && a.contentHash!.isNotEmpty)
+            ('assetContent', '${a.libraryId}::${a.contentHash!}'),
+        ],
+      ];
+      await ref.read(cloudSyncServiceProvider).recordTombstonesBatch(tombstones);
+    }
     return (
       added: newlyFound.length,
       removed: removedAssetIds.length,
@@ -1055,6 +1073,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
   }
 
   Future<void> deleteAsset(String assetId) async {
+    final target = state.assetById(assetId);
     final nextAssets = state.assets.where((a) => a.id != assetId).toList();
     final nextPacks = state.packs
         .map((p) => p.copyWith(
@@ -1063,7 +1082,16 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
         .toList();
     state = state.copyWith(assets: nextAssets, packs: nextPacks);
     await _persist();
-    await ref.read(cloudSyncServiceProvider).recordTombstone('assetItem', assetId);
+    final tombstones = <(String, String)>[
+      ('assetItem', assetId),
+      if (target != null && !ImageStore.isLinkedFileId(target.imageId))
+        ('assetContent', '${target.libraryId}::${target.imageId}')
+      else if (target != null &&
+          target.contentHash != null &&
+          target.contentHash!.isNotEmpty)
+        ('assetContent', '${target.libraryId}::${target.contentHash!}'),
+    ];
+    await ref.read(cloudSyncServiceProvider).recordTombstonesBatch(tombstones);
   }
 
   /// 将单张资产转为 Composer 参考图草稿（携带来源资产库 ID，支持成图自动回存）

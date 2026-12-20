@@ -336,6 +336,146 @@ void main() {
       }
     });
 
+    test('v1.7.1 回归：本机缺失图片文件时自动识别补全下载 + S3 分页解析 + 双向删图墓碑防复活', () async {
+      SharedPreferences.setMockInitialValues({});
+      // 1. S3 ListObjectsV2 分页解析
+      const page1Xml = '''
+<ListBucketResult>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok_page_2</NextContinuationToken>
+  <Contents><Key>ai-draw-playground/images/aaa.png</Key></Contents>
+</ListBucketResult>
+''';
+      final parsedPage = CloudSyncService.parseS3ListPage(page1Xml);
+      expect(parsedPage.keys, ['ai-draw-playground/images/aaa.png']);
+      expect(parsedPage.nextContinuationToken, 'tok_page_2');
+
+      // 2. 缺失本地文件的资产库条目在再次同步时自动自愈下载 + 删图墓碑双向同步防复活
+      final tempRoot = Directory.systemTemp.createTempSync('aidraw_v171_heal_');
+      final dbA = LocalDatabase(customPath: p.join(tempRoot.path, 'a.db'));
+      final storeA = ImageStore(
+        customDir: Directory(p.join(tempRoot.path, 'a_imgs'))..createSync(),
+      );
+      final dbB = LocalDatabase(customPath: p.join(tempRoot.path, 'b.db'));
+      final storeB = ImageStore(
+        customDir: Directory(p.join(tempRoot.path, 'b_imgs'))..createSync(),
+      );
+      final containerA = ProviderContainer(
+        overrides: [
+          localDatabaseProvider.overrideWithValue(dbA),
+          imageStoreProvider.overrideWithValue(storeA),
+        ],
+      );
+      final containerB = ProviderContainer(
+        overrides: [
+          localDatabaseProvider.overrideWithValue(dbB),
+          imageStoreProvider.overrideWithValue(storeB),
+        ],
+      );
+      final transport = _InMemorySyncTransport();
+
+      try {
+        // Device A 创建库与 2 张图并上传到 transport
+        final libA = await containerA
+            .read(referenceAssetsProvider.notifier)
+            .createLibrary(name: '李书剑');
+        final item1 = await containerA
+            .read(referenceAssetsProvider.notifier)
+            .addAssetFromBytes(
+              bytes: _makePngVariant(71),
+              name: 'img1',
+              libraryId: libA.id,
+              selectedAsReference: true,
+            );
+        final item2 = await containerA
+            .read(referenceAssetsProvider.notifier)
+            .addAssetFromBytes(
+              bytes: _makePngVariant(72),
+              name: 'img2',
+              libraryId: libA.id,
+              selectedAsReference: false,
+            );
+
+        await containerA.read(cloudSyncServiceProvider).syncWithTransport(
+              transport,
+              const CloudSyncConfig(
+                enabled: true,
+                syncTasksAndImages: false,
+                syncAssetLibraries: true,
+                assetSyncMode: AssetSyncMode.all,
+              ),
+              updateLastSyncAt: false,
+            );
+
+        // Device B 先用 pinnedOnly 同步 -> B 端只应落盘 1 张已勾选图，不出现空白灰块
+        await containerB.read(cloudSyncServiceProvider).syncWithTransport(
+              transport,
+              const CloudSyncConfig(
+                enabled: true,
+                syncTasksAndImages: false,
+                syncAssetLibraries: true,
+                assetSyncMode: AssetSyncMode.pinnedOnly,
+              ),
+              updateLastSyncAt: false,
+            );
+        await containerB.read(referenceAssetsProvider.notifier).load();
+        expect(containerB.read(referenceAssetsProvider).assets.length, 1);
+
+        // Device B 切换为 all 模式并人为删掉本地磁盘图片模拟旧版缺失文件 -> 同步后必须自动补全 2 张图！
+        await storeB.clearAllImages();
+        final healRes = await containerB
+            .read(cloudSyncServiceProvider)
+            .syncWithTransport(
+              transport,
+              const CloudSyncConfig(
+                enabled: true,
+                syncTasksAndImages: false,
+                syncAssetLibraries: true,
+                assetSyncMode: AssetSyncMode.all,
+              ),
+              updateLastSyncAt: false,
+            );
+        expect(healRes.downloadedImages, 2);
+        expect(await storeB.readBytes(item1.imageId), isNotNull);
+        expect(await storeB.readBytes(item2.imageId), isNotNull);
+
+        // Device B 删除 item2 -> 写入墓碑 -> 同步到远端再同步回 Device A -> A 端也删除 item2 且不复活
+        await containerB.read(referenceAssetsProvider.notifier).load();
+        await containerB.read(referenceAssetsProvider.notifier).deleteAsset(item2.id);
+        await containerB.read(cloudSyncServiceProvider).syncWithTransport(
+              transport,
+              const CloudSyncConfig(
+                enabled: true,
+                syncTasksAndImages: false,
+                syncAssetLibraries: true,
+                assetSyncMode: AssetSyncMode.all,
+              ),
+              updateLastSyncAt: false,
+            );
+        await containerA.read(cloudSyncServiceProvider).syncWithTransport(
+              transport,
+              const CloudSyncConfig(
+                enabled: true,
+                syncTasksAndImages: false,
+                syncAssetLibraries: true,
+                assetSyncMode: AssetSyncMode.all,
+              ),
+              updateLastSyncAt: false,
+            );
+        await containerA.read(referenceAssetsProvider.notifier).load();
+        expect(containerA.read(referenceAssetsProvider).assets.length, 1);
+        expect(containerA.read(referenceAssetsProvider).assets.first.id, item1.id);
+      } finally {
+        containerA.dispose();
+        containerB.dispose();
+        await dbA.close();
+        await dbB.close();
+        try {
+          tempRoot.deleteSync(recursive: true);
+        } catch (_) {}
+      }
+    });
+
     testWidgets('CloudSyncScreen 在手机窄屏 (360px) 与桌面宽屏 (1280px) 双 Tab 渲染无溢出',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
