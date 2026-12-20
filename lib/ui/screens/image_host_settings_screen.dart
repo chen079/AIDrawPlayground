@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/image_host_config.dart';
 import '../../services/image_host_service.dart';
 import '../../state/services_provider.dart';
+import '../widgets/app_toast.dart';
 
 /// 图床 API 配置页：支持 Lsky Pro（兰空图床）、Chevereto、SM.MS、ImgBB、EasyImages、CF-ImgBed 与自定义图床
 class ImageHostSettingsScreen extends ConsumerStatefulWidget {
@@ -62,9 +63,7 @@ class _ImageHostSettingsScreenState
     final cleared = await ref.read(imageHostServiceProvider).clearCache();
     await _refreshCacheCount();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已清除 $cleared 条图床直链缓存')),
-      );
+      AppToast.success(context, '已清除 $cleared 条图床直链缓存');
     }
   }
 
@@ -106,9 +105,7 @@ class _ImageHostSettingsScreenState
         .read(settingsProvider.notifier)
         .updateSettings(current.copyWith(imageHost: cfg));
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('图床配置已保存')),
-      );
+      AppToast.success(context, '图床配置已保存');
       Navigator.of(context).pop();
     }
   }
@@ -413,9 +410,7 @@ class _ImageHostSettingsScreenState
                     icon: const Icon(Icons.copy_rounded, size: 18),
                     onPressed: () {
                       Clipboard.setData(ClipboardData(text: _testResultUrl!));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已复制直链')),
-                      );
+                      AppToast.success(context, '已复制直链', icon: Icons.copy_rounded);
                     },
                   ),
                 ],

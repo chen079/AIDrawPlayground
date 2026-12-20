@@ -17,6 +17,7 @@ import '../../state/agent_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_toast.dart';
 import 'image_host_settings_screen.dart';
 
 /// 现代化设置页：一键导入参考项目预置服务商、多配置管理、Android 后台保活诊断、备份恢复与致谢
@@ -282,9 +283,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 if (ctx.mounted) Navigator.of(ctx).pop();
               } catch (e) {
                 if (ctx.mounted) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    SnackBar(content: Text('JSON 格式错误：$e')),
-                  );
+                  AppToast.error(ctx, 'JSON 格式错误：$e');
                 }
               }
             },
@@ -306,9 +305,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('导出失败：$e')),
-        );
+        AppToast.error(context, '导出失败：$e');
       }
     }
   }
@@ -327,19 +324,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       await ref.read(tasksProvider.notifier).loadAndRecover();
       await ref.read(agentProvider.notifier).load();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '导入完成：${summary.importedTasks} 个任务、${summary.importedProfiles} 个配置、${summary.importedImages} 张图片',
-            ),
-          ),
+        AppToast.success(
+          context,
+          '导入完成：${summary.importedTasks} 个任务、${summary.importedProfiles} 个配置、${summary.importedImages} 张图片',
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('导入失败：$e')),
-        );
+        AppToast.error(context, '导入失败：$e');
       }
     }
   }
@@ -818,7 +810,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.2.7 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.2.8 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -848,7 +840,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.2.7',
+                  applicationVersion: '1.2.8',
                 ),
               ),
             ],
@@ -1001,9 +993,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
       );
       if (!mounted) return;
       if (models.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('未拉取到可用模型')),
-        );
+        AppToast.info(context, '未拉取到可用模型');
         return;
       }
       final selected = Set<String>.from(_buildDraft().modelList);
@@ -1065,9 +1055,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('拉取模型失败：$e')),
-        );
+        AppToast.error(context, '拉取模型失败：$e');
       }
     } finally {
       if (mounted) setState(() => _fetchingModels = false);

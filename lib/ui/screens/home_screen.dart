@@ -8,6 +8,7 @@ import '../../models/task_models.dart';
 import '../../state/agent_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/composer_sheet.dart';
 import '../widgets/task_card.dart';
 import 'agent_tab.dart';
@@ -89,8 +90,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final added = ref.read(composerProvider).inputImages.length - before;
     setState(() => _tabIndex = 0);
     if (added > 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已添加 $added 张分享图片作为参考图')),
+      AppToast.success(
+        context,
+        '已添加 $added 张分享图片作为参考图',
+        icon: Icons.add_photo_alternate_outlined,
       );
     }
   }
@@ -402,6 +405,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                             ImageUtils.detectMimeFromBytes(bytes),
                                       ),
                                     );
+                                if (context.mounted) {
+                                  AppToast.success(
+                                    context,
+                                    '已添加到参考图列表',
+                                    icon: Icons.add_photo_alternate_outlined,
+                                  );
+                                }
                               }
                             },
                             onDelete: () =>

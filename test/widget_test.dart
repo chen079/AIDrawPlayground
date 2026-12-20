@@ -29,6 +29,7 @@ import 'package:ai_draw_playground/storage/local_database.dart';
 import 'package:ai_draw_playground/ui/screens/settings_screen.dart';
 import 'package:ai_draw_playground/ui/screens/task_detail_sheet.dart';
 import 'package:ai_draw_playground/ui/theme/app_theme.dart';
+import 'package:ai_draw_playground/ui/widgets/app_toast.dart';
 import 'package:ai_draw_playground/ui/widgets/task_card.dart';
 
 void main() {
@@ -637,6 +638,44 @@ void main() {
       expect(f, findsOneWidget);
       expect(tester.getSize(f).height, lessThan(28));
     }
+  });
+
+  testWidgets('AppToast floats at top of viewport without blocking bottom controls',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      AppToast.dismiss();
+      tester.view.reset();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => Center(
+              child: FilledButton(
+                onPressed: () => AppToast.success(ctx, '已添加到参考图列表'),
+                child: const Text('触发提示'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('触发提示'));
+    await tester.pumpAndSettle();
+
+    final toastText = find.text('已添加到参考图列表');
+    expect(toastText, findsOneWidget);
+    // 验证 Toast 位于屏幕顶部区域（远高于底部生成栏）
+    expect(tester.getTopLeft(toastText).dy, lessThan(120));
+
+    // 自动消失后应清理完成
+    await tester.pump(const Duration(seconds: 3));
+    expect(toastText, findsNothing);
   });
 
   testWidgets('App renders main Gallery & Agent navigation shell', (tester) async {

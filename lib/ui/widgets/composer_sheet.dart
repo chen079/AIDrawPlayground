@@ -14,6 +14,7 @@ import '../screens/mask_editor_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/sketch_board_screen.dart';
 import '../theme/app_theme.dart';
+import 'app_toast.dart';
 
 /// 极简紧凑底部绘图输入栏：所有生成参数收纳在统一的参数设置按钮下拉面板内
 class ComposerSheet extends ConsumerStatefulWidget {
@@ -108,9 +109,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('选择图片失败：$e')),
-        );
+        AppToast.error(context, '选择图片失败：$e');
       }
     }
   }
@@ -217,15 +216,12 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     final settings = ref.read(settingsProvider);
     final profile = settings.activeProfile;
     if (profile.apiKey.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('请先在设置中填写 API Key（支持一键导入 APIMart / 摸鱼AI 等预置）'),
-          action: SnackBarAction(
-            label: '去设置',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            ),
-          ),
+      AppToast.info(
+        context,
+        '请先在设置中填写 API Key',
+        actionLabel: '去设置',
+        onAction: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const SettingsScreen()),
         ),
       );
       return;
@@ -239,9 +235,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e')),
-        );
+        AppToast.error(context, '$e');
       }
     } finally {
       if (mounted) setState(() => _submitting = false);

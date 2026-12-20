@@ -11,6 +11,7 @@ import '../../domain/size_utils.dart';
 import '../../models/task_models.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/stored_image_view.dart';
 import 'lightbox_screen.dart';
 
@@ -248,9 +249,7 @@ class _TaskDetailContent extends ConsumerWidget {
           trailing: TextButton.icon(
             onPressed: () {
               Clipboard.setData(ClipboardData(text: task.prompt));
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('已复制提示词')),
-              );
+              AppToast.success(context, '已复制提示词', icon: Icons.copy_rounded);
             },
             icon: const Icon(Icons.copy_rounded, size: 14),
             label: const Text('复制', maxLines: 1, softWrap: false),
@@ -424,7 +423,16 @@ class _TaskDetailContent extends ConsumerWidget {
                       );
                   ref.read(composerProvider.notifier).setExpanded(true);
                 }
-                if (context.mounted) Navigator.of(context).pop();
+                if (context.mounted) {
+                  if (bytes != null) {
+                    AppToast.success(
+                      context,
+                      '已添加到参考图列表',
+                      icon: Icons.add_photo_alternate_outlined,
+                    );
+                  }
+                  Navigator.of(context).pop();
+                }
               },
               icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
               label: singleLineLabel('继续编辑'),
@@ -488,9 +496,7 @@ class _TaskDetailContent extends ConsumerWidget {
       }
     }
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已保存 $saved 张图片到系统相册')),
-      );
+      AppToast.success(context, '已保存 $saved 张图片到系统相册');
     }
   }
 

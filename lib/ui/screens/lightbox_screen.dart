@@ -11,6 +11,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../domain/image_utils.dart';
 import '../../models/task_models.dart';
 import '../../state/services_provider.dart';
+import '../widgets/app_toast.dart';
 
 /// 全屏图片灯箱（基于 photo_view 实现双指缩放、滑动切换、保存到相册、系统分享与发送至参考图）
 class LightboxScreen extends ConsumerStatefulWidget {
@@ -62,15 +63,11 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
       }
       await Gal.putImage(path, album: 'AIDrawPlayground');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已保存到相册 (Pictures/AIDrawPlayground)')),
-        );
+        AppToast.success(context, '已保存到相册 (Pictures/AIDrawPlayground)');
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('保存失败：$e')),
-        );
+        AppToast.error(context, '保存失败：$e');
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -92,9 +89,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
     if (_uploading) return;
     final cfg = ref.read(settingsProvider).imageHost;
     if (!cfg.isConfigured) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先在「设置 → 图床直链上传」中启用并配置图床')),
-      );
+      AppToast.info(context, '请先在「设置 → 图床直链上传」中启用并配置图床');
       return;
     }
     setState(() => _uploading = true);
@@ -108,15 +103,11 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
           );
       await Clipboard.setData(ClipboardData(text: url));
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已上传图床并复制直链：$url')),
-        );
+        AppToast.success(context, '已上传图床并复制直链');
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('上传图床失败：$e')),
-        );
+        AppToast.error(context, '上传图床失败：$e');
       }
     } finally {
       if (mounted) setState(() => _uploading = false);
@@ -135,10 +126,12 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
         );
     ref.read(composerProvider.notifier).setExpanded(true);
     if (mounted) {
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已添加到参考图列表')),
+      AppToast.success(
+        context,
+        '已添加到参考图列表',
+        icon: Icons.add_photo_alternate_outlined,
       );
+      Navigator.of(context).pop();
     }
   }
 
