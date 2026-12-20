@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../domain/reference_presets.dart';
 import 'api_profile.dart';
+import 'cloud_sync_config.dart';
 import 'image_host_config.dart';
 
 enum NotificationPolicy {
@@ -20,6 +21,42 @@ enum NotificationPolicy {
   }
 }
 
+enum RetryMode {
+  newTask,
+  overwriteFailed,
+  overwriteAll;
+
+  static RetryMode fromString(String? value) {
+    switch (value) {
+      case 'overwriteFailed':
+        return RetryMode.overwriteFailed;
+      case 'overwriteAll':
+        return RetryMode.overwriteAll;
+      case 'newTask':
+      default:
+        return RetryMode.newTask;
+    }
+  }
+}
+
+enum AgentApiConfigMode {
+  off,
+  native,
+  hybrid;
+
+  static AgentApiConfigMode fromString(String? value) {
+    switch (value) {
+      case 'native':
+        return AgentApiConfigMode.native;
+      case 'hybrid':
+        return AgentApiConfigMode.hybrid;
+      case 'off':
+      default:
+        return AgentApiConfigMode.off;
+    }
+  }
+}
+
 class AppSettings {
   final List<ApiProfile> profiles;
   final String activeProfileId;
@@ -30,31 +67,49 @@ class AppSettings {
   final bool enableForegroundKeepAlive;
   final bool keepScreenAwakeWhileDrawing;
   final bool clearInputAfterSubmit;
+  final bool persistInputOnRestart;
+  final bool allowPromptRewrite;
+  final RetryMode retryMode;
+  final bool saveTasksToActiveFavoriteCollection;
+  final bool autoCheckUpdate;
   final bool batchPromptEnabled;
   final bool batchConcurrent;
   final int batchConcurrency;
   final bool autoSaveToGallery;
   final ImageHostConfig imageHost;
+  final CloudSyncConfig cloudSync;
+  final AgentApiConfigMode agentApiConfigMode;
   final String? agentTextProfileId;
   final String? agentImageProfileId;
+  final bool agentWebSearch;
+  final int agentMaxToolRounds;
 
   const AppSettings({
     required this.profiles,
     required this.activeProfileId,
     this.customProviders = const [],
     this.themeMode = ThemeMode.dark,
-    this.language = 'auto',
+    this.language = 'zh',
     this.notificationPolicy = NotificationPolicy.backgroundOnly,
     this.enableForegroundKeepAlive = true,
     this.keepScreenAwakeWhileDrawing = false,
     this.clearInputAfterSubmit = true,
+    this.persistInputOnRestart = true,
+    this.allowPromptRewrite = true,
+    this.retryMode = RetryMode.newTask,
+    this.saveTasksToActiveFavoriteCollection = true,
+    this.autoCheckUpdate = true,
     this.batchPromptEnabled = false,
     this.batchConcurrent = true,
     this.batchConcurrency = 2,
     this.autoSaveToGallery = false,
     this.imageHost = const ImageHostConfig(),
+    this.cloudSync = const CloudSyncConfig(),
+    this.agentApiConfigMode = AgentApiConfigMode.off,
     this.agentTextProfileId,
     this.agentImageProfileId,
+    this.agentWebSearch = false,
+    this.agentMaxToolRounds = 8,
   });
 
   factory AppSettings.defaults() {
@@ -103,15 +158,24 @@ class AppSettings {
     bool? enableForegroundKeepAlive,
     bool? keepScreenAwakeWhileDrawing,
     bool? clearInputAfterSubmit,
+    bool? persistInputOnRestart,
+    bool? allowPromptRewrite,
+    RetryMode? retryMode,
+    bool? saveTasksToActiveFavoriteCollection,
+    bool? autoCheckUpdate,
     bool? batchPromptEnabled,
     bool? batchConcurrent,
     int? batchConcurrency,
     bool? autoSaveToGallery,
     ImageHostConfig? imageHost,
+    CloudSyncConfig? cloudSync,
+    AgentApiConfigMode? agentApiConfigMode,
     String? agentTextProfileId,
     bool clearAgentTextProfile = false,
     String? agentImageProfileId,
     bool clearAgentImageProfile = false,
+    bool? agentWebSearch,
+    int? agentMaxToolRounds,
   }) {
     return AppSettings(
       profiles: profiles ?? this.profiles,
@@ -125,17 +189,27 @@ class AppSettings {
       keepScreenAwakeWhileDrawing:
           keepScreenAwakeWhileDrawing ?? this.keepScreenAwakeWhileDrawing,
       clearInputAfterSubmit: clearInputAfterSubmit ?? this.clearInputAfterSubmit,
+      persistInputOnRestart: persistInputOnRestart ?? this.persistInputOnRestart,
+      allowPromptRewrite: allowPromptRewrite ?? this.allowPromptRewrite,
+      retryMode: retryMode ?? this.retryMode,
+      saveTasksToActiveFavoriteCollection:
+          saveTasksToActiveFavoriteCollection ?? this.saveTasksToActiveFavoriteCollection,
+      autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
       batchPromptEnabled: batchPromptEnabled ?? this.batchPromptEnabled,
       batchConcurrent: batchConcurrent ?? this.batchConcurrent,
       batchConcurrency: (batchConcurrency ?? this.batchConcurrency).clamp(1, 6),
       autoSaveToGallery: autoSaveToGallery ?? this.autoSaveToGallery,
       imageHost: imageHost ?? this.imageHost,
+      cloudSync: cloudSync ?? this.cloudSync,
+      agentApiConfigMode: agentApiConfigMode ?? this.agentApiConfigMode,
       agentTextProfileId: clearAgentTextProfile
           ? null
           : (agentTextProfileId ?? this.agentTextProfileId),
       agentImageProfileId: clearAgentImageProfile
           ? null
           : (agentImageProfileId ?? this.agentImageProfileId),
+      agentWebSearch: agentWebSearch ?? this.agentWebSearch,
+      agentMaxToolRounds: (agentMaxToolRounds ?? this.agentMaxToolRounds).clamp(1, 20),
     );
   }
 
@@ -172,12 +246,18 @@ class AppSettings {
               .toList() ??
           const [],
       themeMode: mode,
-      language: json['language'] as String? ?? 'auto',
+      language: json['language'] as String? ?? 'zh',
       notificationPolicy:
           NotificationPolicy.fromString(json['notificationPolicy'] as String?),
       enableForegroundKeepAlive: json['enableForegroundKeepAlive'] as bool? ?? true,
       keepScreenAwakeWhileDrawing: json['keepScreenAwakeWhileDrawing'] as bool? ?? false,
       clearInputAfterSubmit: json['clearInputAfterSubmit'] as bool? ?? true,
+      persistInputOnRestart: json['persistInputOnRestart'] as bool? ?? true,
+      allowPromptRewrite: json['allowPromptRewrite'] as bool? ?? true,
+      retryMode: RetryMode.fromString(json['retryMode'] as String?),
+      saveTasksToActiveFavoriteCollection:
+          json['saveTasksToActiveFavoriteCollection'] as bool? ?? true,
+      autoCheckUpdate: json['autoCheckUpdate'] as bool? ?? true,
       batchPromptEnabled: json['batchPromptEnabled'] as bool? ?? false,
       batchConcurrent: json['batchConcurrent'] as bool? ?? true,
       batchConcurrency: (json['batchConcurrency'] as num?)?.toInt().clamp(1, 6) ?? 2,
@@ -187,8 +267,17 @@ class AppSettings {
               Map<String, dynamic>.from(json['imageHost'] as Map),
             )
           : const ImageHostConfig(),
+      cloudSync: json['cloudSync'] is Map
+          ? CloudSyncConfig.fromJson(
+              Map<String, dynamic>.from(json['cloudSync'] as Map),
+            )
+          : const CloudSyncConfig(),
+      agentApiConfigMode:
+          AgentApiConfigMode.fromString(json['agentApiConfigMode'] as String?),
       agentTextProfileId: json['agentTextProfileId'] as String?,
       agentImageProfileId: json['agentImageProfileId'] as String?,
+      agentWebSearch: json['agentWebSearch'] as bool? ?? false,
+      agentMaxToolRounds: (json['agentMaxToolRounds'] as num?)?.toInt().clamp(1, 20) ?? 8,
     );
   }
 
@@ -202,12 +291,21 @@ class AppSettings {
         'enableForegroundKeepAlive': enableForegroundKeepAlive,
         'keepScreenAwakeWhileDrawing': keepScreenAwakeWhileDrawing,
         'clearInputAfterSubmit': clearInputAfterSubmit,
+        'persistInputOnRestart': persistInputOnRestart,
+        'allowPromptRewrite': allowPromptRewrite,
+        'retryMode': retryMode.name,
+        'saveTasksToActiveFavoriteCollection': saveTasksToActiveFavoriteCollection,
+        'autoCheckUpdate': autoCheckUpdate,
         'batchPromptEnabled': batchPromptEnabled,
         'batchConcurrent': batchConcurrent,
         'batchConcurrency': batchConcurrency,
         'autoSaveToGallery': autoSaveToGallery,
         'imageHost': imageHost.toJson(),
+        'cloudSync': cloudSync.toJson(),
+        'agentApiConfigMode': agentApiConfigMode.name,
         if (agentTextProfileId != null) 'agentTextProfileId': agentTextProfileId,
         if (agentImageProfileId != null) 'agentImageProfileId': agentImageProfileId,
+        'agentWebSearch': agentWebSearch,
+        'agentMaxToolRounds': agentMaxToolRounds,
       };
 }

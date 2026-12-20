@@ -17,6 +17,9 @@ class TaskCard extends ConsumerStatefulWidget {
   final VoidCallback onUseAsReference;
   final VoidCallback onDelete;
   final VoidCallback onCancel;
+  final VoidCallback? onLongPress;
+  final bool selectionMode;
+  final bool selected;
 
   const TaskCard({
     super.key,
@@ -28,6 +31,9 @@ class TaskCard extends ConsumerStatefulWidget {
     required this.onUseAsReference,
     required this.onDelete,
     required this.onCancel,
+    this.onLongPress,
+    this.selectionMode = false,
+    this.selected = false,
   });
 
   @override
@@ -99,24 +105,29 @@ class _TaskCardState extends ConsumerState<TaskCard> {
         color: theme.cardColor,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isRunning
-              ? theme.colorScheme.primary.withValues(alpha: 0.45)
-              : isError
-                  ? theme.colorScheme.error.withValues(alpha: 0.45)
-                  : theme.dividerColor,
-          width: 1,
+          color: widget.selected
+              ? theme.colorScheme.primary
+              : isRunning
+                  ? theme.colorScheme.primary.withValues(alpha: 0.45)
+                  : isError
+                      ? theme.colorScheme.error.withValues(alpha: 0.45)
+                      : theme.dividerColor,
+          width: widget.selected ? 1.8 : 1,
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: widget.onTapCard,
+        onLongPress: widget.onLongPress,
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               GestureDetector(
-                onTap: primaryId != null ? widget.onTapImage : widget.onTapCard,
+                onTap: widget.selectionMode
+                    ? widget.onTapCard
+                    : (primaryId != null ? widget.onTapImage : widget.onTapCard),
                 child: SizedBox(
                   width: 132,
                   height: 132,
@@ -258,6 +269,29 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                             ),
                           ),
                         ),
+                      if (widget.selectionMode)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              color: widget.selected
+                                  ? theme.colorScheme.primary
+                                  : Colors.black.withValues(alpha: 0.55),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 1.6),
+                            ),
+                            child: widget.selected
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    size: 15,
+                                    color: theme.colorScheme.onPrimary,
+                                  )
+                                : null,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -373,6 +407,29 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                           ),
                         ),
                       ),
+                      if (widget.selectionMode)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              color: widget.selected
+                                  ? theme.colorScheme.primary
+                                  : Colors.black.withValues(alpha: 0.55),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 1.6),
+                            ),
+                            child: widget.selected
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    size: 15,
+                                    color: theme.colorScheme.onPrimary,
+                                  )
+                                : null,
+                          ),
+                        ),
                     ],
                   ),
                 ),

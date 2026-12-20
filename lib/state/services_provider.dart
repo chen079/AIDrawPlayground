@@ -4,7 +4,9 @@ import '../domain/prompt_mentions.dart';
 import '../models/api_profile.dart';
 import '../models/app_settings.dart';
 import '../models/task_models.dart';
+import '../services/app_update_service.dart';
 import '../services/background_keepalive_service.dart';
+import '../services/cloud_sync_service.dart';
 import '../services/image_host_service.dart';
 import '../services/notification_service.dart';
 import '../services/share_intent_service.dart';
@@ -33,6 +35,17 @@ final keepAliveServiceProvider = Provider<BackgroundKeepAliveService>((ref) {
 
 final imageHostServiceProvider = Provider<ImageHostService>((ref) {
   return ImageHostService(db: ref.watch(localDatabaseProvider));
+});
+
+final cloudSyncServiceProvider = Provider<CloudSyncService>((ref) {
+  return CloudSyncService(
+    db: ref.watch(localDatabaseProvider),
+    imageStore: ref.watch(imageStoreProvider),
+  );
+});
+
+final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {
+  return AppUpdateService();
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
@@ -107,6 +120,21 @@ class SettingsNotifier extends Notifier<AppSettings> {
     final next = state.customProviders.where((c) => c.id != id).toList();
     await updateSettings(state.copyWith(customProviders: next));
   }
+
+  /// 调整 API 配置列表顺序（上移 / 下移）
+  Future<void> moveProfile(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 ||
+        oldIndex >= state.profiles.length ||
+        newIndex < 0 ||
+        newIndex >= state.profiles.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final next = [...state.profiles];
+    final item = next.removeAt(oldIndex);
+    next.insert(newIndex, item);
+    await updateSettings(state.copyWith(profiles: next));
+  }
 }
 
 final settingsProvider = NotifierProvider<SettingsNotifier, AppSettings>(
@@ -143,10 +171,30 @@ class ComposerState {
 }
 
 class ComposerNotifier extends Notifier<ComposerState> {
+  static const String _draftPromptKey = 'composer_draft_prompt_v1';
+
   @override
   ComposerState build() => const ComposerState();
 
-  void setPrompt(String text) => state = state.copyWith(prompt: text);
+  Future<void> loadPersistedDraft() async {
+    try {
+      final settings = ref.read(settingsProvider);
+      if (!settings.persistInputOnRestart) return;
+      final saved = await ref.read(localDatabaseProvider).getKv(_draftPromptKey);
+      if (saved != null && saved.isNotEmpty && state.prompt.isEmpty) {
+        state = state.copyWith(prompt: saved);
+      }
+    } catch (_) {}
+  }
+
+  void setPrompt(String text) {
+    state = state.copyWith(prompt: text);
+    try {
+      if (ref.read(settingsProvider).persistInputOnRestart) {
+        ref.read(localDatabaseProvider).putKv(_draftPromptKey, text);
+      }
+    } catch (_) {}
+  }
 
   void updateParams(TaskParams params) => state = state.copyWith(params: params);
 
@@ -200,6 +248,9 @@ class ComposerNotifier extends Notifier<ComposerState> {
 
   void clearAfterSubmit() {
     state = state.copyWith(prompt: '', inputImages: const []);
+    try {
+      ref.read(localDatabaseProvider).deleteKv(_draftPromptKey);
+    } catch (_) {}
   }
 }
 

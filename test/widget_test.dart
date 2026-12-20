@@ -7,20 +7,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
+import 'package:ai_draw_playground/domain/app_strings.dart';
+import 'package:ai_draw_playground/domain/config_link_parser.dart';
 import 'package:ai_draw_playground/domain/image_utils.dart';
 import 'package:ai_draw_playground/domain/model_catalog.dart';
 import 'package:ai_draw_playground/domain/prompt_mentions.dart';
 import 'package:ai_draw_playground/domain/reference_presets.dart';
 import 'package:ai_draw_playground/domain/size_utils.dart';
+import 'package:ai_draw_playground/domain/transparent_image_processor.dart';
 import 'package:ai_draw_playground/main.dart';
 import 'package:ai_draw_playground/models/api_profile.dart';
 import 'package:ai_draw_playground/models/app_settings.dart';
+import 'package:ai_draw_playground/models/cloud_sync_config.dart';
 import 'package:ai_draw_playground/models/image_host_config.dart';
 import 'package:ai_draw_playground/models/task_models.dart';
 import 'package:ai_draw_playground/providers_api/http_template_provider.dart';
 import 'package:ai_draw_playground/providers_api/openai_provider.dart';
 import 'package:ai_draw_playground/providers_api/provider_types.dart';
 import 'package:ai_draw_playground/providers_api/sse_parser.dart';
+import 'package:ai_draw_playground/services/app_update_service.dart';
+import 'package:ai_draw_playground/services/cloud_sync_service.dart';
 import 'package:ai_draw_playground/services/image_host_service.dart';
 import 'package:ai_draw_playground/services/notification_service.dart';
 import 'package:ai_draw_playground/services/share_intent_service.dart';
@@ -778,6 +784,122 @@ void main() {
     expect(state.inputImages.first.id, 'ref_1');
     expect(state.inputImages.first.maskPngBytes, isNotNull);
     expect(state.expanded, isTrue);
+  });
+
+  group('v1.3.0 Parity Features (CloudSync, ConfigLink, Updater, Cutout, Comments, i18n)', () {
+    test('CloudSyncService signs S3 SigV4, parses S3/WebDAV XML, and merges tasks with tombstones',
+        () {
+      const cfg = CloudSyncConfig(
+        enabled: true,
+        protocol: CloudSyncProtocol.s3,
+        s3Endpoint: 'https://r2.example.com',
+        s3Bucket: 'my-bucket',
+        s3Region: 'auto',
+        s3AccessKeyId: 'AKIA_TEST',
+        s3SecretAccessKey: 'SECRET_TEST',
+        s3PathStyle: true,
+      );
+      final uri = CloudSyncService.buildS3ObjectUri(cfg, 'ai-draw-playground/manifest.json');
+      expect(uri.toString(), 'https://r2.example.com/my-bucket/ai-draw-playground/manifest.json');
+
+      final headers = CloudSyncService.buildS3SignedHeaders(
+        config: cfg,
+        method: 'GET',
+        uri: uri,
+        payload: Uint8List(0),
+        nowUtc: DateTime.utc(2026, 12, 20, 12, 0, 0),
+      );
+      expect(headers['Authorization'], startsWith('AWS4-HMAC-SHA256 Credential=AKIA_TEST/20261220/auto/s3/aws4_request'));
+      expect(headers['x-amz-date'], '20261220T120000Z');
+
+      const s3Xml =
+          '<ListBucketResult><Contents><Key>ai-draw-playground/images/a.png</Key></Contents></ListBucketResult>';
+      expect(
+        CloudSyncService.parseXmlKeys(s3Xml, isWebDav: false),
+        ['ai-draw-playground/images/a.png'],
+      );
+      const davXml = '<d:multistatus><d:response><d:href>/dav/images/b.webp</d:href></d:response></d:multistatus>';
+      expect(
+        CloudSyncService.parseXmlKeys(davXml, isWebDav: true),
+        ['/dav/images/b.webp'],
+      );
+
+      const t1 = TaskRecord(
+        id: 't1',
+        prompt: 'keep',
+        params: TaskParams(),
+        status: TaskStatus.done,
+        createdAt: 100,
+      );
+      const t2 = TaskRecord(
+        id: 't2',
+        prompt: 'deleted',
+        params: TaskParams(),
+        status: TaskStatus.done,
+        createdAt: 100,
+      );
+      final merged = CloudSyncService.mergeTasks([t1], [t2], {'task:t2': 200});
+      expect(merged.map((e) => e.id).toList(), ['t1']);
+    });
+
+    test('ConfigLinkParser builds share links and parses query/JSON imports with diffs', () {
+      final current = AppSettings.defaults();
+      final link = ConfigLinkParser.buildShareLink(
+        const ApiProfile(
+          id: 'p1',
+          name: 'NewAPI',
+          provider: BuiltInProviders.newApi,
+          baseUrl: 'https://demo.newapi.ai',
+          apiKey: 'sk-secret',
+          model: 'gpt-image-2.6-sunburst',
+        ),
+        includeApiKey: true,
+      );
+      final parsed = ConfigLinkParser.parseInput(link, current);
+      expect(parsed.profiles.length, 1);
+      expect(parsed.profiles.first.provider, BuiltInProviders.newApi);
+      expect(parsed.profiles.first.apiKey, 'sk-secret');
+      expect(parsed.diffs, isNotEmpty);
+
+      final updateParsed = ConfigLinkParser.parseInput(
+        'https://example.com/?profileId=default-openai&model=gpt-image-2.6-flare',
+        current,
+      );
+      expect(updateParsed.isUpdate, isTrue);
+      expect(updateParsed.diffs.any((d) => d.field == '模型'), isTrue);
+    });
+
+    test('AppUpdateService compares semver tags cleanly', () {
+      expect(AppUpdateService.isNewerVersion('v1.3.1', '1.3.0'), isTrue);
+      expect(AppUpdateService.isNewerVersion('v1.3.0', '1.3.0'), isFalse);
+      expect(AppUpdateService.isNewerVersion('v1.2.9', '1.3.0'), isFalse);
+      expect(AppUpdateService.isNewerVersion('v2.0.0', '1.9.9'), isTrue);
+    });
+
+    test('TransparentImageProcessor removes solid border background and keeps center subject', () {
+      final canvas = img.Image(width: 10, height: 10, numChannels: 3);
+      for (var y = 0; y < 10; y++) {
+        for (var x = 0; x < 10; x++) {
+          final isCenter = x >= 3 && x <= 6 && y >= 3 && y <= 6;
+          canvas.setPixelRgb(x, y, isCenter ? 220 : 255, isCenter ? 20 : 255, isCenter ? 20 : 255);
+        }
+      }
+      final outPng = TransparentImageProcessor.removeBackgroundToPng(
+        Uint8List.fromList(img.encodePng(canvas)),
+      );
+      final decoded = img.decodeImage(outPng)!;
+      expect(decoded.getPixel(0, 0).a, 0);
+      expect(decoded.getPixel(5, 5).a, 255);
+    });
+
+    test('ImageComment formats spatial pin instructions and AppStrings switches zh/en', () {
+      final formatted = ImageComment.formatCommentsForPrompt([
+        const [ImageComment(x: 0.25, y: 0.6, text: '换成红色帽子')],
+      ]);
+      expect(formatted, contains('[image 1] #1 (x:25%, y:60%): 换成红色帽子'));
+      expect(const AppStrings(false).gallery, '画廊');
+      expect(const AppStrings(true).gallery, 'Gallery');
+    });
   });
 
   testWidgets('App renders main Gallery & Agent navigation shell', (tester) async {

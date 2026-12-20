@@ -8,6 +8,7 @@ import '../../domain/image_utils.dart';
 import '../../models/agent_models.dart';
 import '../../models/task_models.dart';
 import '../../state/agent_controller.dart';
+import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/stored_image_view.dart';
@@ -128,9 +129,41 @@ class _AgentTabState extends ConsumerState<AgentTab> {
     );
   }
 
+  Future<void> _editAndBranchMessage(int msgIdx, String currentText) async {
+    final ctrl = TextEditingController(text: currentText);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('编辑并创建新分支'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLines: 4,
+          decoration: const InputDecoration(hintText: '修改该轮指令并从此处分叉重新生成'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('重发新分支'),
+          ),
+        ],
+      ),
+    );
+    final nextText = ctrl.text.trim();
+    ctrl.dispose();
+    if (ok == true && nextText.isNotEmpty) {
+      await ref.read(agentProvider.notifier).editAndResendFromMessage(msgIdx, nextText);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final agentState = ref.watch(agentProvider);
+    final settings = ref.watch(settingsProvider);
     final conv = agentState.activeConversation;
     final theme = Theme.of(context);
 
@@ -169,7 +202,70 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              if (conv != null && conv.branchCount > 1) ...[
+                const SizedBox(width: 6),
+                Container(
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: theme.cardColor,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        icon: const Icon(Icons.chevron_left_rounded, size: 16),
+                        onPressed: conv.activeBranchIndex > 0 && !agentState.isRunning
+                            ? () => ref
+                                .read(agentProvider.notifier)
+                                .switchBranch(conv.activeBranchIndex - 1)
+                            : null,
+                      ),
+                      Text(
+                        '${conv.activeBranchIndex + 1}/${conv.branchCount}',
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        icon: const Icon(Icons.chevron_right_rounded, size: 16),
+                        onPressed: conv.activeBranchIndex < conv.branchCount - 1 &&
+                                !agentState.isRunning
+                            ? () => ref
+                                .read(agentProvider.notifier)
+                                .switchBranch(conv.activeBranchIndex + 1)
+                            : null,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: settings.agentWebSearch ? '已开启 Agent 联网搜索' : '开启 Agent 联网搜索',
+                onPressed: () {
+                  final next = !settings.agentWebSearch;
+                  ref
+                      .read(settingsProvider.notifier)
+                      .updateSettings(settings.copyWith(agentWebSearch: next));
+                  AppToast.info(
+                    context,
+                    next ? '已开启 Agent 联网搜索' : '已关闭 Agent 联网搜索',
+                  );
+                },
+                icon: Icon(
+                  Icons.travel_explore_rounded,
+                  size: 19,
+                  color: settings.agentWebSearch
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
               IconButton.filledTonal(
                 onPressed: () => ref.read(agentProvider.notifier).createNewConversation(),
                 tooltip: '新建对话',
@@ -256,6 +352,28 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                           children: [
                             if (msg.text.isNotEmpty)
                               MarkdownBody(data: msg.text, selectable: true),
+                            if (isUser && !agentState.isRunning)
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    minimumSize: const Size(0, 26),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed: () => _editAndBranchMessage(idx, msg.text),
+                                  icon: const Icon(Icons.call_split_rounded, size: 13),
+                                  label: const Text(
+                                    '编辑分支',
+                                    style: TextStyle(fontSize: 11),
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                ),
+                              ),
                             if (msg.isStreaming) ...[
                               const SizedBox(height: 8),
                               const LinearProgressIndicator(minHeight: 2),

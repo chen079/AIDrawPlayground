@@ -595,6 +595,9 @@ class ApiProfile {
   final bool streamImages;
   final int streamPartialImages;
   final String? svgModel;
+  final String? svgReasoningEffort;
+  /// 'api'（接口原生透明背景）或 'local'（本地去底后处理）
+  final String transparentBackgroundMethod;
 
   const ApiProfile({
     required this.id,
@@ -613,6 +616,8 @@ class ApiProfile {
     this.streamImages = false,
     this.streamPartialImages = 1,
     this.svgModel,
+    this.svgReasoningEffort,
+    this.transparentBackgroundMethod = 'api',
   });
 
   List<String> get modelList => model
@@ -647,6 +652,8 @@ class ApiProfile {
     bool? streamImages,
     int? streamPartialImages,
     String? svgModel,
+    String? svgReasoningEffort,
+    String? transparentBackgroundMethod,
   }) {
     return ApiProfile(
       id: id ?? this.id,
@@ -665,6 +672,9 @@ class ApiProfile {
       streamImages: streamImages ?? this.streamImages,
       streamPartialImages: streamPartialImages ?? this.streamPartialImages,
       svgModel: svgModel ?? this.svgModel,
+      svgReasoningEffort: svgReasoningEffort ?? this.svgReasoningEffort,
+      transparentBackgroundMethod:
+          transparentBackgroundMethod ?? this.transparentBackgroundMethod,
     );
   }
 
@@ -702,6 +712,9 @@ class ApiProfile {
       streamImages: json['streamImages'] as bool? ?? false,
       streamPartialImages: (json['streamPartialImages'] as num?)?.toInt().clamp(1, 3) ?? 1,
       svgModel: json['svgModel'] as String?,
+      svgReasoningEffort: json['svgReasoningEffort'] as String?,
+      transparentBackgroundMethod:
+          json['transparentBackgroundMethod'] == 'local' ? 'local' : 'api',
     );
   }
 
@@ -722,6 +735,8 @@ class ApiProfile {
         'streamImages': streamImages,
         'streamPartialImages': streamPartialImages,
         if (svgModel != null) 'svgModel': svgModel,
+        if (svgReasoningEffort != null) 'svgReasoningEffort': svgReasoningEffort,
+        'transparentBackgroundMethod': transparentBackgroundMethod,
       };
 
   @override

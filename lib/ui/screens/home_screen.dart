@@ -2,9 +2,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gal/gal.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../domain/app_strings.dart';
 import '../../domain/image_utils.dart';
 import '../../models/task_models.dart';
+import '../../services/app_update_service.dart';
 import '../../state/agent_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
@@ -29,6 +34,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   int _tabIndex = 0; // 0 = 画廊, 1 = Agent
   bool _showSearch = false;
+  bool _selectionMode = false;
+  final Set<String> _selectedTaskIds = <String>{};
   final TextEditingController _searchCtrl = TextEditingController();
   StreamSubscription<String>? _notifTapSub;
   StreamSubscription<List<String>>? _shareSub;
@@ -50,10 +57,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       await notifService.clearDeliveredNotifications();
       await ref.read(keepAliveServiceProvider).init();
       await ref.read(settingsProvider.notifier).load();
+      await ref.read(composerProvider.notifier).loadPersistedDraft();
       await ref.read(tasksProvider.notifier).loadAndRecover();
       await ref.read(agentProvider.notifier).load();
     } catch (_) {
       // 忽略测试环境无原生存储通道时的初始化异常
+    }
+
+    // 启动时静默检查可选自动云同步与 GitHub 新版本
+    final settings = ref.read(settingsProvider);
+    if (settings.cloudSync.isConfigured && settings.cloudSync.autoSyncOnStartup) {
+      unawaited(_runStartupCloudSync());
+    }
+    if (settings.autoCheckUpdate) {
+      unawaited(_checkStartupUpdate());
     }
 
     _notifTapSub = notifService.onNotificationTaskTapped.listen((taskId) {
@@ -151,6 +168,238 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Future<void> _runStartupCloudSync() async {
+    try {
+      final cfg = ref.read(settingsProvider).cloudSync;
+      final summary = await ref.read(cloudSyncServiceProvider).syncNow(cfg);
+      await ref.read(settingsProvider.notifier).load();
+      await ref.read(tasksProvider.notifier).loadAndRecover();
+      await ref.read(agentProvider.notifier).load();
+      if (mounted && (summary.downloadedImages > 0 || summary.uploadedImages > 0)) {
+        AppToast.success(
+          context,
+          '云同步完成：上传 ${summary.uploadedImages} 张，下载 ${summary.downloadedImages} 张',
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _checkStartupUpdate() async {
+    try {
+      final release = await ref.read(appUpdateServiceProvider).checkForUpdate();
+      if (release == null || !mounted) return;
+      await _showUpdateDialog(release);
+    } catch (_) {}
+  }
+
+  Future<void> _showUpdateDialog(AppReleaseInfo release) async {
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('发现新版本 v${release.version}'),
+        content: SingleChildScrollView(
+          child: Text(
+            release.releaseNotes.isNotEmpty
+                ? release.releaseNotes
+                : 'GitHub Releases 已有新版 APK 可供下载更新。',
+            style: Theme.of(ctx).textTheme.bodySmall?.copyWith(height: 1.5),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('稍后'),
+          ),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              launchUrl(
+                Uri.parse(release.apkDownloadUrl ?? release.htmlUrl),
+                mode: LaunchMode.externalApplication,
+              );
+            },
+            icon: const Icon(Icons.download_rounded, size: 16),
+            label: Text(release.apkDownloadUrl != null ? '下载 APK' : '查看发布页'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _selectionMode = false;
+      _selectedTaskIds.clear();
+    });
+  }
+
+  void _toggleSelectTask(String taskId) {
+    setState(() {
+      if (_selectedTaskIds.contains(taskId)) {
+        _selectedTaskIds.remove(taskId);
+        if (_selectedTaskIds.isEmpty) _selectionMode = false;
+      } else {
+        _selectedTaskIds.add(taskId);
+        _selectionMode = true;
+      }
+    });
+  }
+
+  Future<void> _batchDeleteSelected() async {
+    if (_selectedTaskIds.isEmpty) return;
+    final count = _selectedTaskIds.length;
+    final ok = await ConfirmDialog.show(
+      context,
+      title: '批量删除任务',
+      content: '确定删除已选中的 $count 个任务及其独享图片吗？此操作无法撤销。',
+      confirmLabel: '删除 ($count)',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    await ref
+        .read(tasksProvider.notifier)
+        .deleteTasksBatch(_selectedTaskIds.toList());
+    _exitSelectionMode();
+    if (mounted) AppToast.success(context, '已删除 $count 个任务');
+  }
+
+  Future<void> _batchSaveToGallery() async {
+    final tasks = ref
+        .read(tasksProvider)
+        .tasks
+        .where((t) => _selectedTaskIds.contains(t.id))
+        .toList();
+    final store = ref.read(imageStoreProvider);
+    var saved = 0;
+    for (final t in tasks) {
+      for (final imgId in t.outputImageIds) {
+        final path = await store.getFilePath(imgId);
+        if (path != null && !path.toLowerCase().endsWith('.svg')) {
+          try {
+            await Gal.putImage(path, album: 'AIDrawPlayground');
+            saved++;
+          } catch (_) {}
+        }
+      }
+    }
+    _exitSelectionMode();
+    if (mounted) AppToast.success(context, '已批量保存 $saved 张图片到系统相册');
+  }
+
+  Future<void> _batchExportZip() async {
+    final tasks = ref
+        .read(tasksProvider)
+        .tasks
+        .where((t) => _selectedTaskIds.contains(t.id))
+        .toList();
+    try {
+      final zip =
+          await ref.read(backupServiceProvider).exportSelectedTasksImagesZip(tasks);
+      await SharePlus.instance.share(
+        ShareParams(files: [XFile(zip.path)], text: 'AI Draw Playground 批量导出图片'),
+      );
+      _exitSelectionMode();
+    } catch (e) {
+      if (mounted) AppToast.error(context, '导出失败：$e');
+    }
+  }
+
+  Future<void> _batchAddToCollection() async {
+    final collections = ref.read(tasksProvider).collections;
+    if (collections.isEmpty) {
+      AppToast.info(context, '请先创建一个收藏夹');
+      await _createCollectionDialog();
+      return;
+    }
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text('批量加入收藏夹', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
+            const Divider(height: 1),
+            for (final col in collections)
+              ListTile(
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(col.name),
+                onTap: () => Navigator.of(ctx).pop(col.id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final count = _selectedTaskIds.length;
+    await ref
+        .read(tasksProvider.notifier)
+        .addTasksToCollectionBatch(_selectedTaskIds.toList(), picked);
+    _exitSelectionMode();
+    if (mounted) AppToast.success(context, '已将 $count 个任务加入收藏夹');
+  }
+
+  Future<void> _manageCollectionSheet(FavoriteCollection col) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.drive_file_rename_outline_rounded),
+              title: Text('重命名「${col.name}」'),
+              onTap: () => Navigator.of(ctx).pop('rename'),
+            ),
+            ListTile(
+              leading: Icon(Icons.delete_outline_rounded,
+                  color: Theme.of(ctx).colorScheme.error),
+              title: Text(
+                '删除收藏夹「${col.name}」',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () => Navigator.of(ctx).pop('delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'rename') {
+      final ctrl = TextEditingController(text: col.name);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('重命名收藏夹'),
+          content: TextField(controller: ctrl, autofocus: true),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('保存')),
+          ],
+        ),
+      );
+      final nextName = ctrl.text.trim();
+      ctrl.dispose();
+      if (ok == true && nextName.isNotEmpty) {
+        await ref.read(tasksProvider.notifier).renameCollection(col.id, nextName);
+        if (mounted) AppToast.success(context, '收藏夹已重命名');
+      }
+    } else if (action == 'delete') {
+      final ok = await ConfirmDialog.show(
+        context,
+        title: '删除收藏夹',
+        content: '确定删除收藏夹「${col.name}」吗？（不会删除里面的任务图片）',
+        confirmLabel: '删除',
+        destructive: true,
+      );
+      if (ok && mounted) {
+        await ref.read(tasksProvider.notifier).deleteCollection(col.id);
+        if (mounted) AppToast.success(context, '已删除收藏夹');
+      }
+    }
+  }
+
   void _openSettings({bool openPresets = false}) {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -162,6 +411,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   Widget build(BuildContext context) {
     final tasksState = ref.watch(tasksProvider);
+    final settings = ref.watch(settingsProvider);
+    final str = AppStrings.of(context, settings.language);
     final runningCount = tasksState.runningCount;
     final theme = Theme.of(context);
 
@@ -243,24 +494,71 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   ],
                 ),
           actions: [
-            if (_tabIndex == 0)
+            if (_tabIndex == 0 && _selectionMode) ...[
               IconButton(
-                tooltip: _showSearch ? '关闭搜索' : '搜索',
-                icon: Icon(_showSearch ? Icons.close_rounded : Icons.search_rounded),
+                tooltip: '全选',
+                icon: const Icon(Icons.select_all_rounded),
                 onPressed: () {
-                  setState(() => _showSearch = !_showSearch);
-                  if (!_showSearch) {
-                    _searchCtrl.clear();
-                    ref.read(tasksProvider.notifier).setSearchQuery('');
-                  }
+                  final allIds =
+                      tasksState.filteredTasks.map((t) => t.id).toSet();
+                  setState(() {
+                    if (_selectedTaskIds.length == allIds.length) {
+                      _selectedTaskIds.clear();
+                      _selectionMode = false;
+                    } else {
+                      _selectedTaskIds
+                        ..clear()
+                        ..addAll(allIds);
+                    }
+                  });
                 },
               ),
-            IconButton(
-              tooltip: '设置',
-              icon: const Icon(Icons.settings_outlined),
-              onPressed: () => _openSettings(),
-            ),
-            const SizedBox(width: 4),
+              IconButton(
+                tooltip: '加入收藏夹',
+                icon: const Icon(Icons.folder_copy_outlined),
+                onPressed: _batchAddToCollection,
+              ),
+              IconButton(
+                tooltip: '保存到相册',
+                icon: const Icon(Icons.download_rounded),
+                onPressed: _batchSaveToGallery,
+              ),
+              IconButton(
+                tooltip: '打包导出 ZIP',
+                icon: const Icon(Icons.archive_outlined),
+                onPressed: _batchExportZip,
+              ),
+              IconButton(
+                tooltip: '批量删除',
+                icon: Icon(Icons.delete_outline_rounded,
+                    color: theme.colorScheme.error),
+                onPressed: _batchDeleteSelected,
+              ),
+              IconButton(
+                tooltip: '退出多选',
+                icon: const Icon(Icons.close_rounded),
+                onPressed: _exitSelectionMode,
+              ),
+            ] else ...[
+              if (_tabIndex == 0)
+                IconButton(
+                  tooltip: _showSearch ? '关闭搜索' : '搜索',
+                  icon: Icon(_showSearch ? Icons.close_rounded : Icons.search_rounded),
+                  onPressed: () {
+                    setState(() => _showSearch = !_showSearch);
+                    if (!_showSearch) {
+                      _searchCtrl.clear();
+                      ref.read(tasksProvider.notifier).setSearchQuery('');
+                    }
+                  },
+                ),
+              IconButton(
+                tooltip: '设置',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: () => _openSettings(),
+              ),
+              const SizedBox(width: 4),
+            ],
           ],
         ),
         body: Column(
@@ -279,13 +577,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   children: [
                     _SegmentButton(
                       icon: Icons.photo_library_outlined,
-                      label: '画廊',
+                      label: str.gallery,
                       selected: _tabIndex == 0,
                       onTap: () => setState(() => _tabIndex = 0),
                     ),
                     _SegmentButton(
                       icon: Icons.chat_bubble_outline_rounded,
-                      label: 'Agent',
+                      label: str.agent,
                       selected: _tabIndex == 1,
                       onTap: () => setState(() => _tabIndex = 1),
                     ),
@@ -302,7 +600,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   children: [
                     _FilterPill(
-                      label: '全部 (${tasksState.tasks.length})',
+                      label: '${str.all} (${tasksState.tasks.length})',
                       selected: tasksState.filterMode == 'all',
                       onTap: () =>
                           ref.read(tasksProvider.notifier).setFilterMode('all'),
@@ -310,7 +608,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     const SizedBox(width: 6),
                     if (runningCount > 0) ...[
                       _FilterPill(
-                        label: '进行中 ($runningCount)',
+                        label: '${str.running} ($runningCount)',
                         selected: tasksState.filterMode == 'running',
                         onTap: () => ref
                             .read(tasksProvider.notifier)
@@ -319,7 +617,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       const SizedBox(width: 6),
                     ],
                     _FilterPill(
-                      label: '收藏',
+                      label: str.favorites,
                       selected: tasksState.filterMode == 'favorites',
                       onTap: () => ref
                           .read(tasksProvider.notifier)
@@ -327,17 +625,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     ),
                     const SizedBox(width: 6),
                     for (final col in tasksState.collections) ...[
-                      _FilterPill(
-                        label: col.name,
-                        selected: tasksState.filterMode == 'col:${col.id}',
-                        onTap: () => ref
-                            .read(tasksProvider.notifier)
-                            .setFilterMode('col:${col.id}'),
+                      GestureDetector(
+                        onLongPress: () => _manageCollectionSheet(col),
+                        child: _FilterPill(
+                          label: col.name,
+                          selected: tasksState.filterMode == 'col:${col.id}',
+                          onTap: () => ref
+                              .read(tasksProvider.notifier)
+                              .setFilterMode('col:${col.id}'),
+                        ),
                       ),
                       const SizedBox(width: 6),
                     ],
                     _FilterPill(
-                      label: '失败',
+                      label: str.failed,
                       selected: tasksState.filterMode == 'failed',
                       onTap: () =>
                           ref.read(tasksProvider.notifier).setFilterMode('failed'),
@@ -345,7 +646,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     const SizedBox(width: 6),
                     ActionChip(
                       avatar: const Icon(Icons.create_new_folder_outlined, size: 15),
-                      label: const Text('收藏夹', style: TextStyle(fontSize: 12)),
+                      label: Text(str.collection, style: const TextStyle(fontSize: 12)),
                       visualDensity: VisualDensity.compact,
                       onPressed: _createCollectionDialog,
                     ),
@@ -365,9 +666,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         itemCount: tasksState.filteredTasks.length,
                         itemBuilder: (_, idx) {
                           final task = tasksState.filteredTasks[idx];
+                          final isSelected = _selectedTaskIds.contains(task.id);
                           return TaskCard(
                             key: ValueKey(task.id),
                             task: task,
+                            selectionMode: _selectionMode,
+                            selected: isSelected,
+                            onLongPress: () => _toggleSelectTask(task.id),
                             onTapImage: () {
                               final ids = task.outputImageIds.isNotEmpty
                                   ? task.outputImageIds
@@ -376,16 +681,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                         task.partialPreviewImageId!
                                     ];
                               if (ids.isEmpty) return;
+                              final withImages = tasksState.filteredTasks
+                                  .where((t) =>
+                                      t.outputImageIds.isNotEmpty ||
+                                      t.partialPreviewImageId != null)
+                                  .toList();
+                              final tIdx = withImages.indexWhere((t) => t.id == task.id);
                               Navigator.of(context).push(
                                 MaterialPageRoute(
                                   builder: (_) => LightboxScreen(
                                     imageIds: ids,
                                     title: task.prompt,
+                                    taskList: withImages,
+                                    initialTaskIndex: tIdx >= 0 ? tIdx : null,
                                   ),
                                 ),
                               );
                             },
-                            onTapCard: () => TaskDetailSheet.show(context, task.id),
+                            onTapCard: () {
+                              if (_selectionMode) {
+                                _toggleSelectTask(task.id);
+                              } else {
+                                TaskDetailSheet.show(
+                                  context,
+                                  task.id,
+                                  navigationTaskIds: tasksState.filteredTasks
+                                      .map((t) => t.id)
+                                      .toList(),
+                                );
+                              }
+                            },
                             onToggleFavorite: () => ref
                                 .read(tasksProvider.notifier)
                                 .toggleFavorite(task.id),

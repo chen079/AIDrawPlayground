@@ -75,6 +75,33 @@ class BackupService {
     return outFile;
   }
 
+  /// 将画廊中多选的任务成图打包导出为 ZIP 文件
+  Future<File> exportSelectedTasksImagesZip(List<TaskRecord> tasks) async {
+    final archive = Archive();
+    var count = 0;
+    for (var i = 0; i < tasks.length; i++) {
+      final task = tasks[i];
+      for (var j = 0; j < task.outputImageIds.length; j++) {
+        final imgId = task.outputImageIds[j];
+        final bytes = await imageStore.readBytes(imgId);
+        if (bytes == null) continue;
+        final ext = p.extension(imgId).isEmpty ? '.png' : p.extension(imgId);
+        final name = 'task_${i + 1}_img_${j + 1}$ext';
+        archive.addFile(ArchiveFile(name, bytes.length, bytes));
+        count++;
+      }
+    }
+    if (count == 0) {
+      throw const FormatException('所选任务中没有可导出的生成图片');
+    }
+    final zipBytes = ZipEncoder().encode(archive);
+    final tempDir = await getTemporaryDirectory();
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final outFile = File(p.join(tempDir.path, 'ai_draw_selected_$ts.zip'));
+    await outFile.writeAsBytes(zipBytes, flush: true);
+    return outFile;
+  }
+
   /// 导入 ZIP 或 JSON 备份文件
   Future<BackupImportSummary> importBackupFile(File file) async {
     final bytes = await file.readAsBytes();

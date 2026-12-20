@@ -91,6 +91,29 @@ class ImageStore {
     }
   }
 
+  /// 按指定 imageId 写入字节（供云同步下载恢复原 ID 使用）
+  Future<void> saveRawWithId(String imageId, Uint8List bytes) async {
+    final dir = await imagesDir;
+    final safeName = p.basename(imageId);
+    final filePath = p.join(dir.path, safeName);
+    final file = File(filePath);
+    if (!await file.exists()) {
+      await file.writeAsBytes(bytes, flush: true);
+    }
+    _pathCache[safeName] = filePath;
+  }
+
+  Future<Set<String>> listImageIds() async {
+    final dir = await imagesDir;
+    final ids = <String>{};
+    await for (final entity in dir.list()) {
+      if (entity is File) {
+        ids.add(p.basename(entity.path));
+      }
+    }
+    return ids;
+  }
+
   Future<int> calculateTotalBytes() async {
     final dir = await imagesDir;
     var total = 0;

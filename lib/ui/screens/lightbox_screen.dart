@@ -13,17 +13,21 @@ import '../../models/task_models.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
 
-/// 全屏图片灯箱（基于 photo_view 实现双指缩放、滑动切换、保存到相册、系统分享与发送至参考图）
+/// 全屏图片灯箱（基于 photo_view 实现双指缩放、滑动切换、跨任务切换、保存到相册、系统分享与发送至参考图）
 class LightboxScreen extends ConsumerStatefulWidget {
   final List<String> imageIds;
   final int initialIndex;
   final String? title;
+  final List<TaskRecord>? taskList;
+  final int? initialTaskIndex;
 
   const LightboxScreen({
     super.key,
     required this.imageIds,
     this.initialIndex = 0,
     this.title,
+    this.taskList,
+    this.initialTaskIndex,
   });
 
   @override
@@ -32,15 +36,42 @@ class LightboxScreen extends ConsumerStatefulWidget {
 
 class _LightboxScreenState extends ConsumerState<LightboxScreen> {
   late PageController _pageController;
+  late List<String> _imageIds;
   late int _currentIndex;
+  String? _title;
+  int _taskIndex = -1;
   bool _saving = false;
   bool _uploading = false;
 
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialIndex.clamp(0, widget.imageIds.length - 1);
+    _imageIds = widget.imageIds;
+    _title = widget.title;
+    _taskIndex = widget.initialTaskIndex ?? -1;
+    _currentIndex = widget.initialIndex.clamp(0, (_imageIds.length - 1).clamp(0, 9999));
     _pageController = PageController(initialPage: _currentIndex);
+  }
+
+  void _switchToTask(int nextIdx) {
+    final list = widget.taskList;
+    if (list == null || nextIdx < 0 || nextIdx >= list.length) return;
+    final nextTask = list[nextIdx];
+    final nextIds = nextTask.outputImageIds.isNotEmpty
+        ? nextTask.outputImageIds
+        : [
+            if (nextTask.partialPreviewImageId != null)
+              nextTask.partialPreviewImageId!,
+          ];
+    if (nextIds.isEmpty) return;
+    setState(() {
+      _taskIndex = nextIdx;
+      _imageIds = nextIds;
+      _title = nextTask.prompt;
+      _currentIndex = 0;
+      _pageController.dispose();
+      _pageController = PageController(initialPage: 0);
+    });
   }
 
   @override
@@ -49,7 +80,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
     super.dispose();
   }
 
-  String get _currentImageId => widget.imageIds[_currentIndex];
+  String get _currentImageId => _imageIds[_currentIndex];
 
   Future<void> _saveToGallery() async {
     if (_saving) return;
@@ -80,7 +111,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
     await SharePlus.instance.share(
       ShareParams(
         files: [XFile(path)],
-        text: widget.title,
+        text: _title,
       ),
     );
   }
@@ -144,8 +175,8 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
         backgroundColor: Colors.black.withValues(alpha: 0.7),
         foregroundColor: Colors.white,
         title: Text(
-          widget.imageIds.length > 1
-              ? '${_currentIndex + 1} / ${widget.imageIds.length}'
+          _imageIds.length > 1
+              ? '${_currentIndex + 1} / ${_imageIds.length}'
               : '图片预览',
           style: const TextStyle(color: Colors.white, fontSize: 16),
         ),
@@ -185,7 +216,8 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
         ],
       ),
       body: FutureBuilder<List<String?>>(
-        future: Future.wait(widget.imageIds.map(store.getFilePath)),
+        key: ValueKey('$_taskIndex:${_imageIds.join(",")}'),
+        future: Future.wait(_imageIds.map(store.getFilePath)),
         builder: (context, snapshot) {
           final paths = snapshot.data;
           if (paths == null) {
@@ -224,6 +256,42 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
           );
         },
       ),
+      bottomNavigationBar: (widget.taskList != null &&
+              widget.taskList!.length > 1 &&
+              _taskIndex >= 0)
+          ? SafeArea(
+              top: false,
+              child: Container(
+                color: Colors.black.withValues(alpha: 0.78),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  children: [
+                    TextButton.icon(
+                      style: TextButton.styleFrom(foregroundColor: Colors.white),
+                      onPressed: _taskIndex > 0 ? () => _switchToTask(_taskIndex - 1) : null,
+                      icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                      label: const Text('上一任务', maxLines: 1, softWrap: false),
+                    ),
+                    Expanded(
+                      child: Text(
+                        '任务 ${_taskIndex + 1} / ${widget.taskList!.length}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(foregroundColor: Colors.white),
+                      onPressed: _taskIndex < widget.taskList!.length - 1
+                          ? () => _switchToTask(_taskIndex + 1)
+                          : null,
+                      icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                      label: const Text('下一任务', maxLines: 1, softWrap: false),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
     );
   }
 }

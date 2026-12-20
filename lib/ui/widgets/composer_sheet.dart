@@ -10,6 +10,7 @@ import '../../domain/size_utils.dart';
 import '../../models/task_models.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
+import '../screens/comment_editor_screen.dart';
 import '../screens/mask_editor_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/sketch_board_screen.dart';
@@ -114,6 +115,74 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     }
   }
 
+  Future<void> _openPromptHistorySheet() async {
+    final history = ref.read(tasksProvider).promptHistory;
+    if (history.isEmpty) {
+      AppToast.info(context, '暂无历史提示词记录');
+      return;
+    }
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.65,
+        maxChildSize: 0.9,
+        builder: (_, sc) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Row(
+                children: [
+                  Text(
+                    '历史提示词 (${history.length})',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.separated(
+                controller: sc,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                itemCount: history.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (_, idx) {
+                  final text = history[idx];
+                  return ListTile(
+                    dense: true,
+                    title: Text(
+                      text,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    trailing: const Icon(Icons.north_west_rounded, size: 16),
+                    onTap: () {
+                      ref.read(composerProvider.notifier).setPrompt(text);
+                      Navigator.of(ctx).pop();
+                      AppToast.success(context, '已填入历史提示词');
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openBlankSketch() async {
     final result = await Navigator.of(context).push<SketchExportResult>(
       MaterialPageRoute(builder: (_) => const SketchBoardScreen()),
@@ -184,14 +253,45 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 }
               },
             ),
-            if (draft.maskPngBytes != null || draft.markupPngBytes != null)
+            ListTile(
+              leading: const Icon(Icons.pin_drop_outlined),
+              title: Text(
+                draft.comments.isNotEmpty
+                    ? '编辑坐标评论标注 (${draft.comments.length}条)'
+                    : '坐标评论标注 (Pin)',
+              ),
+              subtitle: const Text('在参考图指定坐标打点写修改意见，自动拼入提示词'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final comments = await Navigator.of(context).push<List<ImageComment>>(
+                  MaterialPageRoute(
+                    builder: (_) => CommentEditorScreen(
+                      imageBytes: draft.bytes,
+                      initialComments: draft.comments,
+                    ),
+                  ),
+                );
+                if (comments != null) {
+                  ref.read(composerProvider.notifier).updateInputImage(
+                        draft.copyWith(comments: comments),
+                      );
+                }
+              },
+            ),
+            if (draft.maskPngBytes != null ||
+                draft.markupPngBytes != null ||
+                draft.comments.isNotEmpty)
               ListTile(
                 leading: const Icon(Icons.layers_clear_rounded),
-                title: const Text('清除遮罩与标注'),
+                title: const Text('清除遮罩、画板与评论标注'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   ref.read(composerProvider.notifier).updateInputImage(
-                        draft.copyWith(clearMask: true, clearMarkup: true),
+                        draft.copyWith(
+                          clearMask: true,
+                          clearMarkup: true,
+                          comments: const [],
+                        ),
                       );
                 },
               ),
@@ -652,12 +752,24 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
 
                   if (caps.supportsGoogleSearch ||
                       caps.supportsImageSearch ||
-                      caps.supportsWatermark) ...[
+                      caps.supportsWatermark ||
+                      !caps.supportsBackground) ...[
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: [
+                        if (!caps.supportsBackground)
+                          FilterChip(
+                            label: const Text('透明背景（本地去底）'),
+                            selected: params.transparentOutput,
+                            onSelected: (v) => updateDraft(
+                              params.copyWith(
+                                transparentOutput: v,
+                                background: v ? 'transparent' : 'auto',
+                              ),
+                            ),
+                          ),
                         if (caps.supportsGoogleSearch)
                           FilterChip(
                             label: const Text('联网搜索'),
@@ -943,7 +1055,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               ),
                             ),
                             if (item.maskPngBytes != null ||
-                                item.markupPngBytes != null)
+                                item.markupPngBytes != null ||
+                                item.comments.isNotEmpty)
                               Positioned(
                                 bottom: 3,
                                 left: 3,
@@ -955,7 +1068,11 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: Text(
-                                    item.maskPngBytes != null ? '遮罩' : '标注',
+                                    [
+                                      if (item.maskPngBytes != null) '遮罩',
+                                      if (item.markupPngBytes != null) '画板',
+                                      if (item.comments.isNotEmpty) '评${item.comments.length}',
+                                    ].join('/'),
                                     style: const TextStyle(
                                         color: Colors.white, fontSize: 9),
                                   ),
@@ -1070,11 +1187,12 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               Row(
                 children: [
                   PopupMenuButton<String>(
-                    tooltip: '添加参考图或草图',
+                    tooltip: '添加参考图、草图或历史提示词',
                     onSelected: (val) {
                       if (val == 'gallery') _pickImages(ImageSource.gallery);
                       if (val == 'camera') _pickImages(ImageSource.camera);
                       if (val == 'sketch') _openBlankSketch();
+                      if (val == 'history') _openPromptHistorySheet();
                     },
                     itemBuilder: (_) => const [
                       PopupMenuItem(
@@ -1099,6 +1217,14 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                           dense: true,
                           leading: Icon(Icons.draw_outlined),
                           title: Text('打开空白画板'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'history',
+                        child: ListTile(
+                          dense: true,
+                          leading: Icon(Icons.history_rounded),
+                          title: Text('历史提示词'),
                         ),
                       ),
                     ],

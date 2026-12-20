@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../domain/image_utils.dart';
 import '../models/agent_models.dart';
 import '../models/api_profile.dart';
+import '../models/app_settings.dart';
 import '../models/task_models.dart';
 import '../providers_api/provider_types.dart';
 import 'services_provider.dart';
@@ -84,11 +85,83 @@ class AgentNotifier extends Notifier<AgentState> {
 
   Future<void> deleteConversation(String id) async {
     await ref.read(localDatabaseProvider).deleteAgentConversation(id);
+    await ref.read(cloudSyncServiceProvider).recordTombstone('conv', id);
     final next = state.conversations.where((c) => c.id != id).toList();
     state = state.copyWith(
       conversations: next,
       activeConversationId: next.isNotEmpty ? next.first.id : null,
     );
+  }
+
+  /// 切换到历史对话分支
+  Future<void> switchBranch(int targetIndex) async {
+    final conv = state.activeConversation;
+    if (conv == null || state.isRunning) return;
+    final allBranches = _normalizedBranches(conv);
+    if (targetIndex < 0 || targetIndex >= allBranches.length) return;
+    allBranches[conv.activeBranchIndex.clamp(0, allBranches.length - 1)] =
+        List<AgentMessage>.from(conv.messages);
+    await _saveConversation(
+      conv.copyWith(
+        messages: List<AgentMessage>.from(allBranches[targetIndex]),
+        branches: allBranches,
+        activeBranchIndex: targetIndex,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  /// 编辑某条历史用户消息并创建新分支重新发送
+  Future<void> editAndResendFromMessage(int messageIndex, String newText) async {
+    final conv = state.activeConversation;
+    final trimmed = newText.trim();
+    if (conv == null ||
+        trimmed.isEmpty ||
+        state.isRunning ||
+        messageIndex < 0 ||
+        messageIndex >= conv.messages.length) {
+      return;
+    }
+
+    final allBranches = _normalizedBranches(conv);
+    allBranches[conv.activeBranchIndex.clamp(0, allBranches.length - 1)] =
+        List<AgentMessage>.from(conv.messages);
+
+    final prefix = conv.messages.sublist(0, messageIndex);
+    final origMsg = conv.messages[messageIndex];
+    final restoredAttachments = <InputImageDraft>[];
+    final store = ref.read(imageStoreProvider);
+    for (final id in origMsg.imageIds) {
+      final bytes = await store.readBytes(id);
+      if (bytes != null) {
+        restoredAttachments.add(
+          InputImageDraft(
+            id: id,
+            bytes: bytes,
+            mimeType: ImageUtils.detectMimeFromBytes(bytes),
+          ),
+        );
+      }
+    }
+
+    allBranches.add(List<AgentMessage>.from(prefix));
+    final newBranchIdx = allBranches.length - 1;
+    await _saveConversation(
+      conv.copyWith(
+        messages: prefix,
+        branches: allBranches,
+        activeBranchIndex: newBranchIdx,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+    await sendMessage(trimmed, attachments: restoredAttachments);
+  }
+
+  List<List<AgentMessage>> _normalizedBranches(AgentConversation conv) {
+    if (conv.branches.isEmpty) {
+      return [List<AgentMessage>.from(conv.messages)];
+    }
+    return conv.branches.map((b) => List<AgentMessage>.from(b)).toList();
   }
 
   void stopGeneration() {
@@ -148,9 +221,15 @@ class AgentNotifier extends Notifier<AgentState> {
 
     try {
       final settings = ref.read(settingsProvider);
-      final textProfile = settings.profileById(settings.agentTextProfileId);
-      final imageProfile =
-          settings.profileById(settings.agentImageProfileId) ?? settings.activeProfile;
+      final textProfile = settings.agentApiConfigMode == AgentApiConfigMode.off
+          ? settings.profileById(settings.agentTextProfileId)
+          : settings.profileById(settings.agentTextProfileId);
+      final imageProfile = settings.agentApiConfigMode == AgentApiConfigMode.hybrid
+          ? (settings.profileById(settings.agentImageProfileId) ?? settings.activeProfile)
+          : (settings.agentApiConfigMode == AgentApiConfigMode.native
+              ? (textProfile ?? settings.activeProfile)
+              : (settings.profileById(settings.agentImageProfileId) ??
+                  settings.activeProfile));
 
       // 收集本轮可引用的参考图（用户新附带图，或上一轮助手生成的图）
       final refDrafts = List<InputImageDraft>.from(attachments);
@@ -177,8 +256,9 @@ class AgentNotifier extends Notifier<AgentState> {
       String assistantReplyText = '';
       bool shouldDraw = true;
 
-      // 如果用户配置了独立的文本 LLM 配置，则先请求文本模型进行意图判断与提示词优化
-      if (textProfile != null &&
+      // 如果用户配置了独立的文本 LLM 配置（且非原生单一 Responses 模式），则先请求文本模型进行意图判断与提示词优化
+      if (settings.agentApiConfigMode != AgentApiConfigMode.native &&
+          textProfile != null &&
           textProfile.baseUrl.trim().isNotEmpty &&
           textProfile.apiKey.trim().isNotEmpty) {
         final llmPlan = await _planWithTextModel(
@@ -216,9 +296,13 @@ class AgentNotifier extends Notifier<AgentState> {
         ),
       );
 
+      final baseParams = ref.read(composerProvider).params;
+      final taskParams = settings.agentWebSearch
+          ? baseParams.copyWith(googleSearch: true)
+          : baseParams;
       final taskId = await ref.read(tasksProvider.notifier).submitSingleTask(
             prompt: finalPrompt,
-            params: ref.read(composerProvider).params,
+            params: taskParams,
             profile: imageProfile,
             inputDrafts: refDrafts,
             agentConversationId: conv.id,
@@ -358,11 +442,19 @@ class AgentNotifier extends Notifier<AgentState> {
   }
 
   Future<void> _saveConversation(AgentConversation conv) async {
-    await ref.read(localDatabaseProvider).putAgentConversation(conv);
-    final exists = state.conversations.any((c) => c.id == conv.id);
+    var toSave = conv;
+    if (conv.branches.isNotEmpty) {
+      final updatedBranches =
+          conv.branches.map((b) => List<AgentMessage>.from(b)).toList();
+      final idx = conv.activeBranchIndex.clamp(0, updatedBranches.length - 1);
+      updatedBranches[idx] = List<AgentMessage>.from(conv.messages);
+      toSave = conv.copyWith(branches: updatedBranches, activeBranchIndex: idx);
+    }
+    await ref.read(localDatabaseProvider).putAgentConversation(toSave);
+    final exists = state.conversations.any((c) => c.id == toSave.id);
     final list = exists
-        ? state.conversations.map((c) => c.id == conv.id ? conv : c).toList()
-        : [conv, ...state.conversations];
+        ? state.conversations.map((c) => c.id == toSave.id ? toSave : c).toList()
+        : [toSave, ...state.conversations];
     list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     state = state.copyWith(conversations: list);
   }

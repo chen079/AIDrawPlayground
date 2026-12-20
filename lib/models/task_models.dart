@@ -463,6 +463,58 @@ class TaskRecord {
       };
 }
 
+/// 参考图上的坐标评论标注（x/y 为 0~1 归一化比例，兼容 gpt_image_playground）
+class ImageComment {
+  final double x;
+  final double y;
+  final String text;
+
+  const ImageComment({
+    required this.x,
+    required this.y,
+    required this.text,
+  });
+
+  ImageComment copyWith({double? x, double? y, String? text}) {
+    return ImageComment(
+      x: (x ?? this.x).clamp(0.0, 1.0),
+      y: (y ?? this.y).clamp(0.0, 1.0),
+      text: text ?? this.text,
+    );
+  }
+
+  factory ImageComment.fromJson(Map<String, dynamic> json) {
+    return ImageComment(
+      x: ((json['x'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+      y: ((json['y'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+      text: json['text'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'x': x, 'y': y, 'text': text};
+
+  /// 将单张参考图上的评论标注格式化为模型可理解的空间修改指令
+  static String formatCommentsForPrompt(
+    List<List<ImageComment>> perImageComments,
+  ) {
+    final lines = <String>[];
+    for (var imgIdx = 0; imgIdx < perImageComments.length; imgIdx++) {
+      final list = perImageComments[imgIdx]
+          .where((c) => c.text.trim().isNotEmpty)
+          .toList();
+      if (list.isEmpty) continue;
+      for (var j = 0; j < list.length; j++) {
+        final c = list[j];
+        final px = (c.x * 100).round();
+        final py = (c.y * 100).round();
+        lines.add('[image ${imgIdx + 1}] #${j + 1} (x:$px%, y:$py%): ${c.text.trim()}');
+      }
+    }
+    if (lines.isEmpty) return '';
+    return 'Image annotations:\n${lines.join('\n')}';
+  }
+}
+
 /// 首页待提交的参考图草稿
 class InputImageDraft {
   final String id;
@@ -470,6 +522,7 @@ class InputImageDraft {
   final String mimeType;
   final Uint8List? maskPngBytes;
   final Uint8List? markupPngBytes;
+  final List<ImageComment> comments;
 
   const InputImageDraft({
     required this.id,
@@ -477,6 +530,7 @@ class InputImageDraft {
     this.mimeType = 'image/png',
     this.maskPngBytes,
     this.markupPngBytes,
+    this.comments = const [],
   });
 
   InputImageDraft copyWith({
@@ -486,6 +540,7 @@ class InputImageDraft {
     bool clearMask = false,
     Uint8List? markupPngBytes,
     bool clearMarkup = false,
+    List<ImageComment>? comments,
   }) {
     return InputImageDraft(
       id: id,
@@ -493,6 +548,7 @@ class InputImageDraft {
       mimeType: mimeType ?? this.mimeType,
       maskPngBytes: clearMask ? null : (maskPngBytes ?? this.maskPngBytes),
       markupPngBytes: clearMarkup ? null : (markupPngBytes ?? this.markupPngBytes),
+      comments: comments ?? this.comments,
     );
   }
 }

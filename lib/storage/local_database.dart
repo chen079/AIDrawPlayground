@@ -252,4 +252,33 @@ class LocalDatabase {
       whereArgs: ['$_hostedUrlPrefix%'],
     );
   }
+
+  // ===== 通用 KV 存储（用于输入草稿持久化、云同步删除墓碑等） =====
+
+  Future<String?> getKv(String key) async {
+    final db = await database;
+    final rows = await db.query(
+      'kv_store',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
+
+  Future<void> putKv(String key, String value) async {
+    final db = await database;
+    await db.insert(
+      'kv_store',
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteKv(String key) async {
+    final db = await database;
+    await db.delete('kv_store', where: 'key = ?', whereArgs: [key]);
+  }
 }

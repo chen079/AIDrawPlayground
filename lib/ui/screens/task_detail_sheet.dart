@@ -16,24 +16,34 @@ import '../widgets/confirm_dialog.dart';
 import '../widgets/stored_image_view.dart';
 import 'lightbox_screen.dart';
 
-/// 任务详情弹窗：展示多张结果图、实际参数、改写提示词、搜索来源、原始报错与收藏夹归类
-class TaskDetailSheet extends ConsumerWidget {
+/// 任务详情弹窗：展示多张结果图（支持单图删除）、实际参数差异高亮、跨任务切换、改写提示词、搜索来源与收藏夹归类
+class TaskDetailSheet extends ConsumerStatefulWidget {
   final String taskId;
+  final List<String>? navigationTaskIds;
 
-  const TaskDetailSheet({super.key, required this.taskId});
+  const TaskDetailSheet({
+    super.key,
+    required this.taskId,
+    this.navigationTaskIds,
+  });
 
-  static Future<void> show(BuildContext context, String taskId) {
+  static Future<void> show(
+    BuildContext context,
+    String taskId, {
+    List<String>? navigationTaskIds,
+  }) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (_) => DraggableScrollableSheet(
         expand: false,
-        initialChildSize: 0.85,
+        initialChildSize: 0.86,
         minChildSize: 0.45,
         maxChildSize: 0.96,
-        builder: (_, controller) => _TaskDetailContent(
-          taskId: taskId,
+        builder: (_, controller) => _TaskDetailHost(
+          initialTaskId: taskId,
+          navigationTaskIds: navigationTaskIds,
           scrollController: controller,
         ),
       ),
@@ -41,8 +51,109 @@ class TaskDetailSheet extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return _TaskDetailContent(taskId: taskId, scrollController: ScrollController());
+  ConsumerState<TaskDetailSheet> createState() => _TaskDetailSheetState();
+}
+
+class _TaskDetailSheetState extends ConsumerState<TaskDetailSheet> {
+  final ScrollController _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _TaskDetailHost(
+      initialTaskId: widget.taskId,
+      navigationTaskIds: widget.navigationTaskIds,
+      scrollController: _controller,
+    );
+  }
+}
+
+class _TaskDetailHost extends ConsumerStatefulWidget {
+  final String initialTaskId;
+  final List<String>? navigationTaskIds;
+  final ScrollController scrollController;
+
+  const _TaskDetailHost({
+    required this.initialTaskId,
+    this.navigationTaskIds,
+    required this.scrollController,
+  });
+
+  @override
+  ConsumerState<_TaskDetailHost> createState() => _TaskDetailHostState();
+}
+
+class _TaskDetailHostState extends ConsumerState<_TaskDetailHost> {
+  late String _currentTaskId;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentTaskId = widget.initialTaskId;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tasksState = ref.watch(tasksProvider);
+    final navIds = (widget.navigationTaskIds ??
+            tasksState.filteredTasks.map((t) => t.id).toList())
+        .where((id) => tasksState.tasks.any((t) => t.id == id))
+        .toList();
+    final navIdx = navIds.indexOf(_currentTaskId);
+
+    return Column(
+      children: [
+        Expanded(
+          child: _TaskDetailContent(
+            taskId: _currentTaskId,
+            scrollController: widget.scrollController,
+          ),
+        ),
+        if (navIds.length > 1 && navIdx >= 0)
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardColor,
+                border: Border(
+                  top: BorderSide(color: Theme.of(context).dividerColor),
+                ),
+              ),
+              child: Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: navIdx > 0
+                        ? () => setState(() => _currentTaskId = navIds[navIdx - 1])
+                        : null,
+                    icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                    label: const Text('上一任务', maxLines: 1, softWrap: false),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '${navIdx + 1} / ${navIds.length}',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: navIdx < navIds.length - 1
+                        ? () => setState(() => _currentTaskId = navIds[navIdx + 1])
+                        : null,
+                    icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                    label: const Text('下一任务', maxLines: 1, softWrap: false),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
   }
 }
 
@@ -192,6 +303,41 @@ class _TaskDetailContent extends ConsumerWidget {
                           ),
                         ),
                       ),
+                    if (task.outputImageIds.length > 1)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: GestureDetector(
+                          onTap: () async {
+                            final ok = await ConfirmDialog.show(
+                              context,
+                              title: '删除此张结果图',
+                              content: '确定从该任务中删除第 ${idx + 1} 张图片吗？其余结果图会保留。',
+                              confirmLabel: '删除',
+                              destructive: true,
+                            );
+                            if (!ok) return;
+                            await ref
+                                .read(tasksProvider.notifier)
+                                .deleteSingleOutputImage(task.id, imgId);
+                            if (context.mounted) {
+                              AppToast.success(context, '已删除该结果图');
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(5),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               );
@@ -297,7 +443,7 @@ class _TaskDetailContent extends ConsumerWidget {
           ),
         ],
 
-        // 参数明细
+        // 参数明细（对比 actualParams 与请求值，存在差异时高亮提示）
         const SizedBox(height: 14),
         const _SectionHeader(title: '生成参数'),
         Wrap(
@@ -306,18 +452,36 @@ class _TaskDetailContent extends ConsumerWidget {
           children: [
             _ParamBadge('配置', task.apiProfileName ?? '-'),
             _ParamBadge('模型', task.apiModel ?? '-'),
-            _ParamBadge('尺寸', task.params.aspectRatio ?? task.params.size),
+            _ParamBadge(
+              '尺寸',
+              task.params.aspectRatio ?? task.params.size,
+              actualValue: task.actualParams?['size']?.toString(),
+            ),
             if (task.params.resolution != null) _ParamBadge('分辨率', task.params.resolution!),
-            if (task.params.quality != 'auto') _ParamBadge('质量', task.params.quality),
+            if (task.params.quality != 'auto' || task.actualParams?['quality'] != null)
+              _ParamBadge(
+                '质量',
+                task.params.quality,
+                actualValue: task.actualParams?['quality']?.toString(),
+              ),
             if (task.params.n > 1) _ParamBadge('数量', '${task.params.n}'),
-            _ParamBadge('格式', task.params.outputFormat.toUpperCase()),
+            _ParamBadge(
+              '格式',
+              task.params.outputFormat.toUpperCase(),
+              actualValue: task.actualParams?['output_format']?.toString().toUpperCase(),
+            ),
             if (task.params.background != 'auto')
               _ParamBadge(
                 '背景',
                 task.params.background == 'transparent' ? '透明' : '不透明',
               ),
-            if (task.params.moderation != 'auto')
-              _ParamBadge('审核', task.params.moderation == 'low' ? '宽松 (low)' : task.params.moderation),
+            if (task.params.moderation != 'auto' ||
+                task.actualParams?['moderation'] != null)
+              _ParamBadge(
+                '审核',
+                task.params.moderation == 'low' ? '宽松 (low)' : task.params.moderation,
+                actualValue: task.actualParams?['moderation']?.toString(),
+              ),
             if (task.params.safetyTolerance != null)
               _ParamBadge('安全容忍度', task.params.safetyTolerance!),
             if (task.params.outputCompression != null)
@@ -582,19 +746,33 @@ class _SectionHeader extends StatelessWidget {
 class _ParamBadge extends StatelessWidget {
   final String k;
   final String v;
+  final String? actualValue;
 
-  const _ParamBadge(this.k, this.v);
+  const _ParamBadge(this.k, this.v, {this.actualValue});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final hasDiff = actualValue != null &&
+        actualValue!.trim().isNotEmpty &&
+        actualValue!.trim().toLowerCase() != v.trim().toLowerCase() &&
+        v.trim().toLowerCase() != 'auto';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+        color: hasDiff
+            ? Colors.amber.withValues(alpha: 0.16)
+            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
         borderRadius: BorderRadius.circular(10),
+        border: hasDiff ? Border.all(color: Colors.amber.withValues(alpha: 0.55)) : null,
       ),
-      child: Text('$k: $v', style: theme.textTheme.labelSmall),
+      child: Text(
+        hasDiff ? '$k: $v → $actualValue' : '$k: $v',
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: hasDiff ? Colors.amber.shade700 : null,
+          fontWeight: hasDiff ? FontWeight.w700 : null,
+        ),
+      ),
     );
   }
 }

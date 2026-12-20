@@ -2,14 +2,18 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../domain/app_strings.dart';
+import '../../domain/config_link_parser.dart';
 import '../../domain/reference_presets.dart';
 import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
+import '../../models/cloud_sync_config.dart';
 import '../../models/image_host_config.dart';
 import '../../providers_api/provider_registry.dart';
 import '../../services/background_keepalive_service.dart';
@@ -19,6 +23,7 @@ import '../../state/tasks_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/confirm_dialog.dart';
+import 'cloud_sync_screen.dart';
 import 'image_host_settings_screen.dart';
 
 /// 现代化设置页：一键导入参考项目预置服务商、多配置管理、Android 后台保活诊断、备份恢复与致谢
@@ -41,11 +46,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late bool _notificationsEnabled;
   late bool _autoSaveToGallery;
   late ThemeMode _themeMode;
+  late String _language;
   late bool _clearInputAfterSubmit;
+  late bool _persistInputOnRestart;
+  late bool _allowPromptRewrite;
+  late RetryMode _retryMode;
+  late bool _saveTasksToActiveFavoriteCollection;
+  late bool _autoCheckUpdate;
   late bool _batchPromptEnabled;
   late int _batchConcurrency;
+  late AgentApiConfigMode _agentApiConfigMode;
   String? _agentTextProfileId;
+  String? _agentImageProfileId;
+  late int _agentMaxToolRounds;
   late String _activeProfileId;
+  bool _checkingUpdate = false;
 
   @override
   void initState() {
@@ -65,10 +80,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _notificationsEnabled = s.notificationPolicy != NotificationPolicy.off;
     _autoSaveToGallery = s.autoSaveToGallery;
     _themeMode = s.themeMode;
+    _language = s.language;
     _clearInputAfterSubmit = s.clearInputAfterSubmit;
+    _persistInputOnRestart = s.persistInputOnRestart;
+    _allowPromptRewrite = s.allowPromptRewrite;
+    _retryMode = s.retryMode;
+    _saveTasksToActiveFavoriteCollection = s.saveTasksToActiveFavoriteCollection;
+    _autoCheckUpdate = s.autoCheckUpdate;
     _batchPromptEnabled = s.batchPromptEnabled;
     _batchConcurrency = s.batchConcurrency;
+    _agentApiConfigMode = s.agentApiConfigMode;
     _agentTextProfileId = s.agentTextProfileId;
+    _agentImageProfileId = s.agentImageProfileId;
+    _agentMaxToolRounds = s.agentMaxToolRounds;
     _activeProfileId = s.activeProfileId;
   }
 
@@ -80,15 +104,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         (_agentTextProfileId != null && s.profiles.any((p) => p.id == _agentTextProfileId))
             ? _agentTextProfileId
             : null;
+    final resolvedAgentImg =
+        (_agentImageProfileId != null && s.profiles.any((p) => p.id == _agentImageProfileId))
+            ? _agentImageProfileId
+            : null;
     return _enableKeepAlive != s.enableForegroundKeepAlive ||
         _keepScreenAwake != s.keepScreenAwakeWhileDrawing ||
         _notificationsEnabled != (s.notificationPolicy != NotificationPolicy.off) ||
         _autoSaveToGallery != s.autoSaveToGallery ||
         _themeMode != s.themeMode ||
+        _language != s.language ||
         _clearInputAfterSubmit != s.clearInputAfterSubmit ||
+        _persistInputOnRestart != s.persistInputOnRestart ||
+        _allowPromptRewrite != s.allowPromptRewrite ||
+        _retryMode != s.retryMode ||
+        _saveTasksToActiveFavoriteCollection != s.saveTasksToActiveFavoriteCollection ||
+        _autoCheckUpdate != s.autoCheckUpdate ||
         _batchPromptEnabled != s.batchPromptEnabled ||
         _batchConcurrency != s.batchConcurrency ||
+        _agentApiConfigMode != s.agentApiConfigMode ||
         resolvedAgentText != s.agentTextProfileId ||
+        resolvedAgentImg != s.agentImageProfileId ||
+        _agentMaxToolRounds != s.agentMaxToolRounds ||
         resolvedActive != s.activeProfileId;
   }
 
@@ -104,6 +141,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             current.profiles.any((p) => p.id == _agentTextProfileId))
         ? _agentTextProfileId
         : null;
+    final resolvedAgentImg = (_agentImageProfileId != null &&
+            current.profiles.any((p) => p.id == _agentImageProfileId))
+        ? _agentImageProfileId
+        : null;
 
     await ref.read(settingsProvider.notifier).updateSettings(
           current.copyWith(
@@ -115,11 +156,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 : NotificationPolicy.off,
             autoSaveToGallery: _autoSaveToGallery,
             themeMode: _themeMode,
+            language: _language,
             clearInputAfterSubmit: _clearInputAfterSubmit,
+            persistInputOnRestart: _persistInputOnRestart,
+            allowPromptRewrite: _allowPromptRewrite,
+            retryMode: _retryMode,
+            saveTasksToActiveFavoriteCollection: _saveTasksToActiveFavoriteCollection,
+            autoCheckUpdate: _autoCheckUpdate,
             batchPromptEnabled: _batchPromptEnabled,
             batchConcurrency: _batchConcurrency,
+            agentApiConfigMode: _agentApiConfigMode,
             agentTextProfileId: resolvedAgentText,
             clearAgentTextProfile: resolvedAgentText == null,
+            agentImageProfileId: resolvedAgentImg,
+            clearAgentImageProfile: resolvedAgentImg == null,
+            agentMaxToolRounds: _agentMaxToolRounds,
           ),
         );
     await _refreshDiagnostics();
@@ -127,6 +178,152 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     AppToast.success(context, '设置已保存');
     if (popAfter) {
       Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _importFromConfigLink() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final ctrl = TextEditingController(text: clip?.text?.trim() ?? '');
+    if (!mounted) {
+      ctrl.dispose();
+      return;
+    }
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('从链接 / JSON 导入配置'),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            hintText: '粘贴 ?apiUrl=...&apiKey=... 或 ?settings=... 分享链接（兼容 New API）',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('解析预览'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (raw == null || raw.isEmpty || !mounted) return;
+
+    try {
+      final parsed = ConfigLinkParser.parseInput(raw, ref.read(settingsProvider));
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(parsed.isUpdate ? '确认更新现有配置' : '确认导入新配置'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (parsed.diffs.isEmpty)
+                    const Text('未检测到与当前配置的字段差异。')
+                  else
+                    for (final d in parsed.diffs)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '${d.field}：${d.before} → ${d.after}',
+                          style: const TextStyle(fontSize: 12.5, height: 1.4),
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认导入')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      for (final cp in parsed.customProviders) {
+        await ref.read(settingsProvider.notifier).upsertCustomProvider(cp);
+      }
+      for (var i = 0; i < parsed.profiles.length; i++) {
+        final p = parsed.profiles[i];
+        await ref.read(settingsProvider.notifier).upsertProfile(p, makeActive: i == 0);
+        if (i == 0 && mounted) setState(() => _activeProfileId = p.id);
+      }
+      if (mounted) {
+        AppToast.success(context, '已导入 ${parsed.profiles.length} 个配置');
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(context, '链接解析失败：$e');
+    }
+  }
+
+  Future<void> _copyProfileShareLink(ApiProfile profile) async {
+    final includeKey = await ConfirmDialog.show(
+      context,
+      title: '复制配置分享链接',
+      content: '是否同时在链接中包含 API Key？（分享给他人时建议选「仅配置」）',
+      confirmLabel: '包含 Key',
+      cancelLabel: '仅配置',
+    );
+    if (!mounted) return;
+    final cp = ref.read(settingsProvider).customProviderById(profile.provider);
+    final link = ConfigLinkParser.buildShareLink(
+      profile,
+      customProvider: BuiltInProviders.isBuiltIn(profile.provider) ? null : cp,
+      includeApiKey: includeKey,
+    );
+    await Clipboard.setData(ClipboardData(text: link));
+    if (mounted) {
+      AppToast.success(context, '已复制配置分享链接到剪贴板', icon: Icons.link_rounded);
+    }
+  }
+
+  Future<void> _checkUpdatesNow() async {
+    setState(() => _checkingUpdate = true);
+    try {
+      final release = await ref.read(appUpdateServiceProvider).checkForUpdate();
+      if (!mounted) return;
+      if (release == null) {
+        AppToast.success(context, '当前已是最新版本 (v1.3.0)');
+        return;
+      }
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('发现新版本 v${release.version}'),
+          content: SingleChildScrollView(
+            child: Text(
+              release.releaseNotes.isNotEmpty
+                  ? release.releaseNotes
+                  : 'GitHub Releases 已发布新版本 APK。',
+              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(height: 1.5),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭')),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                launchUrl(
+                  Uri.parse(release.apkDownloadUrl ?? release.htmlUrl),
+                  mode: LaunchMode.externalApplication,
+                );
+              },
+              icon: const Icon(Icons.download_rounded, size: 16),
+              label: Text(release.apkDownloadUrl != null ? '下载 APK' : '打开发布页'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) AppToast.error(context, '检查更新失败：$e');
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
@@ -376,6 +573,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         actions: [
           TextButton(
+            onPressed: () {
+              Clipboard.setData(
+                const ClipboardData(text: ConfigLinkParser.customProviderLlmPrompt),
+              );
+              AppToast.success(ctx, '已复制 AI 生成提示词，粘贴给任意大模型即可生成 JSON');
+            },
+            child: const Text('复制 AI 提示词', maxLines: 1, softWrap: false),
+          ),
+          TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('取消'),
           ),
@@ -470,6 +676,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             settings.profiles.any((p) => p.id == _agentTextProfileId))
         ? _agentTextProfileId
         : null;
+    final resolvedAgentImageProfileId = (_agentImageProfileId != null &&
+            settings.profiles.any((p) => p.id == _agentImageProfileId))
+        ? _agentImageProfileId
+        : null;
+    final str = AppStrings.of(context, _language);
 
     return PopScope(
       canPop: !hasUnsaved,
@@ -483,7 +694,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('设置'),
+              Text(str.settings),
               if (hasUnsaved) ...[
                 const SizedBox(width: 8),
                 Container(
@@ -494,7 +705,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     border: Border.all(color: theme.dividerColor),
                   ),
                   child: Text(
-                    '未保存',
+                    str.unsaved,
                     style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5),
                   ),
                 ),
@@ -504,7 +715,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           actions: [
             FilledButton(
               onPressed: () => _saveSettings(popAfter: true),
-              child: const Text('保存', maxLines: 1, softWrap: false),
+              child: Text(str.save, maxLines: 1, softWrap: false),
             ),
             const SizedBox(width: 12),
           ],
@@ -619,81 +830,131 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           _SectionCard(
             title: '我的 API 配置',
             icon: Icons.api_rounded,
-            trailing: TextButton.icon(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                visualDensity: VisualDensity.compact,
-              ),
-              onPressed: () => _openProfileEditor(),
-              icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('手动新增', maxLines: 1, softWrap: false),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: '从链接导入配置',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.link_rounded, size: 19),
+                  onPressed: _importFromConfigLink,
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: () => _openProfileEditor(),
+                  icon: const Icon(Icons.add_rounded, size: 16),
+                  label: const Text('手动新增', maxLines: 1, softWrap: false),
+                ),
+              ],
             ),
             children: [
-              for (final p in settings.profiles)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: AppTheme.providerColor(p.provider).withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(10),
-                      border: p.id == resolvedActiveProfileId
-                          ? Border.all(
-                              color: AppTheme.providerColor(p.provider),
-                              width: 1.5,
-                            )
-                          : null,
-                    ),
-                    child: Icon(
-                      p.id == resolvedActiveProfileId
-                          ? Icons.check_rounded
-                          : Icons.hub_outlined,
-                      size: 18,
-                      color: AppTheme.providerColor(p.provider),
-                    ),
-                  ),
-                  title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(
-                    '${BuiltInProviders.displayName(p.provider)} · ${p.activeModel}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.edit_outlined, size: 19),
-                        onPressed: () => _openProfileEditor(p),
-                      ),
-                      if (settings.profiles.length > 1)
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded, size: 19),
-                          onPressed: () async {
-                            final ok = await ConfirmDialog.show(
-                              context,
-                              title: '删除 API 配置',
-                              content: '确定删除配置「${p.name}」吗？删除后需重新填写 API Key。',
-                              confirmLabel: '删除',
-                              destructive: true,
-                            );
-                            if (!ok || !context.mounted) return;
-                            await ref.read(settingsProvider.notifier).deleteProfile(p.id);
-                            if (context.mounted) {
-                              setState(() {
-                                if (_activeProfileId == p.id) {
-                                  _activeProfileId =
-                                      ref.read(settingsProvider).activeProfileId;
-                                }
-                              });
-                              AppToast.success(context, '已删除配置「${p.name}」');
-                            }
-                          },
+              for (var idx = 0; idx < settings.profiles.length; idx++) ...[
+                Builder(
+                  builder: (_) {
+                    final p = settings.profiles[idx];
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: AppTheme.providerColor(p.provider).withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(10),
+                          border: p.id == resolvedActiveProfileId
+                              ? Border.all(
+                                  color: AppTheme.providerColor(p.provider),
+                                  width: 1.5,
+                                )
+                              : null,
                         ),
-                    ],
-                  ),
-                  onTap: () => setState(() => _activeProfileId = p.id),
+                        child: Icon(
+                          p.id == resolvedActiveProfileId
+                              ? Icons.check_rounded
+                              : Icons.hub_outlined,
+                          size: 18,
+                          color: AppTheme.providerColor(p.provider),
+                        ),
+                      ),
+                      title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        '${BuiltInProviders.displayName(p.provider)} · ${p.activeModel}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: '编辑',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.edit_outlined, size: 19),
+                            onPressed: () => _openProfileEditor(p),
+                          ),
+                          PopupMenuButton<String>(
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(Icons.more_vert_rounded, size: 19),
+                            onSelected: (action) async {
+                              if (action == 'share') {
+                                await _copyProfileShareLink(p);
+                              } else if (action == 'up') {
+                                await ref
+                                    .read(settingsProvider.notifier)
+                                    .moveProfile(idx, idx - 1);
+                              } else if (action == 'down') {
+                                await ref
+                                    .read(settingsProvider.notifier)
+                                    .moveProfile(idx, idx + 1);
+                              } else if (action == 'delete') {
+                                final ok = await ConfirmDialog.show(
+                                  context,
+                                  title: '删除 API 配置',
+                                  content:
+                                      '确定删除配置「${p.name}」吗？删除后需重新填写 API Key。',
+                                  confirmLabel: '删除',
+                                  destructive: true,
+                                );
+                                if (!ok || !context.mounted) return;
+                                await ref
+                                    .read(settingsProvider.notifier)
+                                    .deleteProfile(p.id);
+                                if (context.mounted) {
+                                  setState(() {
+                                    if (_activeProfileId == p.id) {
+                                      _activeProfileId = ref
+                                          .read(settingsProvider)
+                                          .activeProfileId;
+                                    }
+                                  });
+                                  AppToast.success(context, '已删除配置「${p.name}」');
+                                }
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: 'share',
+                                child: Text('复制分享链接'),
+                              ),
+                              if (idx > 0)
+                                const PopupMenuItem(value: 'up', child: Text('上移')),
+                              if (idx < settings.profiles.length - 1)
+                                const PopupMenuItem(value: 'down', child: Text('下移')),
+                              if (settings.profiles.length > 1)
+                                const PopupMenuItem(
+                                  value: 'delete',
+                                  child: Text('删除配置', style: TextStyle(color: Colors.redAccent)),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      onTap: () => setState(() => _activeProfileId = p.id),
+                    );
+                  },
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 12),
@@ -800,11 +1061,62 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const SizedBox(height: 12),
 
+          // 3.6 多设备增量云同步（S3 / WebDAV）
+          Card(
+            margin: EdgeInsets.zero,
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              leading: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.cloud_sync_outlined, size: 20),
+              ),
+              title: Text(
+                str.cloudSync,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                settings.cloudSync.isConfigured
+                    ? '已启用 · ${settings.cloudSync.protocol == CloudSyncProtocol.s3 ? 'S3 兼容存储' : 'WebDAV'}'
+                    : '未启用 · 跨手机/电脑增量同步历史图片与任务',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const CloudSyncScreen()),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
           // 4. 绘图与外观偏好
           _SectionCard(
             title: '绘图偏好与外观',
             icon: Icons.palette_outlined,
             children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('界面语言'),
+                trailing: DropdownButton<String>(
+                  value: _language,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 'auto', child: Text('跟随系统')),
+                    DropdownMenuItem(value: 'zh', child: Text('简体中文')),
+                    DropdownMenuItem(value: 'en', child: Text('English')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _language = v);
+                  },
+                ),
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('界面主题'),
@@ -821,11 +1133,47 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   },
                 ),
               ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('重试任务策略'),
+                trailing: DropdownButton<RetryMode>(
+                  value: _retryMode,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: RetryMode.newTask, child: Text('新建任务')),
+                    DropdownMenuItem(value: RetryMode.overwriteFailed, child: Text('覆盖失败')),
+                    DropdownMenuItem(value: RetryMode.overwriteAll, child: Text('覆盖原任务')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _retryMode = v);
+                  },
+                ),
+              ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('提交后自动清空输入框'),
                 value: _clearInputAfterSubmit,
                 onChanged: (v) => setState(() => _clearInputAfterSubmit = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('重启应用保留未发送输入草稿'),
+                value: _persistInputOnRestart,
+                onChanged: (v) => setState(() => _persistInputOnRestart = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('允许模型改写提示词'),
+                subtitle: const Text('关闭时自动附加防改写约束指令'),
+                value: _allowPromptRewrite,
+                onChanged: (v) => setState(() => _allowPromptRewrite = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('收藏夹页新建任务自动归类'),
+                value: _saveTasksToActiveFavoriteCollection,
+                onChanged: (v) =>
+                    setState(() => _saveTasksToActiveFavoriteCollection = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -852,7 +1200,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Agent 文本对话配置（可选）'),
+                title: const Text('Agent 协作模式'),
+                trailing: DropdownButton<AgentApiConfigMode>(
+                  value: _agentApiConfigMode,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: AgentApiConfigMode.off, child: Text('沿用当前')),
+                    DropdownMenuItem(value: AgentApiConfigMode.native, child: Text('原生模式')),
+                    DropdownMenuItem(value: AgentApiConfigMode.hybrid, child: Text('混合拆分')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _agentApiConfigMode = v);
+                  },
+                ),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Agent 文本对话配置'),
                 subtitle: const Text('留空则直接用当前图像配置多轮创作'),
                 trailing: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 148),
@@ -874,6 +1238,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     onChanged: (v) => setState(() => _agentTextProfileId = v),
                   ),
                 ),
+              ),
+              if (_agentApiConfigMode == AgentApiConfigMode.hybrid)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Agent 独立图像配置'),
+                  trailing: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 148),
+                    child: DropdownButton<String?>(
+                      value: resolvedAgentImageProfileId,
+                      isExpanded: true,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('沿用当前', maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                        for (final p in settings.profiles)
+                          DropdownMenuItem<String?>(
+                            value: p.id,
+                            child: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: (v) => setState(() => _agentImageProfileId = v),
+                    ),
+                  ),
+                ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Agent 最大工具轮数'),
+                trailing: DropdownButton<int>(
+                  value: _agentMaxToolRounds,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (final n in [4, 8, 12, 15, 20])
+                      DropdownMenuItem(value: n, child: Text('$n 轮')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _agentMaxToolRounds = v);
+                  },
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启动时自动检查新版本'),
+                value: _autoCheckUpdate,
+                onChanged: (v) => setState(() => _autoCheckUpdate = v),
               ),
             ],
           ),
@@ -972,7 +1382,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.2.9 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.3.0 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -981,6 +1391,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 12),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.system_update_outlined),
+                title: Text(str.checkUpdate),
+                subtitle: const Text('检查 GitHub Releases 最新版 APK'),
+                trailing: _checkingUpdate
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.chevron_right_rounded),
+                onTap: _checkingUpdate ? null : _checkUpdatesNow,
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.code_rounded),
@@ -1002,7 +1426,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.2.9',
+                  applicationVersion: '1.3.0',
                 ),
               ),
             ],
@@ -1101,10 +1525,17 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
   late TextEditingController _apiKeyCtrl;
   late TextEditingController _modelCtrl;
   late TextEditingController _timeoutCtrl;
+  late TextEditingController _imageGenModelCtrl;
+  late TextEditingController _svgModelCtrl;
   late String _provider;
   late ApiMode _apiMode;
+  String? _reasoningEffort;
+  String? _svgReasoningEffort;
+  late String _transparentMethod;
   late bool _streamImages;
+  late int _streamPartialImages;
   late bool _b64Json;
+  late bool _showInModelList;
   bool _obscureKey = true;
   bool _fetchingModels = false;
 
@@ -1117,10 +1548,17 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
     _apiKeyCtrl = TextEditingController(text: p.apiKey);
     _modelCtrl = TextEditingController(text: p.model);
     _timeoutCtrl = TextEditingController(text: '${p.timeout}');
+    _imageGenModelCtrl = TextEditingController(text: p.imageGenerationModel ?? '');
+    _svgModelCtrl = TextEditingController(text: p.svgModel ?? '');
     _provider = p.provider;
     _apiMode = p.apiMode;
+    _reasoningEffort = p.reasoningEffort;
+    _svgReasoningEffort = p.svgReasoningEffort;
+    _transparentMethod = p.transparentBackgroundMethod;
     _streamImages = p.streamImages;
+    _streamPartialImages = p.streamPartialImages;
     _b64Json = p.responseFormatB64Json;
+    _showInModelList = p.showInModelList;
   }
 
   @override
@@ -1130,10 +1568,14 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
     _apiKeyCtrl.dispose();
     _modelCtrl.dispose();
     _timeoutCtrl.dispose();
+    _imageGenModelCtrl.dispose();
+    _svgModelCtrl.dispose();
     super.dispose();
   }
 
   ApiProfile _buildDraft() {
+    final imgGen = _imageGenModelCtrl.text.trim();
+    final svgM = _svgModelCtrl.text.trim();
     return widget.initial.copyWith(
       name: _nameCtrl.text.trim().isEmpty ? '未命名配置' : _nameCtrl.text.trim(),
       provider: _provider,
@@ -1142,8 +1584,15 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
       model: _modelCtrl.text.trim(),
       timeout: int.tryParse(_timeoutCtrl.text.trim()) ?? 600,
       apiMode: _apiMode,
+      reasoningEffort: _reasoningEffort,
+      imageGenerationModel: imgGen.isEmpty ? null : imgGen,
+      svgModel: svgM.isEmpty ? null : svgM,
+      svgReasoningEffort: _svgReasoningEffort,
+      transparentBackgroundMethod: _transparentMethod,
       streamImages: _streamImages,
+      streamPartialImages: _streamPartialImages,
       responseFormatB64Json: _b64Json,
+      showInModelList: _showInModelList,
     );
   }
 
@@ -1157,8 +1606,15 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
         draft.model != init.model.trim() ||
         draft.timeout != init.timeout ||
         draft.apiMode != init.apiMode ||
+        draft.reasoningEffort != init.reasoningEffort ||
+        draft.imageGenerationModel != init.imageGenerationModel ||
+        draft.svgModel != init.svgModel ||
+        draft.svgReasoningEffort != init.svgReasoningEffort ||
+        draft.transparentBackgroundMethod != init.transparentBackgroundMethod ||
         draft.streamImages != init.streamImages ||
-        draft.responseFormatB64Json != init.responseFormatB64Json;
+        draft.streamPartialImages != init.streamPartialImages ||
+        draft.responseFormatB64Json != init.responseFormatB64Json ||
+        draft.showInModelList != init.showInModelList;
   }
 
   Future<void> _handleBackWithUnsavedCheck() async {
@@ -1381,17 +1837,137 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
           const SizedBox(height: 8),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
+            title: const Text('在首页模型列表中展示此配置'),
+            value: _showInModelList,
+            onChanged: (v) => setState(() => _showInModelList = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
             title: const Text('启用流式生图预览 (SSE)'),
             subtitle: const Text('支持 OpenAI 与 Google Gemini 实时展示中间生成图'),
             value: _streamImages,
             onChanged: (v) => setState(() => _streamImages = v),
           ),
+          if (_streamImages)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('流式中间预览图数量 (partial_images)'),
+              trailing: DropdownButton<int>(
+                value: _streamPartialImages,
+                underline: const SizedBox.shrink(),
+                items: const [
+                  DropdownMenuItem(value: 1, child: Text('1 张')),
+                  DropdownMenuItem(value: 2, child: Text('2 张')),
+                  DropdownMenuItem(value: 3, child: Text('3 张')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _streamPartialImages = v);
+                },
+              ),
+            ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('请求返回 Base64 (b64_json)'),
             subtitle: const Text('适用于返回临时外链容易过期的中转服务商'),
             value: _b64Json,
             onChanged: (v) => setState(() => _b64Json = v),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('透明背景实现方式'),
+            subtitle: const Text('原生 API 或本地色差泛洪去底后处理'),
+            trailing: DropdownButton<String>(
+              value: _transparentMethod,
+              underline: const SizedBox.shrink(),
+              items: const [
+                DropdownMenuItem(value: 'api', child: Text('API 原生')),
+                DropdownMenuItem(value: 'local', child: Text('本地去底')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _transparentMethod = v);
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('高级接口字段（Responses / 推理强度 / SVG）',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+            children: [
+              const SizedBox(height: 6),
+              if (_apiMode == ApiMode.responses) ...[
+                TextField(
+                  controller: _imageGenModelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Responses 图像生成工具模型 (可选)',
+                    hintText: '如 gpt-image-2.6-sunburst',
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              DropdownButtonFormField<String?>(
+                initialValue: const [
+                  null,
+                  'none',
+                  'minimal',
+                  'low',
+                  'medium',
+                  'high',
+                  'xhigh',
+                  'max',
+                ].contains(_reasoningEffort)
+                    ? _reasoningEffort
+                    : null,
+                decoration: const InputDecoration(labelText: '推理强度 (reasoningEffort)'),
+                items: const [
+                  DropdownMenuItem<String?>(value: null, child: Text('模型默认')),
+                  DropdownMenuItem<String?>(value: 'none', child: Text('none')),
+                  DropdownMenuItem<String?>(value: 'minimal', child: Text('minimal')),
+                  DropdownMenuItem<String?>(value: 'low', child: Text('low')),
+                  DropdownMenuItem<String?>(value: 'medium', child: Text('medium')),
+                  DropdownMenuItem<String?>(value: 'high', child: Text('high')),
+                  DropdownMenuItem<String?>(value: 'xhigh', child: Text('xhigh')),
+                  DropdownMenuItem<String?>(value: 'max', child: Text('max')),
+                ],
+                onChanged: (v) => setState(() => _reasoningEffort = v),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _svgModelCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'SVG 编写模型（可选）',
+                  hintText: '留空使用接口默认值',
+                ),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String?>(
+                initialValue: const [
+                  null,
+                  'none',
+                  'minimal',
+                  'low',
+                  'medium',
+                  'high',
+                  'xhigh',
+                  'max',
+                ].contains(_svgReasoningEffort)
+                    ? _svgReasoningEffort
+                    : null,
+                decoration: const InputDecoration(labelText: 'SVG 推理强度 (可选)'),
+                items: const [
+                  DropdownMenuItem<String?>(value: null, child: Text('模型默认')),
+                  DropdownMenuItem<String?>(value: 'none', child: Text('none')),
+                  DropdownMenuItem<String?>(value: 'minimal', child: Text('minimal')),
+                  DropdownMenuItem<String?>(value: 'low', child: Text('low')),
+                  DropdownMenuItem<String?>(value: 'medium', child: Text('medium')),
+                  DropdownMenuItem<String?>(value: 'high', child: Text('high')),
+                  DropdownMenuItem<String?>(value: 'xhigh', child: Text('xhigh')),
+                  DropdownMenuItem<String?>(value: 'max', child: Text('max')),
+                ],
+                onChanged: (v) => setState(() => _svgReasoningEffort = v),
+              ),
+              const SizedBox(height: 12),
+            ],
           ),
         ],
       ),

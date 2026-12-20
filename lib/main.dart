@@ -17,12 +17,18 @@ class AiDrawPlaygroundApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
+    final Locale? locale = switch (settings.language) {
+      'zh' => const Locale('zh', 'CN'),
+      'en' => const Locale('en', 'US'),
+      _ => null,
+    };
     return MaterialApp(
       title: 'AI Draw Playground',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: settings.themeMode,
+      locale: locale,
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,

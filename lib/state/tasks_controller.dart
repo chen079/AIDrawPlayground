@@ -6,8 +6,11 @@ import 'package:gal/gal.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/image_utils.dart';
+import '../domain/model_catalog.dart';
 import '../domain/prompt_mentions.dart';
+import '../domain/transparent_image_processor.dart';
 import '../models/api_profile.dart';
+import '../models/app_settings.dart';
 import '../models/task_models.dart';
 import '../providers_api/provider_registry.dart';
 import '../providers_api/provider_types.dart';
@@ -30,6 +33,19 @@ class TasksState {
 
   int get runningCount =>
       tasks.where((t) => t.status == TaskStatus.running).length;
+
+  /// 去重后的历史提示词列表（按最近使用倒序）
+  List<String> get promptHistory {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final t in tasks) {
+      final p = t.prompt.trim();
+      if (p.isNotEmpty && seen.add(p)) {
+        out.add(p);
+      }
+    }
+    return out;
+  }
 
   List<TaskRecord> get filteredTasks {
     final q = searchQuery.trim().toLowerCase();
@@ -305,8 +321,18 @@ class TasksNotifier extends Notifier<TasksState> {
     final remappedPrompt = maskIdx > 0
         ? PromptImageMentions.remapForOrder(prompt, prevIds, nextIds)
         : prompt;
-    final apiPrompt =
+    var apiPrompt =
         PromptImageMentions.replaceForApi(remappedPrompt, orderedDrafts.length);
+    final commentBlock = ImageComment.formatCommentsForPrompt(
+      orderedDrafts.map((d) => d.comments).toList(),
+    );
+    if (commentBlock.isNotEmpty) {
+      apiPrompt = '$apiPrompt\n\n$commentBlock';
+    }
+    final settings = ref.read(settingsProvider);
+    if (!settings.allowPromptRewrite) {
+      apiPrompt = '${TransparentImageProcessor.promptRewriteGuardPrefix}\n$apiPrompt';
+    }
 
     final inputImageIds = <String>[];
     for (final d in orderedDrafts) {
@@ -328,6 +354,16 @@ class TasksNotifier extends Notifier<TasksState> {
       }
     }
 
+    // 若在收藏夹筛选页新建任务且开启自动归类，自动归入当前收藏夹
+    final initialCollections = <String>[];
+    if (settings.saveTasksToActiveFavoriteCollection &&
+        state.filterMode.startsWith('col:')) {
+      final colId = state.filterMode.substring(4);
+      if (state.collections.any((c) => c.id == colId)) {
+        initialCollections.add(colId);
+      }
+    }
+
     final task = TaskRecord(
       id: taskId,
       prompt: remappedPrompt,
@@ -343,6 +379,8 @@ class TasksNotifier extends Notifier<TasksState> {
       inputImageIds: inputImageIds,
       maskImageId: maskImageId,
       markupImageId: markupImageId,
+      favorite: initialCollections.isNotEmpty,
+      favoriteCollectionIds: initialCollections,
       agentConversationId: agentConversationId,
       agentRoundId: agentRoundId,
     );
@@ -502,11 +540,29 @@ class TasksNotifier extends Notifier<TasksState> {
     final revised = <String?>[];
     String? firstPath;
 
+    final currentTask = state.tasks.where((t) => t.id == taskId).firstOrNull;
+    final taskProfile = settings.profileById(currentTask?.apiProfileId) ?? settings.activeProfile;
+    final taskCaps = ModelCatalog.capabilitiesFor(
+      taskProfile,
+      currentTask?.apiModel,
+      settings.customProviderById(taskProfile.provider),
+    );
+    final useLocalCutout = currentTask != null &&
+        currentTask.params.transparentOutput &&
+        (taskProfile.transparentBackgroundMethod == 'local' ||
+            !taskCaps.supportsBackground);
+
     for (final img in result.images) {
-      final id = await imageStore.saveBytes(img.bytes, mimeType: img.mimeType);
+      var bytes = img.bytes;
+      var mime = img.mimeType;
+      if (useLocalCutout && !mime.contains('svg') && !mime.contains('gif')) {
+        bytes = TransparentImageProcessor.removeBackgroundToPng(bytes);
+        mime = 'image/png';
+      }
+      final id = await imageStore.saveBytes(bytes, mimeType: mime);
       outputIds.add(id);
       revised.add(img.revisedPrompt);
-      final dims = ImageUtils.decodeDimensions(img.bytes, mimeType: img.mimeType);
+      final dims = ImageUtils.decodeDimensions(bytes, mimeType: mime);
       if (dims != null) {
         dimsMap[id] = ImageDimensions(dims.width, dims.height);
       }
@@ -623,6 +679,13 @@ class TasksNotifier extends Notifier<TasksState> {
       );
     }
 
+    final shouldOverwrite = settings.retryMode == RetryMode.overwriteAll ||
+        (settings.retryMode == RetryMode.overwriteFailed &&
+            task.status == TaskStatus.error);
+    if (shouldOverwrite) {
+      await deleteTask(task.id);
+    }
+
     return submitSingleTask(
       prompt: task.prompt,
       params: task.params,
@@ -651,6 +714,18 @@ class TasksNotifier extends Notifier<TasksState> {
     });
   }
 
+  Future<void> addTasksToCollectionBatch(
+    List<String> taskIds,
+    String collectionId,
+  ) async {
+    for (final id in taskIds) {
+      await _updateTask(id, (cur) {
+        final ids = {...cur.favoriteCollectionIds, collectionId}.toList();
+        return cur.copyWith(favoriteCollectionIds: ids, favorite: true);
+      });
+    }
+  }
+
   Future<void> createCollection(String name) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return;
@@ -663,11 +738,59 @@ class TasksNotifier extends Notifier<TasksState> {
     state = state.copyWith(collections: [...state.collections, col]);
   }
 
+  Future<void> renameCollection(String id, String nextName) async {
+    final trimmed = nextName.trim();
+    if (trimmed.isEmpty) return;
+    FavoriteCollection? updated;
+    final nextCols = state.collections.map((c) {
+      if (c.id != id) return c;
+      updated = FavoriteCollection(
+        id: c.id,
+        name: trimmed,
+        createdAt: c.createdAt,
+      );
+      return updated!;
+    }).toList();
+    if (updated != null) {
+      await ref.read(localDatabaseProvider).putFavoriteCollection(updated!);
+      state = state.copyWith(collections: nextCols);
+    }
+  }
+
   Future<void> deleteCollection(String id) async {
     await ref.read(localDatabaseProvider).deleteFavoriteCollection(id);
+    await ref.read(cloudSyncServiceProvider).recordTombstone('col', id);
     final nextCols = state.collections.where((c) => c.id != id).toList();
     final nextFilter = state.filterMode == 'col:$id' ? 'all' : state.filterMode;
     state = state.copyWith(collections: nextCols, filterMode: nextFilter);
+  }
+
+  /// 删除任务中的单张输出图（若为唯一一张则改为删除整个任务）
+  Future<void> deleteSingleOutputImage(String taskId, String imageId) async {
+    final target = state.tasks.where((t) => t.id == taskId).firstOrNull;
+    if (target == null) return;
+    if (target.outputImageIds.length <= 1) {
+      await deleteTask(taskId);
+      return;
+    }
+    final nextOutputs = target.outputImageIds.where((e) => e != imageId).toList();
+    final nextDims = Map<String, ImageDimensions>.from(target.imageDimensions)
+      ..remove(imageId);
+    await _updateTask(
+      taskId,
+      (cur) => cur.copyWith(
+        outputImageIds: nextOutputs,
+        imageDimensions: nextDims,
+      ),
+    );
+    final stillUsed = _collectAllReferencedIds(state.tasks);
+    await ref.read(imageStoreProvider).deleteIfUnreferenced([imageId], stillUsed);
+  }
+
+  Future<void> deleteTasksBatch(List<String> taskIds) async {
+    for (final id in taskIds) {
+      await deleteTask(id);
+    }
   }
 
   Future<void> deleteTask(String taskId) async {
@@ -675,6 +798,7 @@ class TasksNotifier extends Notifier<TasksState> {
     _activeCancels.remove(taskId);
     final target = state.tasks.where((t) => t.id == taskId).firstOrNull;
     await ref.read(localDatabaseProvider).deleteTask(taskId);
+    await ref.read(cloudSyncServiceProvider).recordTombstone('task', taskId);
     final remaining = state.tasks.where((t) => t.id != taskId).toList();
     state = state.copyWith(tasks: remaining);
 
@@ -686,17 +810,22 @@ class TasksNotifier extends Notifier<TasksState> {
         if (target.markupImageId != null) target.markupImageId!,
         if (target.partialPreviewImageId != null) target.partialPreviewImageId!,
       };
-      final stillUsed = <String>{};
-      for (final t in remaining) {
-        stillUsed.addAll(t.outputImageIds);
-        stillUsed.addAll(t.inputImageIds);
-        if (t.maskImageId != null) stillUsed.add(t.maskImageId!);
-        if (t.markupImageId != null) stillUsed.add(t.markupImageId!);
-        if (t.partialPreviewImageId != null) stillUsed.add(t.partialPreviewImageId!);
-      }
+      final stillUsed = _collectAllReferencedIds(remaining);
       await ref.read(imageStoreProvider).deleteIfUnreferenced(candidates, stillUsed);
     }
     await _syncKeepAlive();
+  }
+
+  Set<String> _collectAllReferencedIds(List<TaskRecord> tasks) {
+    final stillUsed = <String>{};
+    for (final t in tasks) {
+      stillUsed.addAll(t.outputImageIds);
+      stillUsed.addAll(t.inputImageIds);
+      if (t.maskImageId != null) stillUsed.add(t.maskImageId!);
+      if (t.markupImageId != null) stillUsed.add(t.markupImageId!);
+      if (t.partialPreviewImageId != null) stillUsed.add(t.partialPreviewImageId!);
+    }
+    return stillUsed;
   }
 
   Future<void> _updateTask(
