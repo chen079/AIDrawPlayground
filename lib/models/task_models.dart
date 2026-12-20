@@ -58,6 +58,7 @@ class TaskParams {
     bool clearOutputCompression = false,
     String? moderation,
     String? safetyTolerance,
+    bool clearSafetyTolerance = false,
     int? n,
     bool? transparentOutput,
     String? background,
@@ -70,6 +71,10 @@ class TaskParams {
     final resolvedTransparent = background != null
         ? nextBackground == 'transparent'
         : (transparentOutput ?? this.transparentOutput);
+    final supportsComp = nextFormat == 'jpeg' || nextFormat == 'webp';
+    final resolvedCompression = clearOutputCompression || !supportsComp
+        ? null
+        : (outputCompression ?? this.outputCompression)?.clamp(0, 100);
 
     return TaskParams(
       size: size ?? this.size,
@@ -81,19 +86,18 @@ class TaskParams {
       quality: quality ?? this.quality,
       complexity: complexity ?? this.complexity,
       outputFormat: nextFormat,
-      outputCompression: clearOutputCompression
-          ? null
-          : (outputCompression ?? this.outputCompression),
+      outputCompression: resolvedCompression,
       moderation: moderation ?? this.moderation,
-      safetyTolerance: safetyTolerance ?? this.safetyTolerance,
+      safetyTolerance:
+          clearSafetyTolerance ? null : (safetyTolerance ?? this.safetyTolerance),
       n: (n ?? this.n).clamp(1, 10),
       transparentOutput: nextFormat == 'jpeg' ? false : resolvedTransparent,
       background: nextFormat == 'jpeg' && nextBackground == 'transparent'
           ? 'opaque'
           : nextBackground,
       watermark: watermark ?? this.watermark,
-      frameCount: (frameCount ?? this.frameCount).clamp(2, 30),
-      frameDurationMs: (frameDurationMs ?? this.frameDurationMs).clamp(50, 2000),
+      frameCount: (frameCount ?? this.frameCount).clamp(2, 16),
+      frameDurationMs: (frameDurationMs ?? this.frameDurationMs).clamp(20, 2000),
     );
   }
 

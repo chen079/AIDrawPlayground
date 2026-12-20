@@ -25,6 +25,7 @@ class ModelCapabilities {
   final bool supportsBackground;
   final bool supportsComplexity;
   final bool supportsModeration;
+  final bool supportsSafetyTolerance;
   final bool supportsCompression;
   final bool supportsMask;
   final bool supportsMarkup;
@@ -46,6 +47,7 @@ class ModelCapabilities {
     this.supportsBackground = false,
     this.supportsComplexity = false,
     this.supportsModeration = false,
+    this.supportsSafetyTolerance = false,
     this.supportsCompression = false,
     this.supportsMask = false,
     this.supportsMarkup = false,
@@ -166,6 +168,7 @@ class ModelCatalog {
           supportsBackground: base.supportsBackground,
           supportsComplexity: base.supportsComplexity,
           supportsModeration: base.supportsModeration,
+          supportsSafetyTolerance: base.supportsSafetyTolerance,
           supportsCompression: base.supportsCompression,
           supportsMask: base.supportsMask,
           supportsMarkup: base.supportsMarkup,
@@ -199,6 +202,7 @@ class ModelCatalog {
                   : const ['png', 'svg'])
               : const ['png'],
           supportsBackground: nb3,
+          supportsSafetyTolerance: profile.provider == BuiltInProviders.fal,
           supportsMask: nb3,
           supportsGoogleSearch: true,
           supportsImageSearch: true,
@@ -260,8 +264,8 @@ class ModelCatalog {
               : const ['png', 'jpeg', 'webp'],
           supportsBackground: true,
           supportsComplexity: is26,
-          supportsModeration: true,
-          supportsCompression: true,
+          supportsModeration: profile.provider != BuiltInProviders.fal,
+          supportsCompression: profile.provider != BuiltInProviders.fal,
           supportsMask: true,
           supportsMarkup: is25,
           resolutions: const ['1K', '2K', '4K'],

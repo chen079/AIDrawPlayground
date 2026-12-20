@@ -431,6 +431,28 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(size: preset)),
                         ),
+                      ActionChip(
+                        avatar: const Icon(Icons.aspect_ratio_rounded, size: 15),
+                        label: Text(
+                          const [
+                            'auto',
+                            '1024x1024',
+                            '1024x1536',
+                            '1536x1024',
+                            '1360x768',
+                            '768x1360',
+                            '2048x2048',
+                          ].contains(params.size)
+                              ? '自定义 W×H'
+                              : '自定义 ${params.size}',
+                        ),
+                        onPressed: () => _openCustomSizeDialog(
+                          ctx,
+                          modalRef,
+                          params,
+                          isSeedream: caps.sizeMode == ImageSizeMode.seedream,
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8),
@@ -462,13 +484,47 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ],
                 const SizedBox(height: 14),
 
-                // 3. 质量、数量、格式、背景、复杂度、思考等级（自适应 2 列 / 3 列网格）
+                // 3. 质量、数量、格式、背景、审核、安全容忍度、压缩率、复杂度、思考、GIF（自适应网格）
                 _SettingLabel('基础与高级参数'),
                 const SizedBox(height: 8),
                 LayoutBuilder(
                   builder: (_, constraints) {
                     final cols = constraints.maxWidth >= 520 ? 3 : 2;
                     final itemWidth = (constraints.maxWidth - (cols - 1) * 8) / cols;
+                    final supportsComp = caps.supportsCompression &&
+                        (params.outputFormat == 'jpeg' || params.outputFormat == 'webp');
+                    final compressionValue = params.outputCompression == null
+                        ? 'auto'
+                        : '${params.outputCompression}';
+                    final compressionOptions = <String>[
+                      'auto',
+                      '100',
+                      '95',
+                      '90',
+                      '85',
+                      '80',
+                      '70',
+                      '60',
+                      '50',
+                      '30',
+                      if (params.outputCompression != null &&
+                          !const ['100', '95', '90', '85', '80', '70', '60', '50', '30']
+                              .contains(compressionValue))
+                        compressionValue,
+                    ];
+                    final gifDurationOptions = <String>[
+                      '50',
+                      '100',
+                      '150',
+                      '200',
+                      '300',
+                      '500',
+                      '1000',
+                      if (!const ['50', '100', '150', '200', '300', '500', '1000']
+                          .contains('${params.frameDurationMs}'))
+                        '${params.frameDurationMs}',
+                    ];
+
                     final dropdowns = <Widget>[
                       if (caps.supportsQuality)
                         _MenuDropdown(
@@ -484,7 +540,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                       _MenuDropdown(
                         prefix: '数量',
                         value: '${params.n}',
-                        items: const ['1', '2', '3', '4'],
+                        items: const ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
                         onChanged: (v) => modalRef
                             .read(composerProvider.notifier)
                             .updateParams(params.copyWith(n: int.tryParse(v) ?? 1)),
@@ -496,6 +552,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               ? params.outputFormat
                               : caps.outputFormats.first,
                           items: caps.outputFormats,
+                          labelBuilder: (v) => v == 'webp' ? 'WebP' : v.toUpperCase(),
                           onChanged: (v) => modalRef
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(outputFormat: v)),
@@ -505,9 +562,60 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                           prefix: '背景',
                           value: params.background,
                           items: const ['auto', 'transparent', 'opaque'],
+                          labelBuilder: (v) => switch (v) {
+                            'auto' => '自动',
+                            'transparent' => '透明',
+                            'opaque' => '不透明',
+                            _ => v,
+                          },
                           onChanged: (v) => modalRef
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(background: v)),
+                        ),
+                      if (caps.supportsModeration)
+                        _MenuDropdown(
+                          prefix: '审核',
+                          value: const ['auto', 'low'].contains(params.moderation)
+                              ? params.moderation
+                              : 'auto',
+                          items: const ['auto', 'low'],
+                          labelBuilder: (v) => v == 'low' ? '宽松 (low)' : '自动 (auto)',
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(moderation: v)),
+                        ),
+                      if (caps.supportsSafetyTolerance)
+                        _MenuDropdown(
+                          prefix: '安全',
+                          value: params.safetyTolerance ?? 'auto',
+                          items: const ['auto', '1', '2', '3', '4', '5', '6'],
+                          labelBuilder: (v) => switch (v) {
+                            'auto' => '默认 (4)',
+                            '1' => '1 (最严)',
+                            '6' => '6 (最宽)',
+                            _ => v,
+                          },
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(
+                                v == 'auto'
+                                    ? params.copyWith(clearSafetyTolerance: true)
+                                    : params.copyWith(safetyTolerance: v),
+                              ),
+                        ),
+                      if (supportsComp)
+                        _MenuDropdown(
+                          prefix: '压缩',
+                          value: compressionValue,
+                          items: compressionOptions,
+                          labelBuilder: (v) => v == 'auto' ? '默认' : '$v%',
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(
+                                v == 'auto'
+                                    ? params.copyWith(clearOutputCompression: true)
+                                    : params.copyWith(outputCompression: int.tryParse(v)),
+                              ),
                         ),
                       if (caps.supportsComplexity)
                         _MenuDropdown(
@@ -527,6 +635,28 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(thinkingLevel: v)),
                         ),
+                      if (params.outputFormat == 'gif') ...[
+                        _MenuDropdown(
+                          prefix: '帧数',
+                          value: '${params.frameCount}',
+                          items: [for (var i = 2; i <= 16; i++) '$i'],
+                          labelBuilder: (v) => '$v 帧',
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(params.copyWith(frameCount: int.tryParse(v))),
+                        ),
+                        _MenuDropdown(
+                          prefix: '帧时长',
+                          value: '${params.frameDurationMs}',
+                          items: gifDurationOptions,
+                          labelBuilder: (v) => '${v}ms',
+                          onChanged: (v) => modalRef
+                              .read(composerProvider.notifier)
+                              .updateParams(
+                                params.copyWith(frameDurationMs: int.tryParse(v)),
+                              ),
+                        ),
+                      ],
                     ];
                     return Wrap(
                       spacing: 8,
@@ -589,6 +719,66 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
         },
       ),
     );
+  }
+
+  Future<void> _openCustomSizeDialog(
+    BuildContext parentContext,
+    WidgetRef modalRef,
+    TaskParams params, {
+    required bool isSeedream,
+  }) async {
+    final dims = SizeUtils.parseDimensions(params.size);
+    final wCtrl = TextEditingController(text: '${dims?.width ?? 1024}');
+    final hCtrl = TextEditingController(text: '${dims?.height ?? 1024}');
+    await showDialog(
+      context: parentContext,
+      builder: (ctx) => AlertDialog(
+        title: const Text('自定义像素尺寸'),
+        content: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: wCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: '宽 (px)'),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10),
+              child: Text('×', style: TextStyle(fontSize: 18)),
+            ),
+            Expanded(
+              child: TextField(
+                controller: hCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: '高 (px)'),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final w = int.tryParse(wCtrl.text.trim()) ?? 1024;
+              final h = int.tryParse(hCtrl.text.trim()) ?? 1024;
+              final raw = '${w.clamp(256, 4096)}x${h.clamp(256, 4096)}';
+              final resolved = isSeedream ? raw : SizeUtils.normalizeImageSize(raw);
+              modalRef
+                  .read(composerProvider.notifier)
+                  .updateParams(params.copyWith(size: resolved));
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    wCtrl.dispose();
+    hCtrl.dispose();
   }
 
   Future<void> _pickModelSubSheet(BuildContext parentContext) async {
@@ -693,6 +883,10 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       sizeSummary,
       if (composer.params.n > 1) '${composer.params.n}张',
       if (composer.params.quality != 'auto') composer.params.quality,
+      if (caps.supportsModeration && composer.params.moderation != 'auto')
+        '审核:${composer.params.moderation}',
+      if (caps.supportsSafetyTolerance && composer.params.safetyTolerance != null)
+        '安全:${composer.params.safetyTolerance}',
     ];
 
     return Container(
@@ -1018,12 +1212,14 @@ class _MenuDropdown extends StatelessWidget {
   final String prefix;
   final String value;
   final List<String> items;
+  final String Function(String)? labelBuilder;
   final ValueChanged<String> onChanged;
 
   const _MenuDropdown({
     required this.prefix,
     required this.value,
     required this.items,
+    this.labelBuilder,
     required this.onChanged,
   });
 
@@ -1049,7 +1245,7 @@ class _MenuDropdown extends StatelessWidget {
               DropdownMenuItem(
                 value: item,
                 child: Text(
-                  '$prefix  $item',
+                  '$prefix  ${labelBuilder != null ? labelBuilder!(item) : item}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelMedium,

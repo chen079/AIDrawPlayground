@@ -79,6 +79,9 @@ class FalImageProvider {
         if (params.thinkingLevel != null && params.thinkingLevel != 'auto') {
           input['thinking_level'] = params.thinkingLevel;
         }
+        if (params.safetyTolerance != null && params.safetyTolerance!.isNotEmpty) {
+          input['safety_tolerance'] = params.safetyTolerance;
+        }
         if (isEdit && req.maskPngBytes != null) {
           final binMask = ImageUtils.alphaMaskToBinaryPng(req.maskPngBytes!);
           input['mask_url'] = ImageUtils.bytesToDataUrl(binMask, mimeType: 'image/png');
@@ -98,6 +101,10 @@ class FalImageProvider {
       if (params.quality != 'auto') input['quality'] = params.quality;
       if (params.background != 'auto') input['background'] = params.background;
       if (params.complexity != 'auto') input['reasoning_effort'] = params.complexity;
+      if (params.outputFormat == 'gif') {
+        input['frame_count'] = params.frameCount;
+        input['frame_duration_ms'] = params.frameDurationMs;
+      }
       if (req.resolvedMaskUri != null) {
         input['mask_url'] = req.resolvedMaskUri;
       }

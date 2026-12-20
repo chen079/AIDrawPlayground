@@ -353,8 +353,14 @@ class OpenAIImageProvider {
       'size': normalizedSize,
       if (params.quality != 'auto') 'quality': params.quality,
       if (params.moderation != 'auto') 'moderation': params.moderation,
+      if (params.complexity != 'auto') 'complexity': params.complexity,
       'output_format': params.outputFormat,
+      if (params.outputCompression != null &&
+          (params.outputFormat == 'jpeg' || params.outputFormat == 'webp'))
+        'output_compression': params.outputCompression,
       if (params.background != 'auto') 'background': params.background,
+      if (params.outputFormat == 'gif') 'frame_count': params.frameCount,
+      if (params.outputFormat == 'gif') 'frame_duration_ms': params.frameDurationMs,
       if (stream && params.outputFormat != 'gif')
         'partial_images': req.profile.streamPartialImages,
       if (req.resolvedMaskUri != null)

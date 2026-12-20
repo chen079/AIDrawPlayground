@@ -136,7 +136,25 @@ class ProviderHttpHelper {
     if (data is Map) {
       final err = data['error'];
       if (err is Map && err['message'] is String && (err['message'] as String).isNotEmpty) {
-        return err['message'] as String;
+        var msg = err['message'] as String;
+        final details = err['moderation_details'];
+        if (details is Map) {
+          final parts = <String>[];
+          final stage = details['moderation_stage'];
+          if (stage == 'input') parts.add('拦截阶段：输入审核');
+          if (stage == 'output') parts.add('拦截阶段：输出审核');
+          final cats = (details['moderation_categories'] as List?)
+              ?.whereType<String>()
+              .where((c) => c.trim().isNotEmpty)
+              .toList();
+          if (cats != null && cats.isNotEmpty) {
+            parts.add('涉及类别：${cats.join('、')}');
+          }
+          if (parts.isNotEmpty) {
+            msg = '$msg\n${parts.join(' · ')}';
+          }
+        }
+        return msg;
       }
       if (err is String && err.isNotEmpty) return err;
       if (data['message'] is String && (data['message'] as String).isNotEmpty) {

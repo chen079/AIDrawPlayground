@@ -35,6 +35,8 @@ class HttpTemplateImageProvider {
         'output_format': params.outputFormat,
         if (params.outputCompression != null) 'output_compression': params.outputCompression,
         if (params.moderation != 'auto') 'moderation': params.moderation,
+        if (params.safetyTolerance != null && params.safetyTolerance!.isNotEmpty)
+          'safety_tolerance': params.safetyTolerance,
         'n': params.n,
         if (params.background != 'auto') 'background': params.background,
         if (params.watermark != null) 'watermark': params.watermark,

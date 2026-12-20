@@ -46,7 +46,51 @@ void main() {
       final gptCaps = ModelCatalog.capabilitiesFor(openai);
       expect(gptCaps.supportsMask, isTrue);
       expect(gptCaps.supportsComplexity, isTrue);
-      expect(gptCaps.outputFormats, contains('svg'));
+      expect(gptCaps.supportsModeration, isTrue);
+      expect(gptCaps.supportsCompression, isTrue);
+      expect(gptCaps.outputFormats, containsAll(['svg', 'gif']));
+
+      final falGemini = openai.copyWith(
+        provider: BuiltInProviders.fal,
+        model: 'fal-ai/nano-banana-3',
+      );
+      final falGemCaps = ModelCatalog.capabilitiesFor(falGemini);
+      expect(falGemCaps.supportsSafetyTolerance, isTrue);
+      expect(falGemCaps.supportsModeration, isFalse);
+
+      final falGpt = openai.copyWith(
+        provider: BuiltInProviders.fal,
+        model: 'fal-ai/gpt-image-2.6',
+      );
+      expect(ModelCatalog.capabilitiesFor(falGpt).supportsModeration, isFalse);
+
+      // 参数联动与范围校验（对齐 reference parameterDefs.json）
+      const p1 = TaskParams(
+        outputFormat: 'jpeg',
+        outputCompression: 85,
+        moderation: 'low',
+        safetyTolerance: '6',
+        frameCount: 9,
+        frameDurationMs: 200,
+      );
+      final pPng = p1.copyWith(outputFormat: 'png', clearSafetyTolerance: true);
+      expect(pPng.outputCompression, isNull);
+      expect(pPng.safetyTolerance, isNull);
+      expect(p1.copyWith(frameCount: 99).frameCount, 16);
+      expect(p1.copyWith(frameDurationMs: 5).frameDurationMs, 20);
+
+      // 审核拦截详情解析
+      final modErr = ProviderHttpHelper.extractErrorMessage({
+        'error': {
+          'message': 'Your request was rejected by the safety system.',
+          'moderation_details': {
+            'moderation_stage': 'input',
+            'moderation_categories': ['sexual', 'violence'],
+          },
+        },
+      }, 400);
+      expect(modErr, contains('拦截阶段：输入审核'));
+      expect(modErr, contains('sexual、violence'));
 
       final google = openai.copyWith(
         provider: BuiltInProviders.google,

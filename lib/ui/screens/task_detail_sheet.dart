@@ -315,8 +315,30 @@ class _TaskDetailContent extends ConsumerWidget {
             _ParamBadge('模型', task.apiModel ?? '-'),
             _ParamBadge('尺寸', task.params.aspectRatio ?? task.params.size),
             if (task.params.resolution != null) _ParamBadge('分辨率', task.params.resolution!),
-            _ParamBadge('质量', task.params.quality),
+            if (task.params.quality != 'auto') _ParamBadge('质量', task.params.quality),
+            if (task.params.n > 1) _ParamBadge('数量', '${task.params.n}'),
             _ParamBadge('格式', task.params.outputFormat.toUpperCase()),
+            if (task.params.background != 'auto')
+              _ParamBadge(
+                '背景',
+                task.params.background == 'transparent' ? '透明' : '不透明',
+              ),
+            if (task.params.moderation != 'auto')
+              _ParamBadge('审核', task.params.moderation == 'low' ? '宽松 (low)' : task.params.moderation),
+            if (task.params.safetyTolerance != null)
+              _ParamBadge('安全容忍度', task.params.safetyTolerance!),
+            if (task.params.outputCompression != null)
+              _ParamBadge('压缩率', '${task.params.outputCompression}%'),
+            if (task.params.complexity != 'auto')
+              _ParamBadge('复杂度', task.params.complexity),
+            if (task.params.thinkingLevel != null && task.params.thinkingLevel != 'auto')
+              _ParamBadge('思考', task.params.thinkingLevel!),
+            if (task.params.outputFormat == 'gif')
+              _ParamBadge('GIF', '${task.params.frameCount}帧 · ${task.params.frameDurationMs}ms'),
+            if (task.params.googleSearch) const _ParamBadge('搜索', 'Google'),
+            if (task.params.imageSearch) const _ParamBadge('图搜', '开启'),
+            if (task.params.watermark != null)
+              _ParamBadge('水印', task.params.watermark! ? '保留' : '去除'),
             if (task.elapsedMs != null)
               _ParamBadge('耗时', '${(task.elapsedMs! / 1000).toStringAsFixed(1)}s'),
             _ParamBadge('时间', timeStr),
