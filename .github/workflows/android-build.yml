@@ -226,11 +226,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.build-android.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-dist/* --clobber
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-dist/* --repo "$REPO" --clobber
           else
             gh release create "$TAG" release-dist/* \
+              --repo "$REPO" \
               --title "AI Draw Playground $TAG" \
               --generate-notes
           fi
