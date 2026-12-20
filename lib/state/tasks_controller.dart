@@ -11,9 +11,11 @@ import '../domain/prompt_mentions.dart';
 import '../domain/transparent_image_processor.dart';
 import '../models/api_profile.dart';
 import '../models/app_settings.dart';
+import '../models/reference_asset.dart';
 import '../models/task_models.dart';
 import '../providers_api/provider_registry.dart';
 import '../providers_api/provider_types.dart';
+import 'reference_assets_controller.dart';
 import 'services_provider.dart';
 
 class BatchProgress {
@@ -36,11 +38,145 @@ class BatchProgress {
   }
 }
 
+/// 画廊多维筛选条件（适用于任务卡片视图与纯图瀑布流视图）
+class GalleryFilter {
+  final String? model;
+  final String? provider;
+  final String orientation; // 'all' | 'landscape' | 'portrait' | 'square'
+  final String referenceFilter; // 'all' | 'text2img' | 'img2img'
+  final String dateRange; // 'all' | 'today' | '7d' | '30d'
+
+  const GalleryFilter({
+    this.model,
+    this.provider,
+    this.orientation = 'all',
+    this.referenceFilter = 'all',
+    this.dateRange = 'all',
+  });
+
+  int get activeCount {
+    var c = 0;
+    if (model != null && model!.isNotEmpty) c++;
+    if (provider != null && provider!.isNotEmpty) c++;
+    if (orientation != 'all') c++;
+    if (referenceFilter != 'all') c++;
+    if (dateRange != 'all') c++;
+    return c;
+  }
+
+  bool get isActive => activeCount > 0;
+
+  GalleryFilter copyWith({
+    String? model,
+    bool clearModel = false,
+    String? provider,
+    bool clearProvider = false,
+    String? orientation,
+    String? referenceFilter,
+    String? dateRange,
+  }) {
+    return GalleryFilter(
+      model: clearModel ? null : (model ?? this.model),
+      provider: clearProvider ? null : (provider ?? this.provider),
+      orientation: orientation ?? this.orientation,
+      referenceFilter: referenceFilter ?? this.referenceFilter,
+      dateRange: dateRange ?? this.dateRange,
+    );
+  }
+
+  /// 估算任务或单张图片的宽高比（优先实际尺寸，其次参数比例/尺寸）
+  static double? resolveAspectRatio(TaskRecord task, [String? imageId]) {
+    if (imageId != null) {
+      final dims = task.imageDimensions[imageId];
+      if (dims != null && dims.width > 0 && dims.height > 0) {
+        return dims.width / dims.height;
+      }
+    }
+    for (final dims in task.imageDimensions.values) {
+      if (dims.width > 0 && dims.height > 0) {
+        return dims.width / dims.height;
+      }
+    }
+    final ar = task.params.aspectRatio;
+    if (ar != null && ar.contains(':')) {
+      final parts = ar.split(':');
+      final w = double.tryParse(parts[0]);
+      final h = parts.length > 1 ? double.tryParse(parts[1]) : null;
+      if (w != null && h != null && w > 0 && h > 0) return w / h;
+    }
+    final size = task.params.size;
+    if (size.contains('x')) {
+      final parts = size.toLowerCase().split('x');
+      final w = double.tryParse(parts[0]);
+      final h = parts.length > 1 ? double.tryParse(parts[1]) : null;
+      if (w != null && h != null && w > 0 && h > 0) return w / h;
+    }
+    return null;
+  }
+
+  static String classifyOrientation(double? ratio) {
+    if (ratio == null) return 'square';
+    if (ratio > 1.08) return 'landscape';
+    if (ratio < 0.92) return 'portrait';
+    return 'square';
+  }
+
+  bool matchesTask(TaskRecord task) {
+    if (model != null && model!.isNotEmpty && task.apiModel != model) {
+      return false;
+    }
+    if (provider != null && provider!.isNotEmpty && task.apiProvider != provider) {
+      return false;
+    }
+    if (referenceFilter == 'text2img' && task.inputImageIds.isNotEmpty) {
+      return false;
+    }
+    if (referenceFilter == 'img2img' && task.inputImageIds.isEmpty) {
+      return false;
+    }
+    if (dateRange != 'all') {
+      final now = DateTime.now();
+      final created = DateTime.fromMillisecondsSinceEpoch(task.createdAt);
+      if (dateRange == 'today') {
+        final startOfDay = DateTime(now.year, now.month, now.day);
+        if (created.isBefore(startOfDay)) return false;
+      } else if (dateRange == '7d') {
+        if (now.difference(created).inDays >= 7) return false;
+      } else if (dateRange == '30d') {
+        if (now.difference(created).inDays >= 30) return false;
+      }
+    }
+    if (orientation != 'all') {
+      if (task.outputImageIds.isNotEmpty) {
+        final anyMatch = task.outputImageIds.any(
+          (id) => classifyOrientation(resolveAspectRatio(task, id)) == orientation,
+        );
+        if (!anyMatch) return false;
+      } else {
+        if (classifyOrientation(resolveAspectRatio(task)) != orientation) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  bool matchesImage(TaskRecord task, String imageId) {
+    if (!matchesTask(task)) return false;
+    if (orientation != 'all') {
+      return classifyOrientation(resolveAspectRatio(task, imageId)) == orientation;
+    }
+    return true;
+  }
+}
+
 class TasksState {
   final List<TaskRecord> tasks;
   final List<FavoriteCollection> collections;
   final String searchQuery;
   final String filterMode; // 'all' | 'running' | 'favorites' | 'failed' | 'col:<id>'
+  final GalleryFilter galleryFilter;
+  final bool masonryView;
   final bool initialized;
   final BatchProgress? batchProgress;
 
@@ -49,6 +185,8 @@ class TasksState {
     this.collections = const [],
     this.searchQuery = '',
     this.filterMode = 'all',
+    this.galleryFilter = const GalleryFilter(),
+    this.masonryView = false,
     this.initialized = false,
     this.batchProgress,
   });
@@ -85,6 +223,9 @@ class TasksState {
         final matchProfile = (t.apiProfileName ?? '').toLowerCase().contains(q);
         if (!matchPrompt && !matchModel && !matchProfile) return false;
       }
+      if (galleryFilter.isActive && !galleryFilter.matchesTask(t)) {
+        return false;
+      }
       return true;
     }).toList();
   }
@@ -94,6 +235,8 @@ class TasksState {
     List<FavoriteCollection>? collections,
     String? searchQuery,
     String? filterMode,
+    GalleryFilter? galleryFilter,
+    bool? masonryView,
     bool? initialized,
     BatchProgress? batchProgress,
     bool clearBatchProgress = false,
@@ -103,6 +246,8 @@ class TasksState {
       collections: collections ?? this.collections,
       searchQuery: searchQuery ?? this.searchQuery,
       filterMode: filterMode ?? this.filterMode,
+      galleryFilter: galleryFilter ?? this.galleryFilter,
+      masonryView: masonryView ?? this.masonryView,
       initialized: initialized ?? this.initialized,
       batchProgress: clearBatchProgress ? null : (batchProgress ?? this.batchProgress),
     );
@@ -206,6 +351,18 @@ class TasksNotifier extends Notifier<TasksState> {
     state = state.copyWith(filterMode: mode);
   }
 
+  void setGalleryFilter(GalleryFilter filter) {
+    state = state.copyWith(galleryFilter: filter);
+  }
+
+  void resetGalleryFilter() {
+    state = state.copyWith(galleryFilter: const GalleryFilter());
+  }
+
+  void setMasonryView(bool enabled) {
+    state = state.copyWith(masonryView: enabled);
+  }
+
   Future<void> _syncKeepAlive({String? latestPrompt}) async {
     final settings = ref.read(settingsProvider);
     final keepAlive = ref.read(keepAliveServiceProvider);
@@ -289,6 +446,7 @@ class TasksNotifier extends Notifier<TasksState> {
         : [rawPrompt];
 
     final inputDrafts = List<InputImageDraft>.from(composer.inputImages);
+    final excludedAutoSave = Set<String>.from(composer.excludedAutoSaveLibraryIds);
     final params = composer.params;
 
     if (settings.clearInputAfterSubmit) {
@@ -305,6 +463,7 @@ class TasksNotifier extends Notifier<TasksState> {
         profile: profile,
         overrideModel: overrideModel,
         inputDrafts: inputDrafts,
+        excludedAutoSaveLibraryIds: excludedAutoSave,
       );
       taskIds.add(id);
       return taskIds;
@@ -335,6 +494,7 @@ class TasksNotifier extends Notifier<TasksState> {
           profile: profile,
           overrideModel: overrideModel,
           inputDrafts: inputDrafts,
+          excludedAutoSaveLibraryIds: excludedAutoSave,
           awaitCompletion: true,
         );
         taskIds.add(id);
@@ -361,6 +521,7 @@ class TasksNotifier extends Notifier<TasksState> {
     required ApiProfile profile,
     String? overrideModel,
     List<InputImageDraft> inputDrafts = const [],
+    Set<String> excludedAutoSaveLibraryIds = const {},
     String? agentConversationId,
     String? agentRoundId,
     bool awaitCompletion = false,
@@ -385,6 +546,12 @@ class TasksNotifier extends Notifier<TasksState> {
         : prompt;
     var apiPrompt =
         PromptImageMentions.replaceForApi(remappedPrompt, orderedDrafts.length);
+    final roleBlock = ReferenceImageRole.formatRolesForPrompt(
+      orderedDrafts.map((d) => (role: d.role, note: d.roleNote)).toList(),
+    );
+    if (roleBlock.isNotEmpty) {
+      apiPrompt = '$apiPrompt\n\n$roleBlock';
+    }
     final commentBlock = ImageComment.formatCommentsForPrompt(
       orderedDrafts.map((d) => d.comments).toList(),
     );
@@ -426,6 +593,23 @@ class TasksNotifier extends Notifier<TasksState> {
       }
     }
 
+    final hasNonDefaultRole = orderedDrafts.any(
+      (d) => d.role != ReferenceImageRole.general || (d.roleNote?.trim().isNotEmpty ?? false),
+    );
+    final assetsState = ref.read(referenceAssetsProvider);
+    final refLibIds = <String>[];
+    for (final d in orderedDrafts) {
+      final lid = d.sourceLibraryId;
+      if (lid != null && lid.isNotEmpty && !refLibIds.contains(lid)) {
+        refLibIds.add(lid);
+      }
+    }
+    final autoSaveLibIds = <String>[
+      for (final lid in refLibIds)
+        if (!excludedAutoSaveLibraryIds.contains(lid) &&
+            (assetsState.libraryById(lid)?.autoSaveGenerated == true))
+          lid,
+    ];
     final task = TaskRecord(
       id: taskId,
       prompt: remappedPrompt,
@@ -439,6 +623,14 @@ class TasksNotifier extends Notifier<TasksState> {
       apiModel: model,
       apiMode: profile.apiMode.name,
       inputImageIds: inputImageIds,
+      inputImageRoles: hasNonDefaultRole
+          ? orderedDrafts.map((d) => d.role.name).toList()
+          : const [],
+      inputImageRoleNotes: hasNonDefaultRole
+          ? orderedDrafts.map((d) => d.roleNote ?? '').toList()
+          : const [],
+      referencedLibraryIds: refLibIds,
+      autoSaveLibraryIds: autoSaveLibIds,
       maskImageId: maskImageId,
       markupImageId: markupImageId,
       favorite: initialCollections.isNotEmpty,
@@ -679,6 +871,19 @@ class TasksNotifier extends Notifier<TasksState> {
       await imageStore.deleteIfUnreferenced(oldPartials, stillUsed);
     }
 
+    // 若引用了开启「自动存入资产库」的角色/风格库，将生成图自动存入用户选定的目标库
+    if (updatedTask != null &&
+        updatedTask!.autoSaveLibraryIds.isNotEmpty &&
+        outputIds.isNotEmpty) {
+      try {
+        await ref.read(referenceAssetsProvider.notifier).saveGeneratedOutputsToLibraries(
+              libraryIds: updatedTask!.autoSaveLibraryIds,
+              outputImageIds: outputIds,
+              prompt: updatedTask!.prompt,
+            );
+      } catch (_) {}
+    }
+
     if (updatedTask != null && !_isAppInForeground) {
       _bgCompletedCount++;
       _latestBgTaskId = taskId;
@@ -753,6 +958,13 @@ class TasksNotifier extends Notifier<TasksState> {
       if (i == 0 && task.markupImageId != null) {
         markup = await imageStore.readBytes(task.markupImageId!);
       }
+      final role = i < task.inputImageRoles.length
+          ? ReferenceImageRole.fromString(task.inputImageRoles[i])
+          : ReferenceImageRole.general;
+      final roleNote =
+          i < task.inputImageRoleNotes.length && task.inputImageRoleNotes[i].isNotEmpty
+              ? task.inputImageRoleNotes[i]
+              : null;
       drafts.add(
         InputImageDraft(
           id: id,
@@ -760,6 +972,8 @@ class TasksNotifier extends Notifier<TasksState> {
           mimeType: ImageUtils.detectMimeFromBytes(bytes),
           maskPngBytes: mask,
           markupPngBytes: markup,
+          role: role,
+          roleNote: roleNote,
         ),
       );
     }
@@ -974,7 +1188,9 @@ class TasksNotifier extends Notifier<TasksState> {
   }
 
   Set<String> _collectAllReferencedIds(List<TaskRecord> tasks) {
-    final stillUsed = <String>{};
+    final stillUsed = <String>{
+      ...ref.read(referenceAssetsProvider).referencedImageIds,
+    };
     for (final t in tasks) {
       stillUsed.addAll(t.outputImageIds);
       stillUsed.addAll(t.transparentOriginalImages);

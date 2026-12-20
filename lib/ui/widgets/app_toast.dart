@@ -60,6 +60,8 @@ class AppToast {
     BuildContext context,
     String message, {
     IconData? icon,
+    String? actionLabel,
+    VoidCallback? onAction,
     Duration? duration,
   }) {
     show(
@@ -67,6 +69,8 @@ class AppToast {
       message,
       type: AppToastType.success,
       icon: icon,
+      actionLabel: actionLabel,
+      onAction: onAction,
       duration: duration,
     );
   }

@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'reference_asset.dart';
 
 class TaskParams {
   final String size;
@@ -292,6 +293,10 @@ class TaskRecord {
   final String? apiModel;
   final String? apiMode;
   final List<String> inputImageIds;
+  final List<String> inputImageRoles;
+  final List<String> inputImageRoleNotes;
+  final List<String> referencedLibraryIds;
+  final List<String> autoSaveLibraryIds;
   final String? maskImageId;
   final String? markupImageId;
   final List<String> outputImageIds;
@@ -332,6 +337,10 @@ class TaskRecord {
     this.apiModel,
     this.apiMode,
     this.inputImageIds = const [],
+    this.inputImageRoles = const [],
+    this.inputImageRoleNotes = const [],
+    this.referencedLibraryIds = const [],
+    this.autoSaveLibraryIds = const [],
     this.maskImageId,
     this.markupImageId,
     this.outputImageIds = const [],
@@ -372,6 +381,10 @@ class TaskRecord {
     String? apiModel,
     String? apiMode,
     List<String>? inputImageIds,
+    List<String>? inputImageRoles,
+    List<String>? inputImageRoleNotes,
+    List<String>? referencedLibraryIds,
+    List<String>? autoSaveLibraryIds,
     String? maskImageId,
     String? markupImageId,
     List<String>? outputImageIds,
@@ -409,6 +422,10 @@ class TaskRecord {
       apiModel: apiModel ?? this.apiModel,
       apiMode: apiMode ?? this.apiMode,
       inputImageIds: inputImageIds ?? this.inputImageIds,
+      inputImageRoles: inputImageRoles ?? this.inputImageRoles,
+      inputImageRoleNotes: inputImageRoleNotes ?? this.inputImageRoleNotes,
+      referencedLibraryIds: referencedLibraryIds ?? this.referencedLibraryIds,
+      autoSaveLibraryIds: autoSaveLibraryIds ?? this.autoSaveLibraryIds,
       maskImageId: maskImageId ?? this.maskImageId,
       markupImageId: markupImageId ?? this.markupImageId,
       outputImageIds: outputImageIds ?? this.outputImageIds,
@@ -463,6 +480,10 @@ class TaskRecord {
       apiModel: json['apiModel'] as String?,
       apiMode: json['apiMode'] as String?,
       inputImageIds: (json['inputImageIds'] as List?)?.whereType<String>().toList() ?? const [],
+      inputImageRoles: (json['inputImageRoles'] as List?)?.whereType<String>().toList() ?? const [],
+      inputImageRoleNotes: (json['inputImageRoleNotes'] as List?)?.whereType<String>().toList() ?? const [],
+      referencedLibraryIds: (json['referencedLibraryIds'] as List?)?.whereType<String>().toList() ?? const [],
+      autoSaveLibraryIds: (json['autoSaveLibraryIds'] as List?)?.whereType<String>().toList() ?? const [],
       maskImageId: json['maskImageId'] as String?,
       markupImageId: json['markupImageId'] as String?,
       outputImageIds: (json['outputImageIds'] as List?)?.whereType<String>().toList() ?? const [],
@@ -519,6 +540,13 @@ class TaskRecord {
         if (apiModel != null) 'apiModel': apiModel,
         if (apiMode != null) 'apiMode': apiMode,
         'inputImageIds': inputImageIds,
+        if (inputImageRoles.isNotEmpty) 'inputImageRoles': inputImageRoles,
+        if (inputImageRoleNotes.isNotEmpty)
+          'inputImageRoleNotes': inputImageRoleNotes,
+        if (referencedLibraryIds.isNotEmpty)
+          'referencedLibraryIds': referencedLibraryIds,
+        if (autoSaveLibraryIds.isNotEmpty)
+          'autoSaveLibraryIds': autoSaveLibraryIds,
         if (maskImageId != null) 'maskImageId': maskImageId,
         if (markupImageId != null) 'markupImageId': markupImageId,
         'outputImageIds': outputImageIds,
@@ -605,6 +633,11 @@ class InputImageDraft {
   final Uint8List? maskPngBytes;
   final Uint8List? markupPngBytes;
   final List<ImageComment> comments;
+  final ReferenceImageRole role;
+  final String? roleNote;
+  final String? sourceAssetId;
+  final String? sourceLibraryId;
+  final String? sourceLibraryName;
 
   const InputImageDraft({
     required this.id,
@@ -613,6 +646,11 @@ class InputImageDraft {
     this.maskPngBytes,
     this.markupPngBytes,
     this.comments = const [],
+    this.role = ReferenceImageRole.general,
+    this.roleNote,
+    this.sourceAssetId,
+    this.sourceLibraryId,
+    this.sourceLibraryName,
   });
 
   InputImageDraft copyWith({
@@ -623,6 +661,12 @@ class InputImageDraft {
     Uint8List? markupPngBytes,
     bool clearMarkup = false,
     List<ImageComment>? comments,
+    ReferenceImageRole? role,
+    String? roleNote,
+    bool clearRoleNote = false,
+    String? sourceAssetId,
+    String? sourceLibraryId,
+    String? sourceLibraryName,
   }) {
     return InputImageDraft(
       id: id,
@@ -631,6 +675,11 @@ class InputImageDraft {
       maskPngBytes: clearMask ? null : (maskPngBytes ?? this.maskPngBytes),
       markupPngBytes: clearMarkup ? null : (markupPngBytes ?? this.markupPngBytes),
       comments: comments ?? this.comments,
+      role: role ?? this.role,
+      roleNote: clearRoleNote ? null : (roleNote ?? this.roleNote),
+      sourceAssetId: sourceAssetId ?? this.sourceAssetId,
+      sourceLibraryId: sourceLibraryId ?? this.sourceLibraryId,
+      sourceLibraryName: sourceLibraryName ?? this.sourceLibraryName,
     );
   }
 }

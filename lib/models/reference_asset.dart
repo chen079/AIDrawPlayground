@@ -1,0 +1,320 @@
+import 'package:flutter/material.dart';
+
+/// 参考图角色分工（类似 Google Whisk / Midjourney --sref / --cref / --oref）
+enum ReferenceImageRole {
+  general,
+  subject,
+  style,
+  scene,
+  composition,
+  palette;
+
+  static ReferenceImageRole fromString(String? value) {
+    for (final r in ReferenceImageRole.values) {
+      if (r.name == value) return r;
+    }
+    return ReferenceImageRole.general;
+  }
+
+  String get labelZh => switch (this) {
+        ReferenceImageRole.general => '通用参考',
+        ReferenceImageRole.subject => '主体 / 人物',
+        ReferenceImageRole.style => '画风 / 风格',
+        ReferenceImageRole.scene => '场景 / 背景',
+        ReferenceImageRole.composition => '构图 / 姿态',
+        ReferenceImageRole.palette => '配色 / 光影',
+      };
+
+  String get shortLabelZh => switch (this) {
+        ReferenceImageRole.general => '通用',
+        ReferenceImageRole.subject => '主体',
+        ReferenceImageRole.style => '风格',
+        ReferenceImageRole.scene => '场景',
+        ReferenceImageRole.composition => '构图',
+        ReferenceImageRole.palette => '配色',
+      };
+
+  String get labelEn => switch (this) {
+        ReferenceImageRole.general => 'General',
+        ReferenceImageRole.subject => 'Subject',
+        ReferenceImageRole.style => 'Style',
+        ReferenceImageRole.scene => 'Scene',
+        ReferenceImageRole.composition => 'Composition',
+        ReferenceImageRole.palette => 'Palette',
+      };
+
+  IconData get icon => switch (this) {
+        ReferenceImageRole.general => Icons.image_outlined,
+        ReferenceImageRole.subject => Icons.person_outline_rounded,
+        ReferenceImageRole.style => Icons.palette_outlined,
+        ReferenceImageRole.scene => Icons.landscape_outlined,
+        ReferenceImageRole.composition => Icons.grid_goldenratio_rounded,
+        ReferenceImageRole.palette => Icons.wb_sunny_outlined,
+      };
+
+  /// 发送给图像模型时自动拼接的角色语义指令
+  String get promptDirective => switch (this) {
+        ReferenceImageRole.general => '',
+        ReferenceImageRole.subject =>
+          'preserve the main subject, character identity, and key visual details',
+        ReferenceImageRole.style =>
+          'apply the artistic style, brushwork, rendering texture, and visual aesthetic',
+        ReferenceImageRole.scene =>
+          'use the environment, setting, architecture, and background atmosphere',
+        ReferenceImageRole.composition =>
+          'follow the composition, camera framing, perspective, and subject pose',
+        ReferenceImageRole.palette =>
+          'match the color palette, lighting mood, and tonal contrast',
+      };
+
+  /// 将有序参考图列表的角色分工格式化为模型指令块（仅在存在非通用角色或自定义备注时生成）
+  static String formatRolesForPrompt(
+    List<({ReferenceImageRole role, String? note})> items,
+  ) {
+    final lines = <String>[];
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final note = item.note?.trim() ?? '';
+      if (item.role == ReferenceImageRole.general && note.isEmpty) continue;
+      final directive = item.role.promptDirective;
+      final detail = [
+        if (directive.isNotEmpty) directive,
+        if (note.isNotEmpty) note,
+      ].join('; ');
+      lines.add('- [image ${i + 1}] (${item.role.labelEn}): $detail');
+    }
+    if (lines.isEmpty) return '';
+    return 'Reference image roles:\n${lines.join('\n')}';
+  }
+}
+
+/// 角色 / 风格资产库（按相册名称自动分库，可独立配置默认角色与“引用时自动存入生成图”）
+class AssetLibrary {
+  final String id;
+  final String name;
+  final ReferenceImageRole defaultRole;
+  final String? roleNote;
+  final String? defaultPromptSuffix;
+  /// 开启后：只要本次生成引用了该资产库中的参考图，成图会自动归入此资产库
+  final bool autoSaveGenerated;
+  final int createdAt;
+  final int updatedAt;
+
+  const AssetLibrary({
+    required this.id,
+    required this.name,
+    this.defaultRole = ReferenceImageRole.subject,
+    this.roleNote,
+    this.defaultPromptSuffix,
+    this.autoSaveGenerated = false,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  AssetLibrary copyWith({
+    String? name,
+    ReferenceImageRole? defaultRole,
+    String? roleNote,
+    bool clearRoleNote = false,
+    String? defaultPromptSuffix,
+    bool clearPromptSuffix = false,
+    bool? autoSaveGenerated,
+    int? updatedAt,
+  }) {
+    return AssetLibrary(
+      id: id,
+      name: name ?? this.name,
+      defaultRole: defaultRole ?? this.defaultRole,
+      roleNote: clearRoleNote ? null : (roleNote ?? this.roleNote),
+      defaultPromptSuffix: clearPromptSuffix
+          ? null
+          : (defaultPromptSuffix ?? this.defaultPromptSuffix),
+      autoSaveGenerated: autoSaveGenerated ?? this.autoSaveGenerated,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  factory AssetLibrary.fromJson(Map<String, dynamic> json) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return AssetLibrary(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '未命名资产库',
+      defaultRole: ReferenceImageRole.fromString(
+        json['defaultRole'] as String? ?? ReferenceImageRole.subject.name,
+      ),
+      roleNote: json['roleNote'] as String?,
+      defaultPromptSuffix: json['defaultPromptSuffix'] as String?,
+      autoSaveGenerated: json['autoSaveGenerated'] as bool? ?? false,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? now,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? now,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'defaultRole': defaultRole.name,
+        if (roleNote != null && roleNote!.trim().isNotEmpty) 'roleNote': roleNote,
+        if (defaultPromptSuffix != null && defaultPromptSuffix!.trim().isNotEmpty)
+          'defaultPromptSuffix': defaultPromptSuffix,
+        'autoSaveGenerated': autoSaveGenerated,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+      };
+}
+
+/// 资产库内的单张图片条目（支持在库内勾选若干张作为参考资产；本地持久存储并复用图床 SHA-256 缓存）
+class ReferenceAssetItem {
+  final String id;
+  final String libraryId;
+  final String name;
+  final String imageId;
+  final String mimeType;
+  final ReferenceImageRole role;
+  final String? note;
+  /// 是否勾选为该角色/风格库的“参考资产”（引用此库时仅附带勾选的图）
+  final bool selectedAsReference;
+  /// 是否为 AI 生成后自动存入的成品图
+  final bool isGeneratedOutput;
+  /// 图片内容 SHA-256，用于同库重复导入去重
+  final String? contentHash;
+  final int createdAt;
+  final int lastUsedAt;
+
+  const ReferenceAssetItem({
+    required this.id,
+    this.libraryId = 'default',
+    required this.name,
+    required this.imageId,
+    this.mimeType = 'image/png',
+    this.role = ReferenceImageRole.general,
+    this.note,
+    this.selectedAsReference = false,
+    this.isGeneratedOutput = false,
+    this.contentHash,
+    required this.createdAt,
+    required this.lastUsedAt,
+  });
+
+  ReferenceAssetItem copyWith({
+    String? libraryId,
+    String? name,
+    ReferenceImageRole? role,
+    String? note,
+    bool clearNote = false,
+    bool? selectedAsReference,
+    bool? isGeneratedOutput,
+    String? contentHash,
+    int? lastUsedAt,
+  }) {
+    return ReferenceAssetItem(
+      id: id,
+      libraryId: libraryId ?? this.libraryId,
+      name: name ?? this.name,
+      imageId: imageId,
+      mimeType: mimeType,
+      role: role ?? this.role,
+      note: clearNote ? null : (note ?? this.note),
+      selectedAsReference: selectedAsReference ?? this.selectedAsReference,
+      isGeneratedOutput: isGeneratedOutput ?? this.isGeneratedOutput,
+      contentHash: contentHash ?? this.contentHash,
+      createdAt: createdAt,
+      lastUsedAt: lastUsedAt ?? this.lastUsedAt,
+    );
+  }
+
+  factory ReferenceAssetItem.fromJson(Map<String, dynamic> json) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return ReferenceAssetItem(
+      id: json['id'] as String? ?? '',
+      libraryId: json['libraryId'] as String? ?? 'default',
+      name: json['name'] as String? ?? '未命名资产',
+      imageId: json['imageId'] as String? ?? '',
+      mimeType: json['mimeType'] as String? ?? 'image/png',
+      role: ReferenceImageRole.fromString(json['role'] as String?),
+      note: json['note'] as String?,
+      selectedAsReference: json['selectedAsReference'] as bool? ?? false,
+      isGeneratedOutput: json['isGeneratedOutput'] as bool? ?? false,
+      contentHash: json['contentHash'] as String?,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? now,
+      lastUsedAt: (json['lastUsedAt'] as num?)?.toInt() ?? now,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'libraryId': libraryId,
+        'name': name,
+        'imageId': imageId,
+        'mimeType': mimeType,
+        'role': role.name,
+        if (note != null && note!.trim().isNotEmpty) 'note': note,
+        'selectedAsReference': selectedAsReference,
+        if (isGeneratedOutput) 'isGeneratedOutput': true,
+        if (contentHash != null && contentHash!.isNotEmpty)
+          'contentHash': contentHash,
+        'createdAt': createdAt,
+        'lastUsedAt': lastUsedAt,
+      };
+}
+
+/// 跨库组合套组（情绪板 Moodboard）：一键同时挂载多个角色/风格库的参考资产
+class ReferenceAssetPack {
+  final String id;
+  final String name;
+  final String description;
+  final List<String> assetIds;
+  final String? defaultPromptSuffix;
+  final int createdAt;
+
+  const ReferenceAssetPack({
+    required this.id,
+    required this.name,
+    this.description = '',
+    required this.assetIds,
+    this.defaultPromptSuffix,
+    required this.createdAt,
+  });
+
+  ReferenceAssetPack copyWith({
+    String? name,
+    String? description,
+    List<String>? assetIds,
+    String? defaultPromptSuffix,
+    bool clearPromptSuffix = false,
+  }) {
+    return ReferenceAssetPack(
+      id: id,
+      name: name ?? this.name,
+      description: description ?? this.description,
+      assetIds: assetIds ?? this.assetIds,
+      defaultPromptSuffix: clearPromptSuffix
+          ? null
+          : (defaultPromptSuffix ?? this.defaultPromptSuffix),
+      createdAt: createdAt,
+    );
+  }
+
+  factory ReferenceAssetPack.fromJson(Map<String, dynamic> json) {
+    return ReferenceAssetPack(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '未命名套组',
+      description: json['description'] as String? ?? '',
+      assetIds: (json['assetIds'] as List?)?.whereType<String>().toList() ?? const [],
+      defaultPromptSuffix: json['defaultPromptSuffix'] as String?,
+      createdAt: (json['createdAt'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'description': description,
+        'assetIds': assetIds,
+        if (defaultPromptSuffix != null && defaultPromptSuffix!.trim().isNotEmpty)
+          'defaultPromptSuffix': defaultPromptSuffix,
+        'createdAt': createdAt,
+      };
+}

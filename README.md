@@ -35,9 +35,11 @@
   - 内置适配 **Lsky Pro（兰空图床）**、**Chevereto**、**SM.MS**、**ImgBB**、**EasyImages（简单图床）**、**Cloudflare ImgBed / Telegraph** 及 **自定义 Multipart 图床**。
   - 启用后，编辑参考图/遮罩时自动上传获取公网 HTTP 直链（按 SHA-256 自动缓存去重），完美适配不支持直接传 Base64 图片的供应商；同时支持在图片灯箱中一键上传成品图并复制直链。
 - **从生成到精修**
-  - 支持多张参考图（相册多选 / **通过图片直链批量添加** / 相机拍照 / 画廊图片复用 / **系统相册单选或多选图片直接分享到本应用**），支持输入框 `@图N` 精确引用与坐标打点评论标注。
-  - 内置触控友好的 **局部遮罩编辑器（Mask Editor）** 与 **自由画板标注（Sketch Board）**，支持自定义参考图点击默认动作（询问 / 画板 / 遮罩），自动适配 OpenAI Alpha 透明洞遮罩与 Gemini Nano Banana 3 二值遮罩格式。
-  - 支持流式生图预览（SSE，失败保留中间图）、本地透明去背（保留去背前原图对照）、多提示词批量提交（排队 / 并发 / 限并发 + 实时进度条与停止按钮）、画廊多选（全选 / 反选 / 批量归类 / 批量存相册 / 打包 ZIP）、一键清理失败任务、一键隐私模式、模型搜索与过旧模型识别、Android 原生复制图片到剪贴板。
+  - 支持多张参考图（相册多选 / **通过图片直链批量添加** / 相机拍照 / 画廊图片复用 / **系统相册单选、多选或多相册分享导入**），支持输入框 `@图N` 精确引用、**参考图角色分工**（主体 / 画风 / 场景 / 构图 / 配色）与坐标打点评论标注。
+  - 内置 **角色与风格资产库**：支持从本机相册一次勾选整册/多册导入或由系统分享多相册自动按相册名称分库，库内可自由勾选若干张作为参考资产（引用角色时仅附带勾选的子集），支持单库独立开启「引用时自动存入生成图」（多库同开时可在输入框任选目标库），并与图床 SHA-256 缓存无缝联动免重复上传。
+  - 内置触控友好的 **可视化扩图（Outpaint）**、**前后滑动对比（Before / After Split Slider）**、**局部遮罩编辑器（Mask Editor）** 与 **自由画板标注（Sketch Board）**，自动适配 OpenAI Alpha 透明洞遮罩与 Gemini Nano Banana 3 二值遮罩格式。
+  - 内置 **提示词自动补全（TagComplete）**：内嵌 14 万+ Danbooru 词库、别名跳转、质量标签、咒语补全（`<c:`）、中文翻译检索、常用词排序及自定义 CSV / 翻译表导入。
+  - 支持 **纯图瀑布流视图与多维筛选**（画幅方向 / 文生图或含参考图 / 时间范围 / 模型 / 服务商）、流式生图预览（SSE，失败保留中间图）、本地透明去背（保留去背前原图对照）、多提示词批量提交（排队 / 并发 / 限并发 + 实时进度条与停止按钮）、画廊多选（全选 / 反选 / 批量归类 / 批量存相册 / 打包 ZIP）、一键清理失败任务、一键隐私模式、模型搜索与过旧模型识别、Android 原生复制图片到剪贴板。
   - 任务详情页支持查看原始图片链接与接口原始响应 JSON、下载失败的远端图片单独重试下载、Google Search / Image Search 溯源来源、请求/实际生效参数差异高亮与跨任务切换。
 - **Agent 多轮创作**
   - 支持自然语言多轮对话生图与连续修图、消息分支编辑与切换、联网搜索快捷开关，支持 `native` / `hybrid` 模式与独立文本/图像配置，生成结果同步归档至本地画廊。
@@ -121,6 +123,7 @@ flutter build apk --release --split-per-abi
 本项目的设计灵感、多服务商协议适配方案、参数规范与交互细节深度参考了以下优秀开源项目，特此诚挚致谢：
 
 - **[CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground)**（MIT License）—— 本项目的核心参考库，参考了其多服务商配置体系（OpenAI Images/Responses、Google Gemini Nano Banana、xAI Grok、字节跳动 Seedream、New API、sub2api-async、fal.ai 与自定义 HTTP 服务商模板）、移动端卡片与底部参数面板交互设计以及遮罩/画板/Agent 创作理念。
+- **[DominikDoom/a1111-sd-webui-tagcomplete](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete)**（MIT License）—— 提示词自动补全（TagComplete）引擎与内置 Danbooru 标签词库、质量词、咒语（Chants）、分类配色与翻译 CSV 规范的参考项目。
 - **[Flutter](https://flutter.dev/)** 及上述所有优秀的 Dart / Flutter 开源社区库维护者。
 
 ---

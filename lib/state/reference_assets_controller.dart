@@ -1,0 +1,691 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+
+import '../domain/image_utils.dart';
+import '../models/reference_asset.dart';
+import '../models/task_models.dart';
+import '../services/share_intent_service.dart';
+import 'services_provider.dart';
+
+class AlbumImportSummary {
+  final int librariesAffected;
+  final int addedCount;
+  final int skippedDuplicates;
+  final List<String> libraryNames;
+
+  const AlbumImportSummary({
+    required this.librariesAffected,
+    required this.addedCount,
+    required this.skippedDuplicates,
+    required this.libraryNames,
+  });
+}
+
+class ReferenceAssetsState {
+  final List<AssetLibrary> libraries;
+  final List<ReferenceAssetItem> assets;
+  final List<ReferenceAssetPack> packs;
+  final bool loaded;
+
+  const ReferenceAssetsState({
+    this.libraries = const [],
+    this.assets = const [],
+    this.packs = const [],
+    this.loaded = false,
+  });
+
+  Set<String> get referencedImageIds => assets.map((a) => a.imageId).toSet();
+
+  AssetLibrary? libraryById(String id) {
+    for (final lib in libraries) {
+      if (lib.id == id) return lib;
+    }
+    return null;
+  }
+
+  AssetLibrary? libraryByName(String name) {
+    final target = name.trim().toLowerCase();
+    for (final lib in libraries) {
+      if (lib.name.trim().toLowerCase() == target) return lib;
+    }
+    return null;
+  }
+
+  ReferenceAssetItem? assetById(String id) {
+    for (final a in assets) {
+      if (a.id == id) return a;
+    }
+    return null;
+  }
+
+  List<ReferenceAssetItem> assetsInLibrary(String libraryId) =>
+      assets.where((a) => a.libraryId == libraryId).toList();
+
+  List<ReferenceAssetItem> selectedReferencesInLibrary(String libraryId) =>
+      assets
+          .where((a) => a.libraryId == libraryId && a.selectedAsReference)
+          .toList();
+
+  ReferenceAssetsState copyWith({
+    List<AssetLibrary>? libraries,
+    List<ReferenceAssetItem>? assets,
+    List<ReferenceAssetPack>? packs,
+    bool? loaded,
+  }) {
+    return ReferenceAssetsState(
+      libraries: libraries ?? this.libraries,
+      assets: assets ?? this.assets,
+      packs: packs ?? this.packs,
+      loaded: loaded ?? this.loaded,
+    );
+  }
+}
+
+class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
+  static const _uuid = Uuid();
+  static const String defaultLibraryId = 'default';
+  static const String _librariesKvKey = 'reference_asset_libraries_v1';
+  static const String _assetsKvKey = 'reference_assets_v1';
+  static const String _packsKvKey = 'reference_asset_packs_v1';
+
+  @override
+  ReferenceAssetsState build() => const ReferenceAssetsState();
+
+  Future<void> load() async {
+    final db = ref.read(localDatabaseProvider);
+    var libraries = <AssetLibrary>[];
+    var assets = <ReferenceAssetItem>[];
+    var packs = <ReferenceAssetPack>[];
+    try {
+      final rawLibs = await db.getKv(_librariesKvKey);
+      if (rawLibs != null && rawLibs.isNotEmpty) {
+        final decoded = jsonDecode(rawLibs);
+        if (decoded is List) {
+          libraries = decoded
+              .whereType<Map>()
+              .map((e) => AssetLibrary.fromJson(Map<String, dynamic>.from(e)))
+              .where((l) => l.id.isNotEmpty)
+              .toList();
+        }
+      }
+      final rawAssets = await db.getKv(_assetsKvKey);
+      if (rawAssets != null && rawAssets.isNotEmpty) {
+        final decoded = jsonDecode(rawAssets);
+        if (decoded is List) {
+          assets = decoded
+              .whereType<Map>()
+              .map((e) => ReferenceAssetItem.fromJson(Map<String, dynamic>.from(e)))
+              .where((a) => a.id.isNotEmpty && a.imageId.isNotEmpty)
+              .toList();
+        }
+      }
+      final rawPacks = await db.getKv(_packsKvKey);
+      if (rawPacks != null && rawPacks.isNotEmpty) {
+        final decoded = jsonDecode(rawPacks);
+        if (decoded is List) {
+          packs = decoded
+              .whereType<Map>()
+              .map((e) => ReferenceAssetPack.fromJson(Map<String, dynamic>.from(e)))
+              .where((p) => p.id.isNotEmpty)
+              .toList();
+        }
+      }
+    } catch (_) {}
+
+    // 兼容历史资产：若存在引用了未登记 libraryId 的资产，自动补建对应库
+    final knownLibIds = libraries.map((l) => l.id).toSet();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final a in assets) {
+      if (!knownLibIds.contains(a.libraryId)) {
+        knownLibIds.add(a.libraryId);
+        libraries.add(
+          AssetLibrary(
+            id: a.libraryId,
+            name: a.libraryId == defaultLibraryId ? '默认资产库' : a.libraryId,
+            defaultRole: ReferenceImageRole.general,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+      }
+    }
+
+    state = state.copyWith(
+      libraries: libraries,
+      assets: assets,
+      packs: packs,
+      loaded: true,
+    );
+  }
+
+  Future<void> _persist() async {
+    final db = ref.read(localDatabaseProvider);
+    await db.putKv(
+      _librariesKvKey,
+      jsonEncode(state.libraries.map((e) => e.toJson()).toList()),
+    );
+    await db.putKv(
+      _assetsKvKey,
+      jsonEncode(state.assets.map((e) => e.toJson()).toList()),
+    );
+    await db.putKv(
+      _packsKvKey,
+      jsonEncode(state.packs.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  /// 创建新角色 / 风格资产库
+  Future<AssetLibrary> createLibrary({
+    required String name,
+    ReferenceImageRole defaultRole = ReferenceImageRole.subject,
+    String? roleNote,
+    String? defaultPromptSuffix,
+    bool autoSaveGenerated = false,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final lib = AssetLibrary(
+      id: _uuid.v4(),
+      name: name.trim().isEmpty ? '未命名资产库' : name.trim(),
+      defaultRole: defaultRole,
+      roleNote: (roleNote != null && roleNote.trim().isNotEmpty)
+          ? roleNote.trim()
+          : null,
+      defaultPromptSuffix:
+          (defaultPromptSuffix != null && defaultPromptSuffix.trim().isNotEmpty)
+              ? defaultPromptSuffix.trim()
+              : null,
+      autoSaveGenerated: autoSaveGenerated,
+      createdAt: now,
+      updatedAt: now,
+    );
+    state = state.copyWith(libraries: [lib, ...state.libraries], loaded: true);
+    await _persist();
+    return lib;
+  }
+
+  /// 按相册/角色名称查找已有库，不存在则自动创建
+  Future<AssetLibrary> ensureLibraryByName(
+    String name, {
+    ReferenceImageRole defaultRole = ReferenceImageRole.subject,
+  }) async {
+    final cleaned = name.trim().isEmpty ? '分享导入' : name.trim();
+    final existing = state.libraryByName(cleaned);
+    if (existing != null) return existing;
+    return createLibrary(name: cleaned, defaultRole: defaultRole);
+  }
+
+  Future<void> updateLibrary(AssetLibrary updated) async {
+    state = state.copyWith(
+      libraries:
+          state.libraries.map((l) => l.id == updated.id ? updated : l).toList(),
+    );
+    await _persist();
+  }
+
+  /// 删除资产库（同时移除库内资产条目，不删除仍被历史任务引用的图片文件）
+  Future<void> deleteLibrary(String libraryId) async {
+    final removedAssetIds = state.assets
+        .where((a) => a.libraryId == libraryId)
+        .map((a) => a.id)
+        .toSet();
+    final nextLibs = state.libraries.where((l) => l.id != libraryId).toList();
+    final nextAssets =
+        state.assets.where((a) => a.libraryId != libraryId).toList();
+    final nextPacks = state.packs
+        .map(
+          (p) => p.copyWith(
+            assetIds:
+                p.assetIds.where((id) => !removedAssetIds.contains(id)).toList(),
+          ),
+        )
+        .toList();
+    state = state.copyWith(
+      libraries: nextLibs,
+      assets: nextAssets,
+      packs: nextPacks,
+    );
+    await _persist();
+  }
+
+  /// 批量按相册名称自动分库导入（用于整册导入或系统分享多相册图片导入）
+  Future<AlbumImportSummary> importGroupedByAlbum(
+    List<SharedImageItem> items, {
+    bool cleanupTempFiles = false,
+    ReferenceImageRole defaultRole = ReferenceImageRole.subject,
+    String fallbackAlbumName = '分享导入',
+  }) async {
+    if (items.isEmpty) {
+      return const AlbumImportSummary(
+        librariesAffected: 0,
+        addedCount: 0,
+        skippedDuplicates: 0,
+        libraryNames: [],
+      );
+    }
+
+    // 按 albumName 分组（保持原顺序）
+    final grouped = <String, List<SharedImageItem>>{};
+    for (final item in items) {
+      final key = item.albumName.trim().isNotEmpty
+          ? item.albumName.trim()
+          : fallbackAlbumName;
+      grouped.putIfAbsent(key, () => []).add(item);
+    }
+
+    final imageStore = ref.read(imageStoreProvider);
+    var added = 0;
+    var skipped = 0;
+    final affectedNames = <String>[];
+    final nextLibraries = [...state.libraries];
+    final nextAssets = [...state.assets];
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    for (final entry in grouped.entries) {
+      final albumName = entry.key;
+      var libIdx = nextLibraries.indexWhere(
+        (l) => l.name.trim().toLowerCase() == albumName.toLowerCase(),
+      );
+      AssetLibrary lib;
+      if (libIdx >= 0) {
+        lib = nextLibraries[libIdx];
+      } else {
+        lib = AssetLibrary(
+          id: _uuid.v4(),
+          name: albumName,
+          defaultRole: defaultRole,
+          createdAt: now,
+          updatedAt: now,
+        );
+        nextLibraries.insert(0, lib);
+      }
+
+      final existingHashes = nextAssets
+          .where((a) => a.libraryId == lib.id && a.contentHash != null)
+          .map((a) => a.contentHash!)
+          .toSet();
+      var hasPinnedRef = nextAssets.any(
+        (a) => a.libraryId == lib.id && a.selectedAsReference,
+      );
+      var libAdded = 0;
+
+      for (var i = 0; i < entry.value.length; i++) {
+        final item = entry.value[i];
+        final file = File(item.path);
+        if (!await file.exists()) continue;
+        try {
+          final bytes = await file.readAsBytes();
+          if (bytes.isEmpty) continue;
+          final hash = ImageUtils.sha256Hex(bytes);
+          if (existingHashes.contains(hash)) {
+            skipped++;
+            continue;
+          }
+          existingHashes.add(hash);
+          final mime = ImageUtils.detectMimeFromBytes(bytes);
+          final imageId = await imageStore.saveBytes(bytes, mimeType: mime);
+          final baseName = item.displayName.trim().isNotEmpty
+              ? item.displayName.replaceAll(RegExp(r'\.[^.]+$'), '')
+              : '$albumName #${i + 1}';
+
+          // 若该库还没有勾选任何参考资产，默认勾选首张方便直接引用
+          final pinAsRef = !hasPinnedRef;
+          if (pinAsRef) hasPinnedRef = true;
+
+          nextAssets.insert(
+            0,
+            ReferenceAssetItem(
+              id: _uuid.v4(),
+              libraryId: lib.id,
+              name: baseName,
+              imageId: imageId,
+              mimeType: mime,
+              role: lib.defaultRole,
+              selectedAsReference: pinAsRef,
+              contentHash: hash,
+              createdAt: now,
+              lastUsedAt: now,
+            ),
+          );
+          added++;
+          libAdded++;
+        } catch (_) {
+        } finally {
+          if (cleanupTempFiles) {
+            try {
+              if (await file.exists()) await file.delete();
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (libAdded > 0) {
+        affectedNames.add(lib.name);
+      }
+    }
+
+    state = state.copyWith(
+      libraries: nextLibraries,
+      assets: nextAssets,
+      loaded: true,
+    );
+    await _persist();
+    return AlbumImportSummary(
+      librariesAffected: affectedNames.length,
+      addedCount: added,
+      skippedDuplicates: skipped,
+      libraryNames: affectedNames,
+    );
+  }
+
+  /// 从二进制图片存入指定资产库
+  Future<ReferenceAssetItem> addAssetFromBytes({
+    required Uint8List bytes,
+    required String name,
+    String? libraryId,
+    String? mimeType,
+    ReferenceImageRole role = ReferenceImageRole.general,
+    String? note,
+    bool selectedAsReference = true,
+  }) async {
+    final resolvedMime = mimeType ?? ImageUtils.detectMimeFromBytes(bytes);
+    final hash = ImageUtils.sha256Hex(bytes);
+    final imageId = await ref
+        .read(imageStoreProvider)
+        .saveBytes(bytes, mimeType: resolvedMime);
+    return addAssetFromStoredImageId(
+      imageId: imageId,
+      name: name,
+      libraryId: libraryId,
+      mimeType: resolvedMime,
+      role: role,
+      note: note,
+      selectedAsReference: selectedAsReference,
+      contentHash: hash,
+    );
+  }
+
+  /// 从已有 ImageStore 图片 ID 存入指定资产库
+  Future<ReferenceAssetItem> addAssetFromStoredImageId({
+    required String imageId,
+    required String name,
+    String? libraryId,
+    String mimeType = 'image/png',
+    ReferenceImageRole role = ReferenceImageRole.general,
+    String? note,
+    bool selectedAsReference = true,
+    bool isGeneratedOutput = false,
+    String? contentHash,
+  }) async {
+    var targetLibId = libraryId;
+    if (targetLibId == null ||
+        targetLibId.isEmpty ||
+        state.libraryById(targetLibId) == null) {
+      final def = await ensureLibraryByName('默认资产库', defaultRole: role);
+      targetLibId = def.id;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final item = ReferenceAssetItem(
+      id: _uuid.v4(),
+      libraryId: targetLibId,
+      name: name.trim().isEmpty ? '参考资产' : name.trim(),
+      imageId: imageId,
+      mimeType: mimeType,
+      role: role,
+      note: (note != null && note.trim().isNotEmpty) ? note.trim() : null,
+      selectedAsReference: selectedAsReference,
+      isGeneratedOutput: isGeneratedOutput,
+      contentHash: contentHash,
+      createdAt: now,
+      lastUsedAt: now,
+    );
+    state = state.copyWith(assets: [item, ...state.assets], loaded: true);
+    await _persist();
+    return item;
+  }
+
+  /// 绘图完成后，将生成图自动归入所选开启「自动存入」的目标资产库（默认不勾为参考图，避免污染参考集）
+  Future<int> saveGeneratedOutputsToLibraries({
+    required List<String> libraryIds,
+    required List<String> outputImageIds,
+    String? prompt,
+  }) async {
+    if (libraryIds.isEmpty || outputImageIds.isEmpty) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final labelBase = (prompt ?? '').trim();
+    final shortName = labelBase.isEmpty
+        ? '生成成图'
+        : (labelBase.length > 18 ? '${labelBase.substring(0, 18)}…' : labelBase);
+
+    final nextAssets = [...state.assets];
+    var savedCount = 0;
+
+    for (final libId in libraryIds) {
+      final lib = state.libraryById(libId);
+      if (lib == null) continue;
+      final existingImgIds = nextAssets
+          .where((a) => a.libraryId == libId)
+          .map((a) => a.imageId)
+          .toSet();
+      for (var i = 0; i < outputImageIds.length; i++) {
+        final imgId = outputImageIds[i];
+        if (existingImgIds.contains(imgId)) continue;
+        existingImgIds.add(imgId);
+        nextAssets.insert(
+          0,
+          ReferenceAssetItem(
+            id: _uuid.v4(),
+            libraryId: libId,
+            name: outputImageIds.length > 1 ? '$shortName #${i + 1}' : shortName,
+            imageId: imgId,
+            mimeType: 'image/png',
+            role: lib.defaultRole,
+            selectedAsReference: false,
+            isGeneratedOutput: true,
+            createdAt: now,
+            lastUsedAt: now,
+          ),
+        );
+        savedCount++;
+      }
+    }
+
+    if (savedCount > 0) {
+      state = state.copyWith(assets: nextAssets);
+      await _persist();
+    }
+    return savedCount;
+  }
+
+  /// 切换单张资产的「选为参考资产」状态
+  Future<void> toggleSelectedAsReference(String assetId) async {
+    state = state.copyWith(
+      assets: state.assets
+          .map((a) => a.id == assetId
+              ? a.copyWith(selectedAsReference: !a.selectedAsReference)
+              : a)
+          .toList(),
+    );
+    await _persist();
+  }
+
+  /// 批量勾选或清空某资产库内的参考资产选择
+  Future<void> setLibraryReferenceSelection(
+    String libraryId, {
+    required bool selectAll,
+  }) async {
+    state = state.copyWith(
+      assets: state.assets
+          .map((a) => a.libraryId == libraryId
+              ? a.copyWith(selectedAsReference: selectAll)
+              : a)
+          .toList(),
+    );
+    await _persist();
+  }
+
+  Future<void> updateAsset(ReferenceAssetItem updated) async {
+    state = state.copyWith(
+      assets: state.assets.map((a) => a.id == updated.id ? updated : a).toList(),
+    );
+    await _persist();
+  }
+
+  Future<void> deleteAsset(String assetId) async {
+    final nextAssets = state.assets.where((a) => a.id != assetId).toList();
+    final nextPacks = state.packs
+        .map((p) => p.copyWith(
+              assetIds: p.assetIds.where((id) => id != assetId).toList(),
+            ))
+        .toList();
+    state = state.copyWith(assets: nextAssets, packs: nextPacks);
+    await _persist();
+  }
+
+  /// 将单张资产转为 Composer 参考图草稿（携带来源资产库 ID，支持成图自动回存）
+  Future<InputImageDraft?> toInputDraft(ReferenceAssetItem asset) async {
+    final bytes = await ref.read(imageStoreProvider).readBytes(asset.imageId);
+    if (bytes == null) return null;
+    final lib = state.libraryById(asset.libraryId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updated = asset.copyWith(lastUsedAt: now);
+    state = state.copyWith(
+      assets: state.assets.map((a) => a.id == asset.id ? updated : a).toList(),
+    );
+    await _persist();
+    return InputImageDraft(
+      id: _uuid.v4(),
+      bytes: bytes,
+      mimeType: asset.mimeType,
+      role: asset.role != ReferenceImageRole.general
+          ? asset.role
+          : (lib?.defaultRole ?? ReferenceImageRole.general),
+      roleNote: (asset.note != null && asset.note!.isNotEmpty)
+          ? asset.note
+          : lib?.roleNote,
+      sourceAssetId: asset.id,
+      sourceLibraryId: lib?.id,
+      sourceLibraryName: lib?.name,
+    );
+  }
+
+  /// 引用指定角色/风格资产库：仅附带该库中被勾选为「参考资产」的图片 + 可选附加提示词
+  Future<int> mountLibraryToComposer(AssetLibrary library) async {
+    final refs = state.selectedReferencesInLibrary(library.id);
+    if (refs.isEmpty) return 0;
+    final composer = ref.read(composerProvider.notifier);
+    var mounted = 0;
+    for (final asset in refs) {
+      final draft = await toInputDraft(asset);
+      if (draft == null) continue;
+      composer.addInputImage(draft);
+      mounted++;
+    }
+    final suffix = library.defaultPromptSuffix?.trim() ?? '';
+    if (suffix.isNotEmpty) {
+      final currentPrompt = ref.read(composerProvider).prompt;
+      if (!currentPrompt.contains(suffix)) {
+        final joined = currentPrompt.trim().isEmpty
+            ? suffix
+            : '${currentPrompt.trim()}, $suffix';
+        composer.setPrompt(joined);
+      }
+    }
+    composer.setExpanded(true);
+    return mounted;
+  }
+
+  /// 将当前 Composer 参考图列表保存为跨库套组
+  Future<ReferenceAssetPack> saveDraftsAsPack({
+    required String packName,
+    String description = '',
+    String? defaultPromptSuffix,
+    required List<InputImageDraft> drafts,
+  }) async {
+    final assetIds = <String>[];
+    final targetLib = await ensureLibraryByName(
+      packName.trim().isEmpty ? '参考套组' : packName.trim(),
+      defaultRole: drafts.first.role,
+    );
+    for (var i = 0; i < drafts.length; i++) {
+      final d = drafts[i];
+      if (d.sourceAssetId != null && state.assetById(d.sourceAssetId!) != null) {
+        assetIds.add(d.sourceAssetId!);
+      } else {
+        final created = await addAssetFromBytes(
+          bytes: d.bytes,
+          mimeType: d.mimeType,
+          libraryId: targetLib.id,
+          name: '$packName #${i + 1}',
+          role: d.role,
+          note: d.roleNote,
+          selectedAsReference: true,
+        );
+        assetIds.add(created.id);
+      }
+    }
+    final pack = ReferenceAssetPack(
+      id: _uuid.v4(),
+      name: packName.trim().isEmpty ? '未命名套组' : packName.trim(),
+      description: description.trim(),
+      assetIds: assetIds,
+      defaultPromptSuffix: (defaultPromptSuffix != null &&
+              defaultPromptSuffix.trim().isNotEmpty)
+          ? defaultPromptSuffix.trim()
+          : null,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    state = state.copyWith(packs: [pack, ...state.packs], loaded: true);
+    await _persist();
+    return pack;
+  }
+
+  Future<void> upsertPack(ReferenceAssetPack pack) async {
+    final exists = state.packs.any((p) => p.id == pack.id);
+    final nextPacks = exists
+        ? state.packs.map((p) => p.id == pack.id ? pack : p).toList()
+        : [pack, ...state.packs];
+    state = state.copyWith(packs: nextPacks, loaded: true);
+    await _persist();
+  }
+
+  Future<void> deletePack(String packId) async {
+    state = state.copyWith(
+      packs: state.packs.where((p) => p.id != packId).toList(),
+    );
+    await _persist();
+  }
+
+  /// 将整套套组挂载到 Composer，返回挂载成功的图片数
+  Future<int> mountPackToComposer(ReferenceAssetPack pack) async {
+    final composer = ref.read(composerProvider.notifier);
+    var mountedCount = 0;
+    for (final aid in pack.assetIds) {
+      final asset = state.assetById(aid);
+      if (asset == null) continue;
+      final draft = await toInputDraft(asset);
+      if (draft == null) continue;
+      composer.addInputImage(draft);
+      mountedCount++;
+    }
+    final suffix = pack.defaultPromptSuffix?.trim() ?? '';
+    if (suffix.isNotEmpty) {
+      final currentPrompt = ref.read(composerProvider).prompt;
+      if (!currentPrompt.contains(suffix)) {
+        final joined = currentPrompt.trim().isEmpty
+            ? suffix
+            : '${currentPrompt.trim()}, $suffix';
+        composer.setPrompt(joined);
+      }
+    }
+    composer.setExpanded(true);
+    return mountedCount;
+  }
+}
+
+final referenceAssetsProvider =
+    NotifierProvider<ReferenceAssetsNotifier, ReferenceAssetsState>(
+  ReferenceAssetsNotifier.new,
+);

@@ -10,16 +10,22 @@ import '../../domain/app_strings.dart';
 import '../../domain/image_utils.dart';
 import '../../models/task_models.dart';
 import '../../services/app_update_service.dart';
+import '../../services/share_intent_service.dart';
 import '../../state/agent_controller.dart';
+import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/composer_sheet.dart';
 import '../widgets/confirm_dialog.dart';
+import '../widgets/gallery_filter_sheet.dart';
+import '../widgets/masonry_gallery_view.dart';
 import '../widgets/task_card.dart';
 import 'agent_tab.dart';
 import 'collections_overview_sheet.dart';
 import 'lightbox_screen.dart';
+import 'outpaint_editor_screen.dart';
+import 'reference_assets_sheet.dart';
 import 'settings_screen.dart';
 import 'task_detail_sheet.dart';
 
@@ -39,7 +45,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   final Set<String> _selectedTaskIds = <String>{};
   final TextEditingController _searchCtrl = TextEditingController();
   StreamSubscription<String>? _notifTapSub;
-  StreamSubscription<List<String>>? _shareSub;
+  StreamSubscription<List<SharedImageItem>>? _shareSub;
 
   @override
   void initState() {
@@ -59,6 +65,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       await ref.read(keepAliveServiceProvider).init();
       await ref.read(settingsProvider.notifier).load();
       await ref.read(composerProvider.notifier).loadPersistedDraft();
+      await ref.read(referenceAssetsProvider.notifier).load();
       await ref.read(tasksProvider.notifier).loadAndRecover();
       await ref.read(agentProvider.notifier).load();
     } catch (_) {
@@ -88,33 +95,121 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       });
     }
 
-    // 监听从系统相册等应用分享进来的单张/多张参考图
+    // 监听从系统相册等应用分享进来的单张/多张/多相册图片
     final shareService = ref.read(shareIntentServiceProvider);
-    _shareSub = shareService.onSharedImagePaths.listen(_importSharedImages);
+    _shareSub = shareService.onSharedImages.listen(_importSharedImages);
     final initialShared = await shareService.initAndConsumeInitial();
     if (initialShared.isNotEmpty) {
       await _importSharedImages(initialShared);
     }
   }
 
-  Future<void> _importSharedImages(List<String> paths) async {
-    final drafts =
-        await ref.read(shareIntentServiceProvider).loadDraftsFromPaths(paths);
-    if (drafts.isEmpty || !mounted) return;
-    final notifier = ref.read(composerProvider.notifier);
-    final before = ref.read(composerProvider).inputImages.length;
-    for (final d in drafts) {
-      notifier.addInputImage(d);
-    }
-    final added = ref.read(composerProvider).inputImages.length - before;
+  Future<void> _importSharedImages(List<SharedImageItem> items) async {
+    if (items.isEmpty || !mounted) return;
     setState(() => _tabIndex = 0);
-    if (added > 0) {
-      AppToast.success(
-        context,
-        '已添加 $added 张分享图片作为参考图',
-        icon: Icons.add_photo_alternate_outlined,
-      );
+
+    // 统计检测到的相册分布
+    final albumCounts = <String, int>{};
+    for (final it in items) {
+      final name = it.albumName.trim().isNotEmpty ? it.albumName.trim() : '分享导入';
+      albumCounts[name] = (albumCounts[name] ?? 0) + 1;
     }
+    final albumSummary = albumCounts.entries
+        .map((e) => '${e.key} (${e.value}张)')
+        .join('、');
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '收到 ${items.length} 张分享图片',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '识别到相册：$albumSummary',
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.add_photo_alternate_outlined),
+              title: const Text('添加到当前输入框作为参考图'),
+              subtitle: const Text('立即用于本次图生图或局部编辑（最多保留 16 张）'),
+              onTap: () => Navigator.of(ctx).pop('composer'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.collections_bookmark_outlined),
+              title: Text(
+                albumCounts.length > 1
+                    ? '按相册名自动分库导入资产库 (${albumCounts.length} 个库)'
+                    : '导入到角色 / 风格资产库（${albumCounts.keys.first}）',
+              ),
+              subtitle: const Text('按相册名称分开管理，可在库内挑选参考图并长期复用'),
+              onTap: () => Navigator.of(ctx).pop('library'),
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted) return;
+    final shareService = ref.read(shareIntentServiceProvider);
+    if (choice == 'library') {
+      final summary = await ref
+          .read(referenceAssetsProvider.notifier)
+          .importGroupedByAlbum(items, cleanupTempFiles: true);
+      if (mounted) {
+        final dup = summary.skippedDuplicates > 0
+            ? '，跳过 ${summary.skippedDuplicates} 张重复'
+            : '';
+        AppToast.success(
+          context,
+          '已按相册导入 ${summary.librariesAffected} 个资产库（${summary.addedCount} 张$dup）',
+          actionLabel: '查看',
+          onAction: () => ReferenceAssetsSheet.show(context),
+        );
+      }
+      return;
+    }
+
+    if (choice == 'composer') {
+      final drafts = await shareService.loadDraftsFromItems(items);
+      if (drafts.isEmpty || !mounted) return;
+      final notifier = ref.read(composerProvider.notifier);
+      final before = ref.read(composerProvider).inputImages.length;
+      for (final d in drafts) {
+        notifier.addInputImage(d);
+      }
+      final added = ref.read(composerProvider).inputImages.length - before;
+      if (added > 0 && mounted) {
+        AppToast.success(
+          context,
+          '已添加 $added 张分享图片作为参考图',
+          icon: Icons.add_photo_alternate_outlined,
+        );
+      }
+      return;
+    }
+
+    await shareService.cleanupTempFiles(items);
   }
 
   @override
@@ -452,6 +547,137 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Future<void> _showMasonryImageActions(
+    MasonryImageEntry entry,
+    List<TaskRecord> visibleTasks,
+  ) async {
+    final task = entry.task;
+    final candidates = LightboxScreen.candidatesForTask(
+      task,
+      excludeImageId: entry.imageId,
+    );
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.info_outline_rounded),
+              title: const Text('查看任务详情与参数'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                TaskDetailSheet.show(
+                  context,
+                  task.id,
+                  navigationTaskIds: visibleTasks.map((t) => t.id).toList(),
+                );
+              },
+            ),
+            if (candidates.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.compare_rounded),
+                title: const Text('前后滑动对比 (Before/After)'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => LightboxScreen(
+                        imageIds: [entry.imageId],
+                        title: task.prompt,
+                        compareCandidates: candidates,
+                        initialCompareMode: true,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.add_photo_alternate_outlined),
+              title: const Text('设为参考图'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final bytes =
+                    await ref.read(imageStoreProvider).readBytes(entry.imageId);
+                if (bytes != null && mounted) {
+                  ref.read(composerProvider.notifier).addInputImage(
+                        InputImageDraft(
+                          id: entry.imageId,
+                          bytes: bytes,
+                          mimeType: ImageUtils.detectMimeFromBytes(bytes),
+                        ),
+                      );
+                  AppToast.success(context, '已添加到参考图列表');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.open_in_full_rounded),
+              title: const Text('可视化扩图 (Outpaint)'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final bytes =
+                    await ref.read(imageStoreProvider).readBytes(entry.imageId);
+                if (bytes == null || !mounted) return;
+                final res =
+                    await Navigator.of(context).push<OutpaintExportResult>(
+                  MaterialPageRoute(
+                    builder: (_) => OutpaintEditorScreen(baseImageBytes: bytes),
+                  ),
+                );
+                if (res != null && mounted) {
+                  ref.read(composerProvider.notifier).addInputImage(
+                        InputImageDraft(
+                          id: 'outpaint_${DateTime.now().millisecondsSinceEpoch}',
+                          bytes: res.expandedImagePng,
+                          mimeType: 'image/png',
+                          maskPngBytes: res.maskPng,
+                        ),
+                      );
+                  if (ref.read(composerProvider).prompt.trim().isEmpty) {
+                    ref.read(composerProvider.notifier).setPrompt(
+                          '自然无缝地向外扩展画面边缘，保持原图风格、光影与透视完全一致',
+                        );
+                  }
+                  AppToast.success(
+                    context,
+                    '已生成扩图画布与遮罩 (${res.width}×${res.height})',
+                  );
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.collections_bookmark_outlined),
+              title: const Text('存入角色 / 风格资产库'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final saved = await ReferenceAssetsSheet.showSaveAssetDialog(
+                  context,
+                  ref,
+                  storedImageId: entry.imageId,
+                  suggestedName: task.prompt.trim().length > 18
+                      ? task.prompt.trim().substring(0, 18)
+                      : task.prompt.trim(),
+                );
+                if (saved != null && mounted) {
+                  AppToast.success(context, '已存入资产库：${saved.name}');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist_rounded),
+              title: const Text('多选任务'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _toggleSelectTask(task.id);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tasksState = ref.watch(tasksProvider);
@@ -625,7 +851,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 ),
                 onPressed: _togglePrivacyMode,
               ),
-              if (_tabIndex == 0)
+              if (_tabIndex == 0) ...[
+                IconButton(
+                  tooltip: tasksState.masonryView ? '切换任务卡片视图' : '切换纯图瀑布流',
+                  icon: Icon(
+                    tasksState.masonryView
+                        ? Icons.view_agenda_outlined
+                        : Icons.dashboard_outlined,
+                  ),
+                  onPressed: () => ref
+                      .read(tasksProvider.notifier)
+                      .setMasonryView(!tasksState.masonryView),
+                ),
+                IconButton(
+                  tooltip: '多维筛选',
+                  icon: Badge(
+                    isLabelVisible: tasksState.galleryFilter.isActive,
+                    label: Text('${tasksState.galleryFilter.activeCount}'),
+                    child: Icon(
+                      Icons.filter_list_rounded,
+                      color: tasksState.galleryFilter.isActive
+                          ? theme.colorScheme.primary
+                          : null,
+                    ),
+                  ),
+                  onPressed: () async {
+                    final next = await GalleryFilterSheet.show(
+                      context,
+                      current: tasksState.galleryFilter,
+                      allTasks: visibleAllTasks,
+                    );
+                    if (next != null) {
+                      ref.read(tasksProvider.notifier).setGalleryFilter(next);
+                    }
+                  },
+                ),
                 IconButton(
                   tooltip: _showSearch
                       ? (str.isEnglish ? 'Close search' : '关闭搜索')
@@ -639,6 +899,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     }
                   },
                 ),
+              ],
               IconButton(
                 tooltip: str.settings,
                 icon: const Icon(Icons.settings_outlined),
@@ -816,6 +1077,115 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 ),
               ),
               const SizedBox(height: 6),
+              if (tasksState.galleryFilter.isActive)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        if (tasksState.galleryFilter.orientation != 'all') ...[
+                          InputChip(
+                            label: Text(
+                              switch (tasksState.galleryFilter.orientation) {
+                                'portrait' => '竖屏',
+                                'landscape' => '横屏',
+                                'square' => '方形',
+                                _ => tasksState.galleryFilter.orientation,
+                              },
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onDeleted: () => ref
+                                .read(tasksProvider.notifier)
+                                .setGalleryFilter(
+                                  tasksState.galleryFilter
+                                      .copyWith(orientation: 'all'),
+                                ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        if (tasksState.galleryFilter.referenceFilter != 'all') ...[
+                          InputChip(
+                            label: Text(
+                              tasksState.galleryFilter.referenceFilter == 'text2img'
+                                  ? '仅文生图'
+                                  : '含参考图',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onDeleted: () => ref
+                                .read(tasksProvider.notifier)
+                                .setGalleryFilter(
+                                  tasksState.galleryFilter
+                                      .copyWith(referenceFilter: 'all'),
+                                ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        if (tasksState.galleryFilter.dateRange != 'all') ...[
+                          InputChip(
+                            label: Text(
+                              switch (tasksState.galleryFilter.dateRange) {
+                                'today' => '今天',
+                                '7d' => '近7天',
+                                '30d' => '近30天',
+                                _ => tasksState.galleryFilter.dateRange,
+                              },
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onDeleted: () => ref
+                                .read(tasksProvider.notifier)
+                                .setGalleryFilter(
+                                  tasksState.galleryFilter
+                                      .copyWith(dateRange: 'all'),
+                                ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        if (tasksState.galleryFilter.model != null) ...[
+                          InputChip(
+                            label: Text(
+                              tasksState.galleryFilter.model!,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onDeleted: () => ref
+                                .read(tasksProvider.notifier)
+                                .setGalleryFilter(
+                                  tasksState.galleryFilter
+                                      .copyWith(clearModel: true),
+                                ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        if (tasksState.galleryFilter.provider != null) ...[
+                          InputChip(
+                            label: Text(
+                              tasksState.galleryFilter.provider!,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onDeleted: () => ref
+                                .read(tasksProvider.notifier)
+                                .setGalleryFilter(
+                                  tasksState.galleryFilter
+                                      .copyWith(clearProvider: true),
+                                ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        ActionChip(
+                          label: const Text('重置筛选', style: TextStyle(fontSize: 11.5)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () =>
+                              ref.read(tasksProvider.notifier).resetGalleryFilter(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
 
               Expanded(
                 child: visibleTasks.isEmpty
@@ -823,7 +1193,38 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         hasAnyTasks: visibleAllTasks.isNotEmpty,
                         onOpenPresets: () => _openSettings(openPresets: true),
                       )
-                    : ListView.builder(
+                    : tasksState.masonryView
+                        ? MasonryGalleryView(
+                            tasks: visibleTasks,
+                            filter: tasksState.galleryFilter,
+                            selectionMode: _selectionMode,
+                            selectedTaskIds: _selectedTaskIds,
+                            onTapImage: (entry, allEntries, flatIndex) {
+                              if (_selectionMode) {
+                                _toggleSelectTask(entry.task.id);
+                                return;
+                              }
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => LightboxScreen(
+                                    imageIds: allEntries
+                                        .map((e) => e.imageId)
+                                        .toList(),
+                                    initialIndex: flatIndex,
+                                    title: entry.task.prompt,
+                                    compareCandidates:
+                                        LightboxScreen.candidatesForTask(
+                                      entry.task,
+                                      excludeImageId: entry.imageId,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                            onLongPressImage: (entry) =>
+                                _showMasonryImageActions(entry, visibleTasks),
+                          )
+                        : ListView.builder(
                         padding: const EdgeInsets.only(bottom: 12),
                         itemCount: visibleTasks.length,
                         itemBuilder: (_, idx) {

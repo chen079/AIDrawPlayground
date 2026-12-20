@@ -2,13 +2,21 @@ package com.chen079.ai_draw_playground
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -16,21 +24,27 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 /**
  * 原生 Android 桥接：
- * 1. 在 AI 绘图任务运行期间持有 Partial WakeLock 与 WiFi Lock，配合 ForegroundService 防止切后台/息屏断联；
- * 2. 接收系统相册等应用通过 ACTION_SEND / ACTION_SEND_MULTIPLE 分享的单张或多张图片，直接导入为参考图。
+ * 1. Partial WakeLock + WiFi Lock 配合 ForegroundService 防后台/息屏断联；
+ * 2. 接收 ACTION_SEND / ACTION_SEND_MULTIPLE 分享的单张/多张/多相册图片并解析所属相册名称；
+ * 3. MediaStore 本机相册浏览与整册导入（支持一次勾选多个相册按相册名自动分库）；
+ * 4. FileProvider 图片剪贴板复制。
  */
 class MainActivity : FlutterActivity() {
     private val lockChannelName = "com.chen079.ai_draw_playground/network_lock"
     private val shareChannelName = "com.chen079.ai_draw_playground/share_intent"
     private val clipboardChannelName = "com.chen079.ai_draw_playground/clipboard"
+    private val albumsChannelName = "com.chen079.ai_draw_playground/gallery_albums"
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var shareChannel: MethodChannel? = null
-    private val pendingSharedPaths = mutableListOf<String>()
+    private val pendingSharedItems = mutableListOf<Map<String, String>>()
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,8 +84,8 @@ class MainActivity : FlutterActivity() {
             setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getInitialSharedImages" -> {
-                        val copy = pendingSharedPaths.toList()
-                        pendingSharedPaths.clear()
+                        val copy = pendingSharedItems.toList()
+                        pendingSharedItems.clear()
                         result.success(copy)
                     }
                     else -> result.notImplemented()
@@ -93,6 +107,208 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, albumsChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "listAlbums" -> {
+                        ioExecutor.execute {
+                            try {
+                                val albums = queryDeviceAlbums()
+                                mainHandler.post { result.success(albums) }
+                            } catch (e: Throwable) {
+                                mainHandler.post {
+                                    result.error("ALBUM_LIST_ERROR", e.message, null)
+                                }
+                            }
+                        }
+                    }
+                    "readAlbumImages" -> {
+                        val bucketIds = call.argument<List<String>>("bucketIds") ?: emptyList()
+                        ioExecutor.execute {
+                            try {
+                                val items = copyAlbumsToCache(bucketIds)
+                                mainHandler.post { result.success(items) }
+                            } catch (e: Throwable) {
+                                mainHandler.post {
+                                    result.error("ALBUM_READ_ERROR", e.message, null)
+                                }
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun queryDeviceAlbums(): List<Map<String, Any>> {
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.BUCKET_ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_MODIFIED
+        )
+        data class BucketAcc(
+            val bucketId: String,
+            val name: String,
+            var count: Int,
+            val firstImageId: Long
+        )
+        val buckets = LinkedHashMap<String, BucketAcc>()
+        val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+
+        contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            null,
+            null,
+            sortOrder
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+            val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+
+            while (cursor.moveToNext()) {
+                val imgId = cursor.getLong(idCol)
+                val bId = if (bucketIdCol >= 0) cursor.getString(bucketIdCol) ?: "default" else "default"
+                val bName = if (bucketNameCol >= 0) {
+                    cursor.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "未分类相册"
+                } else {
+                    "未分类相册"
+                }
+                val existing = buckets[bId]
+                if (existing == null) {
+                    buckets[bId] = BucketAcc(bId, bName, 1, imgId)
+                } else {
+                    existing.count += 1
+                }
+            }
+        }
+
+        val thumbDir = File(cacheDir, "album_thumbs").apply { if (!exists()) mkdirs() }
+        val resultList = mutableListOf<Map<String, Any>>()
+        for (acc in buckets.values) {
+            val coverPath = generateAlbumThumbnail(acc.bucketId, acc.firstImageId, thumbDir)
+            resultList.add(
+                mapOf(
+                    "bucketId" to acc.bucketId,
+                    "name" to acc.name,
+                    "count" to acc.count,
+                    "coverPath" to (coverPath ?: "")
+                )
+            )
+        }
+        return resultList
+    }
+
+    private fun generateAlbumThumbnail(bucketId: String, imageId: Long, thumbDir: File): String? {
+        val safeName = bucketId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val outFile = File(thumbDir, "thumb_$safeName.jpg")
+        return try {
+            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageId)
+            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    contentResolver.loadThumbnail(uri, Size(240, 240), null)
+                } catch (_: Throwable) {
+                    decodeSampledBitmap(uri, 240)
+                }
+            } else {
+                decodeSampledBitmap(uri, 240)
+            }
+            if (bmp != null) {
+                FileOutputStream(outFile).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                }
+                bmp.recycle()
+                outFile.absolutePath
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun decodeSampledBitmap(uri: Uri, targetPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > targetPx * 2 || bounds.outHeight / sample > targetPx * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
+    private fun copyAlbumsToCache(bucketIds: List<String>): List<Map<String, String>> {
+        if (bucketIds.isEmpty()) return emptyList()
+        val dir = File(cacheDir, "album_imports").apply { if (!exists()) mkdirs() }
+        val ts = System.currentTimeMillis()
+        val out = mutableListOf<Map<String, String>>()
+        val placeholders = bucketIds.joinToString(",") { "?" }
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.MIME_TYPE
+        )
+        var idx = 0
+        contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            "${MediaStore.Images.Media.BUCKET_ID} IN ($placeholders)",
+            bucketIds.toTypedArray(),
+            "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val albumCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+
+            while (cursor.moveToNext()) {
+                try {
+                    val imgId = cursor.getLong(idCol)
+                    val uri = ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        imgId
+                    )
+                    val albumName = if (albumCol >= 0) {
+                        cursor.getString(albumCol)?.takeIf { it.isNotBlank() } ?: "未分类相册"
+                    } else {
+                        "未分类相册"
+                    }
+                    val displayName = if (nameCol >= 0) {
+                        cursor.getString(nameCol)?.takeIf { it.isNotBlank() } ?: "image_$idx"
+                    } else {
+                        "image_$idx"
+                    }
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                    val ext = MimeTypeMap.getSingleton()
+                        .getExtensionFromMimeType(mime)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "png"
+                    val dest = File(dir, "alb_${ts}_${idx}.$ext")
+                    idx++
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dest).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (dest.exists() && dest.length() > 0L) {
+                        out.add(
+                            mapOf(
+                                "path" to dest.absolutePath,
+                                "albumName" to albumName,
+                                "displayName" to displayName
+                            )
+                        )
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return out
     }
 
     private fun copyImageFileToClipboard(sourcePath: String): Boolean {
@@ -153,21 +369,97 @@ class MainActivity : FlutterActivity() {
 
         if (uris.isEmpty()) return
 
-        val stagedPaths = copyUrisToCache(uris.toList())
-        if (stagedPaths.isEmpty()) return
+        val stagedItems = copyUrisToCache(uris.toList())
+        if (stagedItems.isEmpty()) return
 
         if (pushLive && shareChannel != null) {
-            shareChannel?.invokeMethod("onSharedImages", stagedPaths)
+            shareChannel?.invokeMethod("onSharedImages", stagedItems)
         } else {
-            pendingSharedPaths.addAll(stagedPaths)
+            pendingSharedItems.addAll(stagedItems)
         }
     }
 
-    private fun copyUrisToCache(uris: List<Uri>): List<String> {
+    private fun resolveUriMeta(uri: Uri, fallbackIndex: Int): Pair<String, String> {
+        var albumName = ""
+        var displayName = ""
+
+        // 1. 尝试直接从 MediaStore 列查询相册名与文件名
+        try {
+            val cols = mutableListOf(
+                MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+                OpenableColumns.DISPLAY_NAME
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cols.add(MediaStore.Images.Media.RELATIVE_PATH)
+            }
+            contentResolver.query(uri, cols.toTypedArray(), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val bIdx = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                    if (bIdx >= 0) {
+                        albumName = c.getString(bIdx)?.trim() ?: ""
+                    }
+                    val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nIdx >= 0) {
+                        displayName = c.getString(nIdx)?.trim() ?: ""
+                    }
+                    if (albumName.isBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val rIdx = c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                        if (rIdx >= 0) {
+                            val rel = c.getString(rIdx)?.trim()?.trimEnd('/') ?: ""
+                            if (rel.isNotEmpty()) {
+                                albumName = rel.substringAfterLast('/')
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 2. 如果未查到文件名，尝试用 OpenableColumns 单独查一次
+        if (displayName.isBlank()) {
+            try {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) displayName = c.getString(idx)?.trim() ?: ""
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 3. 如果依然未解析出相册名，尝试从 URI 路径父目录段提取（兼容文件管理器 / 部分 ROM 相册 URI）
+        if (albumName.isBlank()) {
+            try {
+                val decoded = Uri.decode(uri.path ?: "")
+                val parts = decoded.split('/').filter { it.isNotBlank() }
+                if (parts.size >= 2) {
+                    val parent = parts[parts.size - 2]
+                    val ignored = setOf(
+                        "external", "images", "media", "document", "raw",
+                        "root", "0", "emulated", "storage", "cache", "files"
+                    )
+                    if (parent.lowercase() !in ignored && !parent.all { it.isDigit() }) {
+                        albumName = parent.substringAfterLast(':')
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        if (displayName.isBlank()) {
+            displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
+                ?: "image_${fallbackIndex + 1}"
+        }
+        return Pair(albumName, displayName)
+    }
+
+    private fun copyUrisToCache(uris: List<Uri>): List<Map<String, String>> {
         val dir = File(cacheDir, "shared_imports").apply {
             if (!exists()) mkdirs()
         }
-        val outPaths = mutableListOf<String>()
+        val outItems = mutableListOf<Map<String, String>>()
         val ts = System.currentTimeMillis()
 
         uris.forEachIndexed { idx, uri ->
@@ -178,6 +470,7 @@ class MainActivity : FlutterActivity() {
                     .getExtensionFromMimeType(mime)
                     ?.takeIf { it.isNotBlank() }
                     ?: "png"
+                val (albumName, displayName) = resolveUriMeta(uri, idx)
                 val dest = File(dir, "share_${ts}_$idx.$ext")
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { output ->
@@ -185,13 +478,19 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 if (dest.exists() && dest.length() > 0L) {
-                    outPaths.add(dest.absolutePath)
+                    outItems.add(
+                        mapOf(
+                            "path" to dest.absolutePath,
+                            "albumName" to albumName,
+                            "displayName" to displayName
+                        )
+                    )
                 }
             } catch (_: Throwable) {
                 // 跳过单张不可读的图片，继续处理其余图片
             }
         }
-        return outPaths
+        return outItems
     }
 
     private fun acquireLocks(timeoutMs: Long) {
@@ -242,6 +541,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         releaseLocks()
+        ioExecutor.shutdown()
         super.onDestroy()
     }
 }

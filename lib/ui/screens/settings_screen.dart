@@ -13,6 +13,7 @@ import '../../domain/app_strings.dart';
 import '../../domain/config_link_parser.dart';
 import '../../domain/model_support.dart';
 import '../../domain/reference_presets.dart';
+import '../../domain/tag_autocomplete_engine.dart';
 import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
 import '../../models/cloud_sync_config.dart';
@@ -67,6 +68,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String? _agentTextProfileId;
   String? _agentImageProfileId;
   late int _agentMaxToolRounds;
+  late TagAutocompleteOptions _tagAutocomplete;
   late String _activeProfileId;
   bool _checkingUpdate = false;
 
@@ -147,6 +149,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _agentTextProfileId = s.agentTextProfileId;
     _agentImageProfileId = s.agentImageProfileId;
     _agentMaxToolRounds = s.agentMaxToolRounds;
+    _tagAutocomplete = s.tagAutocomplete;
     _activeProfileId = s.activeProfileId;
   }
 
@@ -186,6 +189,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         resolvedAgentText != s.agentTextProfileId ||
         resolvedAgentImg != s.agentImageProfileId ||
         _agentMaxToolRounds != s.agentMaxToolRounds ||
+        _tagAutocomplete.enabled != s.tagAutocomplete.enabled ||
+        _tagAutocomplete.replaceUnderscores != s.tagAutocomplete.replaceUnderscores ||
+        _tagAutocomplete.appendComma != s.tagAutocomplete.appendComma ||
+        _tagAutocomplete.escapeParentheses != s.tagAutocomplete.escapeParentheses ||
+        _tagAutocomplete.searchByAlias != s.tagAutocomplete.searchByAlias ||
+        _tagAutocomplete.searchByTranslation != s.tagAutocomplete.searchByTranslation ||
+        _tagAutocomplete.frequencySort != s.tagAutocomplete.frequencySort ||
+        _tagAutocomplete.maxResults != s.tagAutocomplete.maxResults ||
         resolvedActive != s.activeProfileId;
   }
 
@@ -237,6 +248,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             agentImageProfileId: resolvedAgentImg,
             clearAgentImageProfile: resolvedAgentImg == null,
             agentMaxToolRounds: _agentMaxToolRounds,
+            tagAutocomplete: _tagAutocomplete,
           ),
         );
     await _refreshDiagnostics();
@@ -355,7 +367,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final release = await ref.read(appUpdateServiceProvider).checkForUpdate();
       if (!mounted) return;
       if (release == null) {
-        AppToast.success(context, '当前已是最新版本 (v1.4.2)');
+        AppToast.success(context, '当前已是最新版本 (v1.5.0)');
         return;
       }
       await showDialog(
@@ -1385,6 +1397,166 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 value: _imagePromptHints,
                 onChanged: (v) => setState(() => _imagePromptHints = v),
               ),
+              const Divider(height: 18),
+              Text(
+                str.isEnglish
+                    ? 'Prompt Tag Autocomplete (TagComplete)'
+                    : '提示词自动补全（TagComplete / Danbooru 词库）',
+                style: Theme.of(context)
+                    .textTheme
+                    .labelLarge
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(str.isEnglish ? 'Enable tag autocomplete' : '开启提示词自动补全'),
+                subtitle: Text(
+                  str.isEnglish
+                      ? 'Built-in 140k+ Danbooru tags, aliases, quality tags, chants (<c:) & zh translations'
+                      : '内置 14 万+ Danbooru 标签、别名、质量词、咒语 (<c:) 与中文翻译检索，支持 * 模糊匹配',
+                ),
+                value: _tagAutocomplete.enabled,
+                onChanged: (v) => setState(
+                  () => _tagAutocomplete = _tagAutocomplete.copyWith(enabled: v),
+                ),
+              ),
+              if (_tagAutocomplete.enabled) ...[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(str.isEnglish
+                      ? 'Replace underscores with spaces'
+                      : '插入时下划线转为空格'),
+                  value: _tagAutocomplete.replaceUnderscores,
+                  onChanged: (v) => setState(
+                    () => _tagAutocomplete =
+                        _tagAutocomplete.copyWith(replaceUnderscores: v),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(str.isEnglish
+                      ? 'Append comma automatically'
+                      : '插入后自动追加逗号与空格'),
+                  value: _tagAutocomplete.appendComma,
+                  onChanged: (v) => setState(
+                    () => _tagAutocomplete =
+                        _tagAutocomplete.copyWith(appendComma: v),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(str.isEnglish
+                      ? 'Escape parentheses'
+                      : '自动转义圆括号 ( )'),
+                  value: _tagAutocomplete.escapeParentheses,
+                  onChanged: (v) => setState(
+                    () => _tagAutocomplete =
+                        _tagAutocomplete.copyWith(escapeParentheses: v),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(str.isEnglish
+                      ? 'Search aliases & translations'
+                      : '检索标签别名与中文翻译'),
+                  value: _tagAutocomplete.searchByAlias &&
+                      _tagAutocomplete.searchByTranslation,
+                  onChanged: (v) => setState(
+                    () => _tagAutocomplete = _tagAutocomplete.copyWith(
+                      searchByAlias: v,
+                      searchByTranslation: v,
+                    ),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(str.isEnglish
+                      ? 'Prioritize frequent tags'
+                      : '常用词优先排序 (✨)'),
+                  value: _tagAutocomplete.frequencySort,
+                  onChanged: (v) => setState(
+                    () => _tagAutocomplete =
+                        _tagAutocomplete.copyWith(frequencySort: v),
+                  ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await FilePicker.pickFile(
+                          type: FileType.custom,
+                          allowedExtensions: const ['csv', 'txt'],
+                        );
+                        final path = picked?.path;
+                        if (path == null || !context.mounted) return;
+                        try {
+                          final content = await File(path).readAsString();
+                          final count = await ref
+                              .read(tagAutocompleteServiceProvider)
+                              .importCustomTagsCsv(content);
+                          if (context.mounted) {
+                            AppToast.success(context, '已导入 $count 条自定义扩展标签');
+                          }
+                        } catch (e) {
+                          if (context.mounted) AppToast.error(context, '导入失败：$e');
+                        }
+                      },
+                      icon: const Icon(Icons.upload_file_outlined, size: 16),
+                      label: const Text('导入自定义标签 CSV',
+                          maxLines: 1, softWrap: false),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await FilePicker.pickFile(
+                          type: FileType.custom,
+                          allowedExtensions: const ['csv', 'txt'],
+                        );
+                        final path = picked?.path;
+                        if (path == null || !context.mounted) return;
+                        try {
+                          final content = await File(path).readAsString();
+                          final count = await ref
+                              .read(tagAutocompleteServiceProvider)
+                              .importCustomTranslationsCsv(content);
+                          if (context.mounted) {
+                            AppToast.success(context, '已导入 $count 条翻译映射');
+                          }
+                        } catch (e) {
+                          if (context.mounted) AppToast.error(context, '导入失败：$e');
+                        }
+                      },
+                      icon: const Icon(Icons.translate_rounded, size: 16),
+                      label: const Text('导入翻译 CSV',
+                          maxLines: 1, softWrap: false),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final ok = await ConfirmDialog.show(
+                          context,
+                          title: '重置常用词统计',
+                          content: '确定清空已记录的常用标签频率排序数据吗？',
+                          confirmLabel: '重置',
+                          destructive: true,
+                        );
+                        if (ok && context.mounted) {
+                          await ref
+                              .read(tagAutocompleteServiceProvider)
+                              .resetUsageCounts();
+                          if (context.mounted) AppToast.success(context, '已重置常用词排序');
+                        }
+                      },
+                      icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                      label: const Text('重置常用词',
+                          maxLines: 1, softWrap: false),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ],
+              const Divider(height: 18),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(str.autoAddToCollection),
@@ -1705,7 +1877,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.4.2 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.5.0 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -1749,7 +1921,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.4.2',
+                  applicationVersion: '1.5.0',
                 ),
               ),
             ],

@@ -9,14 +9,19 @@ import '../../domain/model_catalog.dart';
 import '../../domain/model_support.dart';
 import '../../domain/prompt_mentions.dart';
 import '../../domain/size_utils.dart';
+import '../../domain/tag_autocomplete_engine.dart';
 import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
+import '../../models/reference_asset.dart';
 import '../../models/task_models.dart';
 import '../../services/image_clipboard_service.dart';
+import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../screens/comment_editor_screen.dart';
 import '../screens/mask_editor_screen.dart';
+import '../screens/outpaint_editor_screen.dart';
+import '../screens/reference_assets_sheet.dart';
 import '../screens/settings_screen.dart';
 import '../screens/sketch_board_screen.dart';
 import '../theme/app_theme.dart';
@@ -38,11 +43,48 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   final ImagePicker _picker = ImagePicker();
   bool _submitting = false;
   AtImageQuery? _activeAtQuery;
+  ActiveTagQuery? _activeTagQuery;
+  List<TagSuggestion> _tagSuggestions = const [];
+  bool _tagLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _promptCtrl.addListener(_updateAtMentionQuery);
+    _promptCtrl.addListener(_onPromptCursorOrTextChanged);
+    _promptFocus.addListener(_onPromptFocusChanged);
+  }
+
+  void _onPromptFocusChanged() {
+    if (_promptFocus.hasFocus) {
+      final opts = ref.read(settingsProvider).tagAutocomplete;
+      if (opts.enabled && !ref.read(tagAutocompleteServiceProvider).isLoaded) {
+        _ensureTagEngineLoaded();
+      }
+    } else if (_tagSuggestions.isNotEmpty) {
+      setState(() {
+        _activeTagQuery = null;
+        _tagSuggestions = const [];
+      });
+    }
+  }
+
+  Future<void> _ensureTagEngineLoaded() async {
+    if (_tagLoading) return;
+    _tagLoading = true;
+    try {
+      await ref.read(tagAutocompleteServiceProvider).ensureLoaded();
+      if (mounted) {
+        _updateTagSuggestions();
+      }
+    } catch (_) {
+    } finally {
+      _tagLoading = false;
+    }
+  }
+
+  void _onPromptCursorOrTextChanged() {
+    _updateAtMentionQuery();
+    _updateTagSuggestions();
   }
 
   void _updateAtMentionQuery() {
@@ -55,6 +97,81 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     if (next?.start != _activeAtQuery?.start || next?.query != _activeAtQuery?.query) {
       setState(() => _activeAtQuery = next);
     }
+  }
+
+  void _updateTagSuggestions() {
+    final opts = ref.read(settingsProvider).tagAutocomplete;
+    if (!opts.enabled || !_promptFocus.hasFocus || _activeAtQuery != null) {
+      if (_tagSuggestions.isNotEmpty || _activeTagQuery != null) {
+        setState(() {
+          _activeTagQuery = null;
+          _tagSuggestions = const [];
+        });
+      }
+      return;
+    }
+    final sel = _promptCtrl.selection;
+    final cursor = sel.isValid && sel.isCollapsed ? sel.baseOffset : -1;
+    if (cursor <= 0) {
+      if (_tagSuggestions.isNotEmpty || _activeTagQuery != null) {
+        setState(() {
+          _activeTagQuery = null;
+          _tagSuggestions = const [];
+        });
+      }
+      return;
+    }
+    final query = TagAutocompleteEngine.extractQueryAtCursor(
+      _promptCtrl.text,
+      cursor,
+      minQueryLength: opts.minQueryLength,
+    );
+    if (query == null) {
+      if (_tagSuggestions.isNotEmpty || _activeTagQuery != null) {
+        setState(() {
+          _activeTagQuery = null;
+          _tagSuggestions = const [];
+        });
+      }
+      return;
+    }
+    final svc = ref.read(tagAutocompleteServiceProvider);
+    if (!svc.isLoaded) {
+      _ensureTagEngineLoaded();
+      return;
+    }
+    final results = svc.search(
+      query,
+      fullPrompt: _promptCtrl.text,
+      options: opts,
+    );
+    setState(() {
+      _activeTagQuery = query;
+      _tagSuggestions = results;
+    });
+  }
+
+  void _applyTagSuggestion(TagSuggestion suggestion) {
+    final query = _activeTagQuery;
+    if (query == null) return;
+    final opts = ref.read(settingsProvider).tagAutocomplete;
+    final applied = TagAutocompleteEngine.applySuggestion(
+      text: _promptCtrl.text,
+      query: query,
+      suggestion: suggestion,
+      options: opts,
+    );
+    _promptCtrl.value = TextEditingValue(
+      text: applied.text,
+      selection: TextSelection.collapsed(offset: applied.cursor),
+    );
+    ref.read(composerProvider.notifier).setPrompt(applied.text);
+    ref.read(tagAutocompleteServiceProvider).recordUse(suggestion);
+    setState(() {
+      _activeTagQuery = null;
+      _tagSuggestions = const [];
+    });
+    _promptFocus.requestFocus();
   }
 
   void _insertAtMention(int imageIndex) {
@@ -81,7 +198,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
 
   @override
   void dispose() {
-    _promptCtrl.removeListener(_updateAtMentionQuery);
+    _promptCtrl.removeListener(_onPromptCursorOrTextChanged);
+    _promptFocus.removeListener(_onPromptFocusChanged);
     _promptCtrl.dispose();
     _promptFocus.dispose();
     super.dispose();
@@ -253,6 +371,39 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     }
   }
 
+  Future<void> _openOutpaintEditor(InputImageDraft draft) async {
+    final res = await Navigator.of(context).push<OutpaintExportResult>(
+      MaterialPageRoute(
+        builder: (_) => OutpaintEditorScreen(baseImageBytes: draft.bytes),
+      ),
+    );
+    if (res != null && mounted) {
+      ref.read(composerProvider.notifier).updateInputImage(
+            draft.copyWith(
+              bytes: res.expandedImagePng,
+              mimeType: 'image/png',
+              maskPngBytes: res.maskPng,
+            ),
+          );
+      if (res.suggestedAspectRatio != null) {
+        final cur = ref.read(composerProvider).params;
+        ref.read(composerProvider.notifier).updateParams(
+              cur.copyWith(aspectRatio: res.suggestedAspectRatio),
+            );
+      }
+      if (ref.read(composerProvider).prompt.trim().isEmpty) {
+        ref.read(composerProvider.notifier).setPrompt(
+              '自然无缝地向外扩展画面边缘，保持原图风格、光影与透视完全一致',
+            );
+      }
+      AppToast.success(
+        context,
+        '已应用扩图画布与遮罩 (${res.width}×${res.height})',
+        icon: Icons.open_in_full_rounded,
+      );
+    }
+  }
+
   Future<void> _handleReferenceTap(InputImageDraft draft, int index) async {
     final action = ref.read(settingsProvider).referenceImageEditAction;
     switch (action) {
@@ -282,6 +433,62 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               onTap: () {
                 Navigator.of(ctx).pop();
                 _insertAtMention(index);
+              },
+            ),
+            ListTile(
+              leading: Icon(draft.role.icon),
+              title: Text('设置参考角色分工（当前：${draft.role.labelZh}）'),
+              subtitle: Text(
+                draft.roleNote != null && draft.roleNote!.isNotEmpty
+                    ? draft.roleNote!
+                    : '指定此图作为主体、画风、场景、构图或配色参考',
+              ),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final picked = await ReferenceAssetsSheet.showRolePickerDialog(
+                  context,
+                  currentRole: draft.role,
+                  currentNote: draft.roleNote,
+                );
+                if (picked != null && mounted) {
+                  ref.read(composerProvider.notifier).updateInputImage(
+                        draft.copyWith(
+                          role: picked.role,
+                          roleNote: picked.note,
+                          clearRoleNote: picked.note == null,
+                        ),
+                      );
+                  AppToast.success(context, '已设为「${picked.role.labelZh}」');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.open_in_full_rounded),
+              title: const Text('可视化扩图 (Outpaint)'),
+              subtitle: const Text('向外扩展画幅边缘并自动生成无缝重绘遮罩'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                await _openOutpaintEditor(draft);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.collections_bookmark_outlined),
+              title: const Text('存入角色 / 风格资产库'),
+              subtitle: const Text('保存以便多轮创作一键挂载，免重复选图与上传'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final saved = await ReferenceAssetsSheet.showSaveAssetDialog(
+                  context,
+                  ref,
+                  bytes: draft.bytes,
+                  mimeType: draft.mimeType,
+                  initialRole: draft.role,
+                  initialNote: draft.roleNote,
+                  suggestedName: draft.sourceLibraryName ?? '参考图 ${index + 1}',
+                );
+                if (saved != null && mounted) {
+                  AppToast.success(context, '已存入资产库：${saved.name}');
+                }
               },
             ),
             ListTile(
@@ -1208,7 +1415,13 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   Widget build(BuildContext context) {
     final composer = ref.watch(composerProvider);
     final settings = ref.watch(settingsProvider);
+    final assetsState = ref.watch(referenceAssetsProvider);
     final batchProgress = ref.watch(tasksProvider.select((s) => s.batchProgress));
+    final eligibleAutoSaveLibs = composer.referencedLibraryIds
+        .map(assetsState.libraryById)
+        .whereType<AssetLibrary>()
+        .where((lib) => lib.autoSaveGenerated)
+        .toList();
     final str = AppStrings.of(context, settings.language);
     final profile = (composer.tempProfileId != null
             ? settings.profileById(composer.tempProfileId)
@@ -1364,6 +1577,63 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ),
               ],
 
+              // 自动存入资产库目标选择器（引用开启了「自动存入」的资产库时显示；多库同时开启时可任选存哪几个）
+              if (eligibleAutoSaveLibs.isNotEmpty) ...[
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.auto_mode_rounded, size: 14),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              eligibleAutoSaveLibs.length > 1
+                                  ? '成图自动存入目标库（可任选一个或多个）：'
+                                  : '成图将自动存入资产库（点击可本次跳过）：',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final lib in eligibleAutoSaveLibs)
+                            FilterChip(
+                              label: Text(
+                                lib.name,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              selected: !composer.excludedAutoSaveLibraryIds
+                                  .contains(lib.id),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onSelected: (_) => ref
+                                  .read(composerProvider.notifier)
+                                  .toggleAutoSaveLibrary(lib.id),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               // 参考图横向条
               if (composer.inputImages.isNotEmpty) ...[
                 SizedBox(
@@ -1408,25 +1678,32 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                                 ),
                               ),
                             ),
-                            if (item.maskPngBytes != null ||
+                            if (item.role != ReferenceImageRole.general ||
+                                item.maskPngBytes != null ||
                                 item.markupPngBytes != null ||
                                 item.comments.isNotEmpty)
                               Positioned(
                                 bottom: 3,
                                 left: 3,
+                                right: 3,
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 4, vertical: 1),
                                   decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.8),
+                                    color: Colors.black.withValues(alpha: 0.82),
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: Text(
                                     [
+                                      if (item.role != ReferenceImageRole.general)
+                                        item.role.shortLabelZh,
                                       if (item.maskPngBytes != null) '遮罩',
                                       if (item.markupPngBytes != null) '画板',
-                                      if (item.comments.isNotEmpty) '评${item.comments.length}',
+                                      if (item.comments.isNotEmpty)
+                                        '评${item.comments.length}',
                                     ].join('/'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                         color: Colors.white, fontSize: 9),
                                   ),
@@ -1501,7 +1778,9 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                PromptImageMentions.labelFor(imgIdx),
+                                draft.role != ReferenceImageRole.general
+                                    ? '${PromptImageMentions.labelFor(imgIdx)} · ${draft.role.shortLabelZh}'
+                                    : PromptImageMentions.labelFor(imgIdx),
                                 style: const TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
@@ -1516,6 +1795,140 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ),
               ],
 
+              // 提示词自动补全候选列表（参考 a1111-sd-webui-tagcomplete：分类着色、别名跳转、中文翻译、热度与常用排序）
+              if (matchingMentionIndices.isEmpty && _tagSuggestions.isNotEmpty) ...[
+                Container(
+                  constraints: const BoxConstraints(maxHeight: 168),
+                  margin: const EdgeInsets.only(bottom: 6),
+                  decoration: BoxDecoration(
+                    color: theme.cardColor,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 4, 4, 2),
+                        child: Row(
+                          children: [
+                            Text(
+                              _activeTagQuery?.isChantTrigger == true
+                                  ? '咒语补全 (${_tagSuggestions.length})'
+                                  : 'Tag 补全 (${_tagSuggestions.length}) · 输入 * 可模糊匹配',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontSize: 10.5,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const Spacer(),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => setState(() {
+                                _activeTagQuery = null;
+                                _tagSuggestions = const [];
+                              }),
+                              child: const Padding(
+                                padding: EdgeInsets.all(4),
+                                child: Icon(Icons.close_rounded, size: 14),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Flexible(
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          padding: EdgeInsets.zero,
+                          itemCount: _tagSuggestions.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (_, idx) {
+                            final item = _tagSuggestions[idx];
+                            final tagColor = TagAutocompleteEngine.colorForCategory(
+                              item.entry.category,
+                              theme.brightness,
+                            );
+                            final mainLabel = item.matchedAlias != null
+                                ? '${item.matchedAlias} ➝ ${item.entry.name}'
+                                : item.entry.name;
+                            final metaText = item.entry.count > 0
+                                ? TagAutocompleteEngine.formatCount(item.entry.count)
+                                : (item.entry.meta ?? '');
+
+                            return InkWell(
+                              onTap: () => _applyTagSuggestion(item),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: RichText(
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        text: TextSpan(
+                                          children: [
+                                            TextSpan(
+                                              text: mainLabel,
+                                              style: TextStyle(
+                                                color: tagColor,
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            if (item.translation != null &&
+                                                item.translation!.isNotEmpty)
+                                              TextSpan(
+                                                text: '  [${item.translation}]',
+                                                style: TextStyle(
+                                                  color: theme
+                                                      .colorScheme.onSurfaceVariant,
+                                                  fontSize: 11.5,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    if (item.isFrequent)
+                                      const Padding(
+                                        padding: EdgeInsets.only(left: 4),
+                                        child: Text('✨',
+                                            style: TextStyle(fontSize: 11)),
+                                      ),
+                                    if (item.alreadyInPrompt)
+                                      const Padding(
+                                        padding: EdgeInsets.only(left: 4),
+                                        child: Text('🔁',
+                                            style: TextStyle(fontSize: 11)),
+                                      ),
+                                    if (metaText.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 8),
+                                        child: Text(
+                                          metaText,
+                                          style: TextStyle(
+                                            color:
+                                                theme.colorScheme.onSurfaceVariant,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               // 提示词输入区
               TextField(
                 controller: _promptCtrl,
@@ -1524,7 +1937,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 maxLines: 5,
                 onChanged: (v) {
                   ref.read(composerProvider.notifier).setPrompt(v);
-                  _updateAtMentionQuery();
+                  _onPromptCursorOrTextChanged();
                 },
                 decoration: InputDecoration(
                   hintText: settings.batchPromptEnabled
@@ -1545,6 +1958,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                         ? 'Add reference image, URL, sketch or history'
                         : '添加参考图、链接、草图或历史提示词',
                     onSelected: (val) {
+                      if (val == 'assets') ReferenceAssetsSheet.show(context);
                       if (val == 'gallery') _pickImages(ImageSource.gallery);
                       if (val == 'camera') _pickImages(ImageSource.camera);
                       if (val == 'url') _openAddImageUrlsDialog();
@@ -1552,6 +1966,16 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                       if (val == 'history') _openPromptHistorySheet();
                     },
                     itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'assets',
+                        child: ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.collections_bookmark_outlined),
+                          title: Text(str.isEnglish
+                              ? 'Character & Style Assets'
+                              : '角色与风格资产库'),
+                        ),
+                      ),
                       PopupMenuItem(
                         value: 'gallery',
                         child: ListTile(
@@ -1604,7 +2028,35 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                       child: const Icon(Icons.add_rounded, size: 20),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
+
+                  // 快捷入口：角色与风格资产库
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => ReferenceAssetsSheet.show(context),
+                    child: Tooltip(
+                      message: str.isEnglish ? 'Asset Libraries' : '角色与风格资产库',
+                      child: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: theme.dividerColor),
+                        ),
+                        child: Badge(
+                          isLabelVisible: assetsState.libraries.isNotEmpty,
+                          label: Text('${assetsState.libraries.length}'),
+                          offset: const Offset(-4, 4),
+                          child: const Icon(
+                            Icons.collections_bookmark_outlined,
+                            size: 19,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
 
                   // 统一参数设置下拉按钮（展示当前模型与关键参数摘要，点击展开全部参数菜单）
                   Expanded(

@@ -1,0 +1,2090 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../../domain/image_utils.dart';
+import '../../models/reference_asset.dart';
+import '../../models/task_models.dart';
+import '../../services/gallery_album_service.dart';
+import '../../state/reference_assets_controller.dart';
+import '../../state/services_provider.dart';
+import '../widgets/app_toast.dart';
+import '../widgets/confirm_dialog.dart';
+import '../widgets/stored_image_view.dart';
+
+/// 角色与风格资产库（支持整册相册导入、分享多相册自动分库、库内挑选参考资产子集、单库“自动存入生成图”开关）
+class ReferenceAssetsSheet extends ConsumerStatefulWidget {
+  const ReferenceAssetsSheet({super.key});
+
+  static Future<void> show(BuildContext context) {
+    return showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.88,
+        minChildSize: 0.52,
+        maxChildSize: 0.96,
+        builder: (_, sc) => _ReferenceAssetsSheetBody(scrollController: sc),
+      ),
+    );
+  }
+
+  /// 通用「存入角色/风格资产库」弹窗：支持选已有库或直接新建库
+  static Future<ReferenceAssetItem?> showSaveAssetDialog(
+    BuildContext context,
+    WidgetRef ref, {
+    Uint8List? bytes,
+    String? storedImageId,
+    String mimeType = 'image/png',
+    ReferenceImageRole initialRole = ReferenceImageRole.general,
+    String? initialNote,
+    String suggestedName = '',
+  }) async {
+    if (!ref.read(referenceAssetsProvider).loaded) {
+      await ref.read(referenceAssetsProvider.notifier).load();
+    }
+    if (!context.mounted) return null;
+    final libs = ref.read(referenceAssetsProvider).libraries;
+    final nameCtrl = TextEditingController(
+      text: suggestedName.trim().isNotEmpty ? suggestedName.trim() : '参考资产',
+    );
+    final newLibCtrl = TextEditingController();
+    final noteCtrl = TextEditingController(text: initialNote ?? '');
+    String? selectedLibId = libs.isNotEmpty ? libs.first.id : '__new__';
+    var role = initialRole;
+    var pinAsRef = true;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('存入角色 / 风格资产库'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '目标资产库',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .labelMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedLibId,
+                  isExpanded: true,
+                  items: [
+                    for (final lib in libs)
+                      DropdownMenuItem(
+                        value: lib.id,
+                        child: Text(
+                          '${lib.name} (${lib.defaultRole.shortLabelZh})',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    const DropdownMenuItem(
+                      value: '__new__',
+                      child: Text('+ 新建资产库…'),
+                    ),
+                  ],
+                  onChanged: (v) => setState(() => selectedLibId = v),
+                ),
+                if (selectedLibId == '__new__') ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: newLibCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '新资产库名称',
+                      hintText: '如：主角A / 赛博水彩画风',
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '图片名称',
+                    hintText: '如：正面立绘 / 夜景光影',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '参考角色分工',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .labelMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final r in ReferenceImageRole.values)
+                      ChoiceChip(
+                        avatar: Icon(r.icon, size: 15),
+                        label: Text(r.shortLabelZh,
+                            style: const TextStyle(fontSize: 12)),
+                        selected: role == r,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => setState(() => role = r),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('勾选为参考资产'),
+                  subtitle: const Text('引用该库时自动附带此图'),
+                  value: pinAsRef,
+                  onChanged: (v) => setState(() => pinAsRef = v),
+                ),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: '可选角色补充说明',
+                    hintText: '如：保持蓝色长发与服装细节',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final name = nameCtrl.text.trim();
+    final newLibName = newLibCtrl.text.trim();
+    final note = noteCtrl.text.trim();
+    nameCtrl.dispose();
+    newLibCtrl.dispose();
+    noteCtrl.dispose();
+    if (confirmed != true) return null;
+
+    final notifier = ref.read(referenceAssetsProvider.notifier);
+    String targetLibId;
+    if (selectedLibId == '__new__' || selectedLibId == null) {
+      final createdLib = await notifier.createLibrary(
+        name: newLibName.isEmpty ? '默认资产库' : newLibName,
+        defaultRole: role,
+      );
+      targetLibId = createdLib.id;
+    } else {
+      targetLibId = selectedLibId!;
+    }
+
+    if (storedImageId != null && storedImageId.isNotEmpty) {
+      return notifier.addAssetFromStoredImageId(
+        imageId: storedImageId,
+        libraryId: targetLibId,
+        name: name.isEmpty ? '参考资产' : name,
+        mimeType: mimeType,
+        role: role,
+        note: note.isEmpty ? null : note,
+        selectedAsReference: pinAsRef,
+      );
+    }
+    if (bytes != null) {
+      return notifier.addAssetFromBytes(
+        bytes: bytes,
+        libraryId: targetLibId,
+        name: name.isEmpty ? '参考资产' : name,
+        mimeType: mimeType,
+        role: role,
+        note: note.isEmpty ? null : note,
+        selectedAsReference: pinAsRef,
+      );
+    }
+    return null;
+  }
+
+  /// 将当前 Composer 参考图列表保存为一个可一键复用的套组
+  static Future<ReferenceAssetPack?> showSavePackFromDraftsDialog(
+    BuildContext context,
+    WidgetRef ref,
+    List<InputImageDraft> drafts,
+  ) async {
+    if (drafts.isEmpty) return null;
+    final nameCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    final suffixCtrl = TextEditingController();
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('存为风格套组 (${drafts.length} 张图)'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: '套组名称',
+                  hintText: '如：漫画主角 + 复古胶片风格',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: descCtrl,
+                decoration: const InputDecoration(
+                  labelText: '简介（可选）',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: suffixCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: '默认附加提示词后缀（可选）',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('保存套组'),
+          ),
+        ],
+      ),
+    );
+    final name = nameCtrl.text.trim();
+    final desc = descCtrl.text.trim();
+    final suffix = suffixCtrl.text.trim();
+    nameCtrl.dispose();
+    descCtrl.dispose();
+    suffixCtrl.dispose();
+
+    if (ok != true) return null;
+    return ref.read(referenceAssetsProvider.notifier).saveDraftsAsPack(
+          packName: name.isEmpty ? '参考套组' : name,
+          description: desc,
+          defaultPromptSuffix: suffix.isEmpty ? null : suffix,
+          drafts: drafts,
+        );
+  }
+
+  /// 选择单张参考图角色与备注的弹窗
+  static Future<({ReferenceImageRole role, String? note})?>
+      showRolePickerDialog(
+    BuildContext context, {
+    required ReferenceImageRole currentRole,
+    String? currentNote,
+  }) async {
+    var role = currentRole;
+    final noteCtrl = TextEditingController(text: currentNote ?? '');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('设置参考图角色'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '为参考图指定明确分工，发送时会自动生成结构化角色指令：',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 10),
+                for (final r in ReferenceImageRole.values)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => setState(() => role = r),
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: role == r
+                            ? Theme.of(ctx)
+                                .colorScheme
+                                .primary
+                                .withValues(alpha: 0.14)
+                            : Theme.of(ctx)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: role == r
+                              ? Theme.of(ctx).colorScheme.primary
+                              : Theme.of(ctx).dividerColor,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(r.icon, size: 18),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              r.labelZh,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (role == r)
+                            const Icon(Icons.check_rounded, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: '角色补充说明（可选）',
+                    hintText: '例如：只保留面部特征，服装自由发挥',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确定'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final note = noteCtrl.text.trim();
+    noteCtrl.dispose();
+    if (ok != true) return null;
+    return (role: role, note: note.isEmpty ? null : note);
+  }
+
+  @override
+  ConsumerState<ReferenceAssetsSheet> createState() =>
+      _ReferenceAssetsSheetState();
+}
+
+class _ReferenceAssetsSheetState extends ConsumerState<ReferenceAssetsSheet> {
+  @override
+  Widget build(BuildContext context) {
+    return _ReferenceAssetsSheetBody(scrollController: ScrollController());
+  }
+}
+
+class _ReferenceAssetsSheetBody extends ConsumerStatefulWidget {
+  final ScrollController scrollController;
+
+  const _ReferenceAssetsSheetBody({required this.scrollController});
+
+  @override
+  ConsumerState<_ReferenceAssetsSheetBody> createState() =>
+      _ReferenceAssetsSheetBodyState();
+}
+
+class _ReferenceAssetsSheetBodyState
+    extends ConsumerState<_ReferenceAssetsSheetBody> {
+  final ImagePicker _picker = ImagePicker();
+  int _tab = 0; // 0 = 角色/风格资产库, 1 = 组合套组
+  String? _openedLibraryId;
+  bool _onlyPinnedInDetail = false;
+  bool _importing = false;
+  String _search = '';
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (!ref.read(referenceAssetsProvider).loaded) {
+        ref.read(referenceAssetsProvider.notifier).load();
+      }
+    });
+  }
+
+  /// 整册相册导入（支持一次勾选一个或多个系统相册，自动按相册名称分库）
+  Future<void> _openAlbumMultiImportDialog() async {
+    if (!GalleryAlbumService.isSupported) {
+      await _importFromDirectory();
+      return;
+    }
+    setState(() => _importing = true);
+    List<DevicePhotoAlbum> albums;
+    try {
+      albums = await GalleryAlbumService.listAlbums();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _importing = false);
+        AppToast.error(context, '$e');
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _importing = false);
+
+    if (albums.isEmpty) {
+      AppToast.info(context, '未在本机相册中发现图片');
+      return;
+    }
+
+    final selectedBuckets = <String>{};
+    var defaultRole = ReferenceImageRole.subject;
+    var query = '';
+
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final filtered = query.trim().isEmpty
+              ? albums
+              : albums
+                  .where((a) =>
+                      a.name.toLowerCase().contains(query.trim().toLowerCase()))
+                  .toList();
+          final totalSelectedPhotos = albums
+              .where((a) => selectedBuckets.contains(a.bucketId))
+              .fold<int>(0, (sum, a) => sum + a.count);
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.82,
+            maxChildSize: 0.94,
+            builder: (_, sc) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '选择要整册导入的相册',
+                              style: Theme.of(ctx)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              '勾选多个相册将自动按相册名称分别建库',
+                              style: Theme.of(ctx)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    color: Theme.of(ctx)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          Navigator.of(ctx).pop(false);
+                          _importFromDirectory();
+                        },
+                        child: const Text('选文件夹', maxLines: 1, softWrap: false),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: TextField(
+                    onChanged: (v) => setModalState(() => query = v),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      prefixIcon: Icon(Icons.search_rounded, size: 18),
+                      hintText: '搜索相册名称…',
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 34,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    children: [
+                      const Center(
+                        child: Text('默认角色：', style: TextStyle(fontSize: 12)),
+                      ),
+                      for (final r in ReferenceImageRole.values) ...[
+                        ChoiceChip(
+                          avatar: Icon(r.icon, size: 14),
+                          label: Text(r.shortLabelZh,
+                              style: const TextStyle(fontSize: 12)),
+                          selected: defaultRole == r,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setModalState(() => defaultRole = r),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView.builder(
+                    controller: sc,
+                    itemCount: filtered.length,
+                    itemBuilder: (_, idx) {
+                      final alb = filtered[idx];
+                      final checked = selectedBuckets.contains(alb.bucketId);
+                      return CheckboxListTile(
+                        value: checked,
+                        onChanged: (v) => setModalState(() {
+                          if (v == true) {
+                            selectedBuckets.add(alb.bucketId);
+                          } else {
+                            selectedBuckets.remove(alb.bucketId);
+                          }
+                        }),
+                        secondary: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: alb.coverPath.isNotEmpty &&
+                                  File(alb.coverPath).existsSync()
+                              ? Image.file(
+                                  File(alb.coverPath),
+                                  width: 46,
+                                  height: 46,
+                                  fit: BoxFit.cover,
+                                )
+                              : Container(
+                                  width: 46,
+                                  height: 46,
+                                  color: Theme.of(ctx)
+                                      .colorScheme
+                                      .surfaceContainerHighest,
+                                  child: const Icon(Icons.photo_album_outlined),
+                                ),
+                        ),
+                        title: Text(
+                          alb.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text('${alb.count} 张图片'),
+                      );
+                    },
+                  ),
+                ),
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: selectedBuckets.isEmpty
+                            ? null
+                            : () => Navigator.of(ctx).pop(true),
+                        icon: const Icon(Icons.download_done_rounded, size: 18),
+                        label: Text(
+                          selectedBuckets.isEmpty
+                              ? '请勾选至少一个相册'
+                              : '导入 ${selectedBuckets.length} 个相册（约 $totalSelectedPhotos 张）',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    if (confirmed != true || selectedBuckets.isEmpty || !mounted) return;
+
+    setState(() => _importing = true);
+    try {
+      final items =
+          await GalleryAlbumService.readAlbumImages(selectedBuckets.toList());
+      final summary = await ref
+          .read(referenceAssetsProvider.notifier)
+          .importGroupedByAlbum(
+            items,
+            cleanupTempFiles: true,
+            defaultRole: defaultRole,
+          );
+      if (mounted) {
+        final dupMsg = summary.skippedDuplicates > 0
+            ? '，跳过 ${summary.skippedDuplicates} 张重复'
+            : '';
+        AppToast.success(
+          context,
+          '已按相册导入 ${summary.librariesAffected} 个库（共 ${summary.addedCount} 张$dupMsg）',
+        );
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(context, '导入相册失败：$e');
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  /// 从文件夹导入（兼容桌面/文件管理器目录，子文件夹自动分库）
+  Future<void> _importFromDirectory() async {
+    try {
+      final dirUri = await FilePicker.pickDirectory(
+        dialogTitle: '选择包含参考图的相册文件夹',
+      );
+      if (dirUri == null || !mounted) return;
+      final dirPath = dirUri.scheme == 'file' ? dirUri.toFilePath() : dirUri.path;
+      if (dirPath.trim().isEmpty) return;
+      setState(() => _importing = true);
+      final items = await GalleryAlbumService.scanDirectoryImages(dirPath);
+      if (items.isEmpty) {
+        if (mounted) AppToast.info(context, '所选文件夹内未找到图片文件');
+        return;
+      }
+      final summary = await ref
+          .read(referenceAssetsProvider.notifier)
+          .importGroupedByAlbum(items, cleanupTempFiles: false);
+      if (mounted) {
+        AppToast.success(
+          context,
+          '已导入 ${summary.librariesAffected} 个资产库（${summary.addedCount} 张图片）',
+        );
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(context, '读取文件夹失败：$e');
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  /// 向指定资产库内追加多张相册图片
+  Future<void> _importImagesIntoLibrary(AssetLibrary lib) async {
+    try {
+      final files = await _picker.pickMultiImage();
+      if (files.isEmpty || !mounted) return;
+      var added = 0;
+      for (final f in files) {
+        final bytes = await f.readAsBytes();
+        await ref.read(referenceAssetsProvider.notifier).addAssetFromBytes(
+              bytes: bytes,
+              libraryId: lib.id,
+              mimeType: ImageUtils.detectMimeFromBytes(bytes),
+              name: f.name.replaceAll(RegExp(r'\.[^.]+$'), ''),
+              role: lib.defaultRole,
+              selectedAsReference:
+                  ref.read(referenceAssetsProvider).selectedReferencesInLibrary(lib.id).isEmpty &&
+                      added == 0,
+            );
+        added++;
+      }
+      if (mounted) {
+        AppToast.success(context, '已向「${lib.name}」导入 $added 张图片');
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(context, '导入失败：$e');
+    }
+  }
+
+  /// 创建或编辑单个资产库的设置（含：默认角色、附加提示词、以及「引用时自动存入生成图」开关）
+  Future<void> _showLibrarySettingsDialog({AssetLibrary? existing}) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final noteCtrl = TextEditingController(text: existing?.roleNote ?? '');
+    final suffixCtrl =
+        TextEditingController(text: existing?.defaultPromptSuffix ?? '');
+    var role = existing?.defaultRole ?? ReferenceImageRole.subject;
+    var autoSave = existing?.autoSaveGenerated ?? false;
+
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(existing == null ? '新建角色 / 风格资产库' : '资产库设置'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  autofocus: existing == null,
+                  decoration: const InputDecoration(
+                    labelText: '资产库名称',
+                    hintText: '如：主角蕾姆 / 胶片水彩画风',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '默认参考角色分工',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .labelMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final r in ReferenceImageRole.values)
+                      ChoiceChip(
+                        avatar: Icon(r.icon, size: 15),
+                        label: Text(r.shortLabelZh,
+                            style: const TextStyle(fontSize: 12)),
+                        selected: role == r,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => setState(() => role = r),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    '自动存入生成图到此资产库',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: const Text(
+                    '只要本次绘图引用了本库参考图，成图将自动存入本库；同时引用多个开启此项的库时，可在输入框自由任选目标库。',
+                  ),
+                  value: autoSave,
+                  onChanged: (v) => setState(() => autoSave = v),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: '角色补充说明（可选）',
+                    hintText: '如：严格保持人物五官、发型和服装配色',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: suffixCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: '引用时附加提示词（可选）',
+                    hintText: '如：masterpiece, cinematic lighting',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (existing != null)
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop('delete'),
+                child: Text(
+                  '删除库',
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                ),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('cancel'),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop('save'),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final name = nameCtrl.text.trim();
+    final note = noteCtrl.text.trim();
+    final suffix = suffixCtrl.text.trim();
+    nameCtrl.dispose();
+    noteCtrl.dispose();
+    suffixCtrl.dispose();
+
+    if (!mounted || action == null || action == 'cancel') return;
+
+    if (action == 'delete' && existing != null) {
+      final ok = await ConfirmDialog.show(
+        context,
+        title: '删除资产库',
+        content: '确定删除资产库「${existing.name}」及其所有库内记录吗？（已生成任务中的图片不受影响）',
+        confirmLabel: '删除',
+        destructive: true,
+      );
+      if (ok && mounted) {
+        await ref
+            .read(referenceAssetsProvider.notifier)
+            .deleteLibrary(existing.id);
+        if (_openedLibraryId == existing.id) {
+          setState(() => _openedLibraryId = null);
+        }
+        if (mounted) AppToast.success(context, '已删除资产库');
+      }
+      return;
+    }
+
+    if (action == 'save') {
+      if (existing == null) {
+        final created = await ref
+            .read(referenceAssetsProvider.notifier)
+            .createLibrary(
+              name: name.isEmpty ? '未命名资产库' : name,
+              defaultRole: role,
+              roleNote: note.isEmpty ? null : note,
+              defaultPromptSuffix: suffix.isEmpty ? null : suffix,
+              autoSaveGenerated: autoSave,
+            );
+        if (mounted) {
+          AppToast.success(context, '已创建资产库「${created.name}」');
+        }
+      } else {
+        await ref.read(referenceAssetsProvider.notifier).updateLibrary(
+              existing.copyWith(
+                name: name.isEmpty ? existing.name : name,
+                defaultRole: role,
+                roleNote: note.isEmpty ? null : note,
+                clearRoleNote: note.isEmpty,
+                defaultPromptSuffix: suffix.isEmpty ? null : suffix,
+                clearPromptSuffix: suffix.isEmpty,
+                autoSaveGenerated: autoSave,
+              ),
+            );
+        if (mounted) AppToast.success(context, '已保存资产库设置');
+      }
+    }
+  }
+
+  /// 引用某个资产库（仅附带已勾选为「参考资产」的图片）
+  Future<void> _mountLibrary(AssetLibrary lib) async {
+    final refs = ref
+        .read(referenceAssetsProvider)
+        .selectedReferencesInLibrary(lib.id);
+    if (refs.isEmpty) {
+      setState(() => _openedLibraryId = lib.id);
+      AppToast.info(context, '请先在「${lib.name}」中勾选要作为参考资产的图片');
+      return;
+    }
+    final count = await ref
+        .read(referenceAssetsProvider.notifier)
+        .mountLibraryToComposer(lib);
+    if (mounted) {
+      final autoHint = lib.autoSaveGenerated ? ' · 成图自动存入' : '';
+      AppToast.success(
+        context,
+        '已引用「${lib.name}」的 $count 张参考图$autoHint',
+        icon: Icons.auto_awesome_motion_rounded,
+      );
+      Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _editSingleAsset(ReferenceAssetItem asset) async {
+    final nameCtrl = TextEditingController(text: asset.name);
+    final noteCtrl = TextEditingController(text: asset.note ?? '');
+    var role = asset.role;
+    var pinAsRef = asset.selectedAsReference;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('编辑单张资产'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: '名称'),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final r in ReferenceImageRole.values)
+                      ChoiceChip(
+                        avatar: Icon(r.icon, size: 15),
+                        label: Text(r.shortLabelZh,
+                            style: const TextStyle(fontSize: 12)),
+                        selected: role == r,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => setState(() => role = r),
+                      ),
+                  ],
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('勾选为参考资产'),
+                  value: pinAsRef,
+                  onChanged: (v) => setState(() => pinAsRef = v),
+                ),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: '角色补充说明（可选）'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final name = nameCtrl.text.trim();
+    final note = noteCtrl.text.trim();
+    nameCtrl.dispose();
+    noteCtrl.dispose();
+    if (ok == true) {
+      await ref.read(referenceAssetsProvider.notifier).updateAsset(
+            asset.copyWith(
+              name: name.isEmpty ? asset.name : name,
+              role: role,
+              selectedAsReference: pinAsRef,
+              note: note.isEmpty ? null : note,
+              clearNote: note.isEmpty,
+            ),
+          );
+      if (mounted) AppToast.success(context, '已保存资产信息');
+    }
+  }
+
+  Future<void> _createOrEditPack({ReferenceAssetPack? existing}) async {
+    final state = ref.read(referenceAssetsProvider);
+    if (state.assets.isEmpty) {
+      AppToast.info(context, '请先导入至少一张角色或风格资产');
+      return;
+    }
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final descCtrl = TextEditingController(text: existing?.description ?? '');
+    final suffixCtrl =
+        TextEditingController(text: existing?.defaultPromptSuffix ?? '');
+    final selectedIds = <String>{...(existing?.assetIds ?? const [])};
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(existing == null ? '新建组合套组' : '编辑组合套组'),
+          content: SizedBox(
+            width: 340,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: '套组名称'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: descCtrl,
+                    decoration: const InputDecoration(labelText: '简介（可选）'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: suffixCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: '附加提示词（可选）'),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '勾选包含的资产 (${selectedIds.length})',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .labelMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final a in state.assets)
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: selectedIds.contains(a.id),
+                      onChanged: (v) => setState(() {
+                        if (v == true) {
+                          selectedIds.add(a.id);
+                        } else {
+                          selectedIds.remove(a.id);
+                        }
+                      }),
+                      secondary: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: StoredImageView(
+                              imageId: a.imageId, fit: BoxFit.cover),
+                        ),
+                      ),
+                      title: Text(
+                        a.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${state.libraryById(a.libraryId)?.name ?? ''} · ${a.role.shortLabelZh}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: selectedIds.isEmpty
+                  ? null
+                  : () => Navigator.of(ctx).pop(true),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final name = nameCtrl.text.trim();
+    final desc = descCtrl.text.trim();
+    final suffix = suffixCtrl.text.trim();
+    nameCtrl.dispose();
+    descCtrl.dispose();
+    suffixCtrl.dispose();
+
+    if (ok == true && selectedIds.isNotEmpty) {
+      final pack = existing != null
+          ? existing.copyWith(
+              name: name.isEmpty ? existing.name : name,
+              description: desc,
+              assetIds: selectedIds.toList(),
+              defaultPromptSuffix: suffix.isEmpty ? null : suffix,
+              clearPromptSuffix: suffix.isEmpty,
+            )
+          : ReferenceAssetPack(
+              id: 'pack_${DateTime.now().millisecondsSinceEpoch}',
+              name: name.isEmpty ? '未命名套组' : name,
+              description: desc,
+              assetIds: selectedIds.toList(),
+              defaultPromptSuffix: suffix.isEmpty ? null : suffix,
+              createdAt: DateTime.now().millisecondsSinceEpoch,
+            );
+      await ref.read(referenceAssetsProvider.notifier).upsertPack(pack);
+      if (mounted) AppToast.success(context, '已保存套组「${pack.name}」');
+    }
+  }
+
+  /// 单个资产库详情视图：勾选哪些图作为参考资产、管理自动存入开关与一键引用
+  Widget _buildLibraryDetail(
+    BuildContext context,
+    ReferenceAssetsState state,
+    AssetLibrary lib,
+  ) {
+    final theme = Theme.of(context);
+    final allItems = state.assetsInLibrary(lib.id);
+    final pinnedItems =
+        allItems.where((a) => a.selectedAsReference).toList();
+    final visibleItems = _onlyPinnedInDetail ? pinnedItems : allItems;
+
+    return Column(
+      children: [
+        Center(
+          child: Container(
+            width: 38,
+            height: 4,
+            margin: const EdgeInsets.only(top: 10, bottom: 6),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 12, 6),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: '返回资产库列表',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: () => setState(() {
+                  _openedLibraryId = null;
+                  _onlyPinnedInDetail = false;
+                }),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            lib.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: theme.dividerColor),
+                          ),
+                          child: Text(
+                            lib.defaultRole.shortLabelZh,
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      '共 ${allItems.length} 张 · 已勾选参考 ${pinnedItems.length} 张${lib.autoSaveGenerated ? ' · 自动存入成图已开' : ''}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '添加图片到此库',
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                onPressed: () => _importImagesIntoLibrary(lib),
+              ),
+              IconButton(
+                tooltip: '资产库设置',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: () => _showLibrarySettingsDialog(existing: lib),
+              ),
+            ],
+          ),
+        ),
+
+        // 快捷筛选与勾选操作条
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: Text('全部 (${allItems.length})',
+                    style: const TextStyle(fontSize: 12)),
+                selected: !_onlyPinnedInDetail,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => setState(() => _onlyPinnedInDetail = false),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: Text('参考图 (${pinnedItems.length})',
+                    style: const TextStyle(fontSize: 12)),
+                selected: _onlyPinnedInDetail,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => setState(() => _onlyPinnedInDetail = true),
+              ),
+              const Spacer(),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: allItems.isEmpty
+                    ? null
+                    : () => ref
+                        .read(referenceAssetsProvider.notifier)
+                        .setLibraryReferenceSelection(
+                          lib.id,
+                          selectAll: pinnedItems.length < allItems.length,
+                        ),
+                child: Text(
+                  pinnedItems.length < allItems.length ? '全选参考' : '清空勾选',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        Expanded(
+          child: visibleItems.isEmpty
+              ? Center(
+                  child: Text(
+                    _onlyPinnedInDetail
+                        ? '尚未勾选任何参考资产，请切回「全部」点击图片勾选'
+                        : '该资产库暂无图片，点击右上角「+」导入图片',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              : GridView.builder(
+                  controller: widget.scrollController,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                    childAspectRatio: 0.88,
+                  ),
+                  itemCount: visibleItems.length,
+                  itemBuilder: (_, idx) {
+                    final asset = visibleItems[idx];
+                    final selected = asset.selectedAsReference;
+                    return GestureDetector(
+                      onTap: () => ref
+                          .read(referenceAssetsProvider.notifier)
+                          .toggleSelectedAsReference(asset.id),
+                      onLongPress: () => _showAssetContextMenu(asset),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: selected
+                                ? theme.colorScheme.primary
+                                : theme.dividerColor,
+                            width: selected ? 2.2 : 1,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            StoredImageView(
+                              imageId: asset.imageId,
+                              fit: BoxFit.cover,
+                            ),
+                            // 右上角参考勾选角标
+                            Positioned(
+                              top: 5,
+                              right: 5,
+                              child: Container(
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? theme.colorScheme.primary
+                                      : Colors.black.withValues(alpha: 0.55),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: selected
+                                    ? Icon(
+                                        Icons.check_rounded,
+                                        size: 14,
+                                        color: theme.colorScheme.onPrimary,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                            // 左下角标记（参考 / 自动存入成图）
+                            Positioned(
+                              bottom: 4,
+                              left: 4,
+                              right: 4,
+                              child: Row(
+                                children: [
+                                  if (selected)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 5, vertical: 1.5),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(alpha: 0.8),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: const Text(
+                                        '参考',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  if (asset.isGeneratedOutput) ...[
+                                    if (selected) const SizedBox(width: 4),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 5, vertical: 1.5),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(alpha: 0.72),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: const Text(
+                                        '成图',
+                                        style: TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 9.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+
+        // 底部固定引用栏
+        SafeArea(
+          top: false,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            decoration: BoxDecoration(
+              color: theme.cardColor,
+              border: Border(top: BorderSide(color: theme.dividerColor)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (lib.autoSaveGenerated)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.auto_mode_rounded, size: 13),
+                        const SizedBox(width: 4),
+                        Text(
+                          '已开启自动存入：引用本库生成的成图将自动归档到此库',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: pinnedItems.isEmpty
+                        ? null
+                        : () => _mountLibrary(lib),
+                    icon: const Icon(Icons.auto_awesome_motion_rounded, size: 17),
+                    label: Text(
+                      pinnedItems.isEmpty
+                          ? '点击上方图片勾选参考资产后即可引用'
+                          : '引用「${lib.name}」（附带已选 ${pinnedItems.length} 张参考图）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showAssetContextMenu(ReferenceAssetItem asset) async {
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add_photo_alternate_outlined),
+              title: const Text('仅挂载此单张到输入框'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final draft = await ref
+                    .read(referenceAssetsProvider.notifier)
+                    .toInputDraft(asset);
+                if (draft != null && mounted) {
+                  ref.read(composerProvider.notifier).addInputImage(draft);
+                  AppToast.success(context, '已挂载「${asset.name}」');
+                }
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                asset.selectedAsReference
+                    ? Icons.check_box_outlined
+                    : Icons.check_box_outline_blank_rounded,
+              ),
+              title: Text(asset.selectedAsReference ? '取消勾选为参考资产' : '勾选为参考资产'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                ref
+                    .read(referenceAssetsProvider.notifier)
+                    .toggleSelectedAsReference(asset.id);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('编辑名称、角色与备注'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _editSingleAsset(asset);
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                '从资产库移除',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final ok = await ConfirmDialog.show(
+                  context,
+                  title: '移除资产',
+                  content: '确定从该库移除「${asset.name}」吗？',
+                  confirmLabel: '移除',
+                  destructive: true,
+                );
+                if (ok && mounted) {
+                  await ref
+                      .read(referenceAssetsProvider.notifier)
+                      .deleteAsset(asset.id);
+                  if (mounted) AppToast.success(context, '已移除');
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final state = ref.watch(referenceAssetsProvider);
+    final composerDrafts = ref.watch(composerProvider).inputImages;
+
+    if (_openedLibraryId != null) {
+      final opened = state.libraryById(_openedLibraryId!);
+      if (opened != null) {
+        return _buildLibraryDetail(context, state, opened);
+      }
+    }
+
+    final filteredLibs = state.libraries.where((lib) {
+      if (_search.trim().isEmpty) return true;
+      final q = _search.trim().toLowerCase();
+      return lib.name.toLowerCase().contains(q) ||
+          lib.defaultRole.labelZh.toLowerCase().contains(q) ||
+          (lib.roleNote ?? '').toLowerCase().contains(q);
+    }).toList();
+
+    return Column(
+      children: [
+        Center(
+          child: Container(
+            width: 38,
+            height: 4,
+            margin: const EdgeInsets.only(top: 10, bottom: 8),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '角色与风格资产库',
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      '按相册自动分库 · 精选参考图子集 · 命中图床缓存免重复上传',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_importing)
+                const Padding(
+                  padding: EdgeInsets.only(right: 8),
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: _importing ? null : _openAlbumMultiImportDialog,
+                icon: const Icon(Icons.photo_album_outlined, size: 16),
+                label: const Text('导入相册', maxLines: 1, softWrap: false),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filledTonal(
+                visualDensity: VisualDensity.compact,
+                tooltip: _tab == 0 ? '新建资产库' : '新建组合套组',
+                onPressed: () => _tab == 0
+                    ? _showLibrarySettingsDialog()
+                    : _createOrEditPack(),
+                icon: const Icon(Icons.add_rounded, size: 18),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: ChoiceChip(
+                  label: Center(
+                    child: Text('角色/风格库 (${state.libraries.length})'),
+                  ),
+                  selected: _tab == 0,
+                  onSelected: (_) => setState(() => _tab = 0),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ChoiceChip(
+                  label: Center(
+                    child: Text('跨库套组 (${state.packs.length})'),
+                  ),
+                  selected: _tab == 1,
+                  onSelected: (_) => setState(() => _tab = 1),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+
+        if (_tab == 0) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextField(
+              onChanged: (v) => setState(() => _search = v),
+              decoration: const InputDecoration(
+                isDense: true,
+                prefixIcon: Icon(Icons.search_rounded, size: 18),
+                hintText: '搜索角色名、相册名或画风标签…',
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: filteredLibs.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.collections_bookmark_outlined,
+                            size: 42,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            state.libraries.isEmpty
+                                ? '还没有角色 / 风格资产库'
+                                : '没有匹配的资产库',
+                            style: theme.textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '点击右上角「导入相册」可一次勾选整册或多个相册自动按相册名建库；也可直接从系统相册通过分享按钮批量导入。',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                              height: 1.45,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          FilledButton.icon(
+                            onPressed:
+                                _importing ? null : _openAlbumMultiImportDialog,
+                            icon: const Icon(Icons.photo_album_outlined, size: 17),
+                            label: const Text('整册导入本机相册'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : GridView.builder(
+                    controller: widget.scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 10,
+                      childAspectRatio: 0.78,
+                    ),
+                    itemCount: filteredLibs.length,
+                    itemBuilder: (_, idx) {
+                      final lib = filteredLibs[idx];
+                      final all = state.assetsInLibrary(lib.id);
+                      final pinned =
+                          all.where((a) => a.selectedAsReference).toList();
+                      final coverIds = [
+                        ...pinned.map((e) => e.imageId),
+                        ...all
+                            .where((e) => !e.selectedAsReference)
+                            .map((e) => e.imageId),
+                      ].take(4).toList();
+
+                      return Card(
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => setState(() => _openedLibraryId = lib.id),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    _LibraryCoverMosaic(imageIds: coverIds),
+                                    Positioned(
+                                      top: 6,
+                                      left: 6,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black
+                                              .withValues(alpha: 0.78),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(lib.defaultRole.icon,
+                                                size: 11, color: Colors.white),
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              lib.defaultRole.shortLabelZh,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    if (lib.autoSaveGenerated)
+                                      Positioned(
+                                        top: 6,
+                                        right: 6,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 5, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.8),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.auto_mode_rounded,
+                                                  size: 10, color: Colors.white),
+                                              SizedBox(width: 2),
+                                              Text(
+                                                '自动存',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 9.5,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(8, 7, 8, 6),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      lib.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${all.length} 张 · 参考 ${pinned.length} 张',
+                                      style:
+                                          theme.textTheme.labelSmall?.copyWith(
+                                        color:
+                                            theme.colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: FilledButton(
+                                            style: FilledButton.styleFrom(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 6),
+                                              minimumSize: const Size(0, 30),
+                                            ),
+                                            onPressed: () => _mountLibrary(lib),
+                                            child: const Text(
+                                              '引用',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(fontSize: 12),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: EdgeInsets.zero,
+                                          constraints: const BoxConstraints(
+                                            minWidth: 30,
+                                            minHeight: 30,
+                                          ),
+                                          tooltip: '库设置',
+                                          icon: const Icon(
+                                            Icons.settings_outlined,
+                                            size: 17,
+                                          ),
+                                          onPressed: () =>
+                                              _showLibrarySettingsDialog(
+                                                  existing: lib),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ] else ...[
+          if (composerDrafts.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: OutlinedButton.icon(
+                onPressed: () async {
+                  final saved = await ReferenceAssetsSheet
+                      .showSavePackFromDraftsDialog(
+                    context,
+                    ref,
+                    composerDrafts,
+                  );
+                  if (saved != null && context.mounted) {
+                    AppToast.success(context, '已将当前参考图存为套组「${saved.name}」');
+                  }
+                },
+                icon: const Icon(Icons.bookmark_add_outlined, size: 17),
+                label: Text(
+                  '将当前输入框的 ${composerDrafts.length} 张参考图存为套组',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          Expanded(
+            child: state.packs.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        '还没有跨库组合套组。\n你可以把多个不同库里的「主角 + 画风 + 场景」编排成一套情绪板，一键挂载。',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    controller: widget.scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    itemCount: state.packs.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (_, idx) {
+                      final pack = state.packs[idx];
+                      final packAssets = pack.assetIds
+                          .map(state.assetById)
+                          .whereType<ReferenceAssetItem>()
+                          .toList();
+                      return Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      pack.name,
+                                      style: theme.textTheme.titleSmall
+                                          ?.copyWith(
+                                              fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.edit_outlined,
+                                        size: 18),
+                                    onPressed: () =>
+                                        _createOrEditPack(existing: pack),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 18,
+                                      color: theme.colorScheme.error,
+                                    ),
+                                    onPressed: () async {
+                                      final ok = await ConfirmDialog.show(
+                                        context,
+                                        title: '删除套组',
+                                        content:
+                                            '确定删除套组「${pack.name}」吗？',
+                                        confirmLabel: '删除',
+                                        destructive: true,
+                                      );
+                                      if (ok && context.mounted) {
+                                        await ref
+                                            .read(referenceAssetsProvider
+                                                .notifier)
+                                            .deletePack(pack.id);
+                                        if (context.mounted) {
+                                          AppToast.success(context, '已删除套组');
+                                        }
+                                      }
+                                    },
+                                  ),
+                                ],
+                              ),
+                              if (packAssets.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                SizedBox(
+                                  height: 54,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: packAssets.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(width: 6),
+                                    itemBuilder: (_, i) {
+                                      final a = packAssets[i];
+                                      return ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: SizedBox(
+                                          width: 54,
+                                          height: 54,
+                                          child: StoredImageView(
+                                            imageId: a.imageId,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.icon(
+                                  onPressed: packAssets.isEmpty
+                                      ? null
+                                      : () async {
+                                          final count = await ref
+                                              .read(referenceAssetsProvider
+                                                  .notifier)
+                                              .mountPackToComposer(pack);
+                                          if (context.mounted) {
+                                            AppToast.success(
+                                              context,
+                                              '已挂载套组「${pack.name}」($count 张)',
+                                            );
+                                            Navigator.of(context).pop();
+                                          }
+                                        },
+                                  icon: const Icon(
+                                      Icons.auto_awesome_motion_rounded,
+                                      size: 16),
+                                  label: Text(
+                                    '一键挂载全部 (${packAssets.length} 张)',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _LibraryCoverMosaic extends StatelessWidget {
+  final List<String> imageIds;
+
+  const _LibraryCoverMosaic({required this.imageIds});
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = Theme.of(context).colorScheme.surfaceContainerHighest;
+    if (imageIds.isEmpty) {
+      return Container(
+        color: bg,
+        child: Icon(
+          Icons.photo_library_outlined,
+          size: 32,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      );
+    }
+    if (imageIds.length == 1) {
+      return StoredImageView(imageId: imageIds.first, fit: BoxFit.cover);
+    }
+    if (imageIds.length == 2) {
+      return Row(
+        children: [
+          Expanded(child: StoredImageView(imageId: imageIds[0], fit: BoxFit.cover)),
+          const SizedBox(width: 1.5),
+          Expanded(child: StoredImageView(imageId: imageIds[1], fit: BoxFit.cover)),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(child: StoredImageView(imageId: imageIds[0], fit: BoxFit.cover)),
+              const SizedBox(width: 1.5),
+              Expanded(child: StoredImageView(imageId: imageIds[1], fit: BoxFit.cover)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 1.5),
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(child: StoredImageView(imageId: imageIds[2], fit: BoxFit.cover)),
+              if (imageIds.length >= 4) ...[
+                const SizedBox(width: 1.5),
+                Expanded(child: StoredImageView(imageId: imageIds[3], fit: BoxFit.cover)),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

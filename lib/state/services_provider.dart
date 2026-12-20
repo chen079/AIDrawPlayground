@@ -10,6 +10,7 @@ import '../services/cloud_sync_service.dart';
 import '../services/image_host_service.dart';
 import '../services/notification_service.dart';
 import '../services/share_intent_service.dart';
+import '../services/tag_autocomplete_service.dart';
 import '../storage/backup_service.dart';
 import '../storage/image_store.dart';
 import '../storage/local_database.dart';
@@ -58,6 +59,10 @@ final shareIntentServiceProvider = Provider<ShareIntentService>((ref) {
   final service = ShareIntentService();
   ref.onDispose(service.dispose);
   return service;
+});
+
+final tagAutocompleteServiceProvider = Provider<TagAutocompleteService>((ref) {
+  return TagAutocompleteService(db: ref.watch(localDatabaseProvider));
 });
 
 class SettingsNotifier extends Notifier<AppSettings> {
@@ -151,6 +156,8 @@ class ComposerState {
   final String? tempProfileId;
   final String? tempProfileName;
   final String? tempModel;
+  /// 本次提交中用户手动取消自动存入的资产库 ID 集合（多库同时开启自动存入时可自由勾选任意子集）
+  final Set<String> excludedAutoSaveLibraryIds;
 
   const ComposerState({
     this.prompt = '',
@@ -160,9 +167,23 @@ class ComposerState {
     this.tempProfileId,
     this.tempProfileName,
     this.tempModel,
+    this.excludedAutoSaveLibraryIds = const {},
   });
 
   bool get hasTempProfile => tempProfileId != null && tempProfileId!.isNotEmpty;
+
+  /// 当前参考图列表涉及的所有去重资产库 ID
+  List<String> get referencedLibraryIds {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final img in inputImages) {
+      final lid = img.sourceLibraryId;
+      if (lid != null && lid.isNotEmpty && seen.add(lid)) {
+        out.add(lid);
+      }
+    }
+    return out;
+  }
 
   ComposerState copyWith({
     String? prompt,
@@ -173,6 +194,7 @@ class ComposerState {
     String? tempProfileName,
     String? tempModel,
     bool clearTempProfile = false,
+    Set<String>? excludedAutoSaveLibraryIds,
   }) {
     return ComposerState(
       prompt: prompt ?? this.prompt,
@@ -182,6 +204,8 @@ class ComposerState {
       tempProfileId: clearTempProfile ? null : (tempProfileId ?? this.tempProfileId),
       tempProfileName: clearTempProfile ? null : (tempProfileName ?? this.tempProfileName),
       tempModel: clearTempProfile ? null : (tempModel ?? this.tempModel),
+      excludedAutoSaveLibraryIds:
+          excludedAutoSaveLibraryIds ?? this.excludedAutoSaveLibraryIds,
     );
   }
 }
@@ -245,7 +269,33 @@ class ComposerNotifier extends Notifier<ComposerState> {
   }
 
   void clearInputImages() {
-    state = state.copyWith(inputImages: const []);
+    state = state.copyWith(
+      inputImages: const [],
+      excludedAutoSaveLibraryIds: const {},
+    );
+  }
+
+  /// 切换本次生成是否自动存入指定资产库（同时引用多个自动存入库时可自由任选）
+  void toggleAutoSaveLibrary(String libraryId) {
+    final next = Set<String>.from(state.excludedAutoSaveLibraryIds);
+    if (next.contains(libraryId)) {
+      next.remove(libraryId);
+    } else {
+      next.add(libraryId);
+    }
+    state = state.copyWith(excludedAutoSaveLibraryIds: next);
+  }
+
+  void setOnlyAutoSaveLibrary(String libraryId, Iterable<String> allEligibleIds) {
+    final next = <String>{
+      for (final id in allEligibleIds)
+        if (id != libraryId) id,
+    };
+    state = state.copyWith(excludedAutoSaveLibraryIds: next);
+  }
+
+  void clearExcludedAutoSaveLibraries() {
+    state = state.copyWith(excludedAutoSaveLibraryIds: const {});
   }
 
   /// 复用历史任务的提示词、参数及参考图列表（保留遮罩与标注，可选临时覆盖配置）
@@ -281,6 +331,7 @@ class ComposerNotifier extends Notifier<ComposerState> {
     state = state.copyWith(
       prompt: '',
       inputImages: const [],
+      excludedAutoSaveLibraryIds: const {},
       clearTempProfile: true,
     );
     try {

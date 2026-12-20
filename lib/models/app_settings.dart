@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../domain/reference_presets.dart';
+import '../domain/tag_autocomplete_engine.dart';
 import 'api_profile.dart';
 import 'cloud_sync_config.dart';
 import 'image_host_config.dart';
@@ -106,6 +107,7 @@ class AppSettings {
   final String? agentImageProfileId;
   final bool agentWebSearch;
   final int agentMaxToolRounds;
+  final TagAutocompleteOptions tagAutocomplete;
 
   const AppSettings({
     required this.profiles,
@@ -138,6 +140,7 @@ class AppSettings {
     this.agentImageProfileId,
     this.agentWebSearch = false,
     this.agentMaxToolRounds = 8,
+    this.tagAutocomplete = const TagAutocompleteOptions(),
   });
 
   factory AppSettings.defaults() {
@@ -209,6 +212,7 @@ class AppSettings {
     bool clearAgentImageProfile = false,
     bool? agentWebSearch,
     int? agentMaxToolRounds,
+    TagAutocompleteOptions? tagAutocomplete,
   }) {
     return AppSettings(
       profiles: profiles ?? this.profiles,
@@ -252,6 +256,7 @@ class AppSettings {
           : (agentImageProfileId ?? this.agentImageProfileId),
       agentWebSearch: agentWebSearch ?? this.agentWebSearch,
       agentMaxToolRounds: (agentMaxToolRounds ?? this.agentMaxToolRounds).clamp(1, 20),
+      tagAutocomplete: tagAutocomplete ?? this.tagAutocomplete,
     );
   }
 
@@ -328,6 +333,11 @@ class AppSettings {
       agentImageProfileId: json['agentImageProfileId'] as String?,
       agentWebSearch: json['agentWebSearch'] as bool? ?? false,
       agentMaxToolRounds: (json['agentMaxToolRounds'] as num?)?.toInt().clamp(1, 20) ?? 8,
+      tagAutocomplete: json['tagAutocomplete'] is Map
+          ? TagAutocompleteOptions.fromJson(
+              Map<String, dynamic>.from(json['tagAutocomplete'] as Map),
+            )
+          : const TagAutocompleteOptions(),
     );
   }
 
@@ -362,5 +372,6 @@ class AppSettings {
         if (agentImageProfileId != null) 'agentImageProfileId': agentImageProfileId,
         'agentWebSearch': agentWebSearch,
         'agentMaxToolRounds': agentMaxToolRounds,
+        'tagAutocomplete': tagAutocomplete.toJson(),
       };
 }

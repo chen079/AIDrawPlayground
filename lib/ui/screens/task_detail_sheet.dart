@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../domain/image_utils.dart';
 import '../../domain/size_utils.dart';
+import '../../models/reference_asset.dart';
 import '../../models/task_models.dart';
 import '../../services/image_clipboard_service.dart';
 import '../../state/services_provider.dart';
@@ -16,6 +17,8 @@ import '../widgets/app_toast.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/stored_image_view.dart';
 import 'lightbox_screen.dart';
+import 'outpaint_editor_screen.dart';
+import 'reference_assets_sheet.dart';
 
 /// 任务详情弹窗：展示多张结果图（支持单图删除）、实际参数差异高亮、跨任务切换、改写提示词、搜索来源与收藏夹归类
 class TaskDetailSheet extends ConsumerStatefulWidget {
@@ -213,6 +216,95 @@ class _TaskDetailContent extends ConsumerWidget {
                 color: task.favorite ? Colors.amber : null,
               ),
             ),
+            if (task.outputImageIds.isNotEmpty &&
+                LightboxScreen.candidatesForTask(
+                  task,
+                  excludeImageId: task.outputImageIds.first,
+                ).isNotEmpty)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: '前后滑动对比',
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => LightboxScreen(
+                        imageIds: task.outputImageIds,
+                        initialIndex: 0,
+                        title: task.prompt,
+                        compareCandidates: LightboxScreen.candidatesForTask(
+                          task,
+                          excludeImageId: task.outputImageIds.first,
+                        ),
+                        initialCompareMode: true,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.compare_rounded, size: 20),
+              ),
+            if (task.outputImageIds.isNotEmpty)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: '可视化扩图',
+                onPressed: () async {
+                  final bytes = await ref
+                      .read(imageStoreProvider)
+                      .readBytes(task.outputImageIds.first);
+                  if (bytes == null || !context.mounted) return;
+                  final res = await Navigator.of(context).push<OutpaintExportResult>(
+                    MaterialPageRoute(
+                      builder: (_) => OutpaintEditorScreen(baseImageBytes: bytes),
+                    ),
+                  );
+                  if (res == null || !context.mounted) return;
+                  ref.read(composerProvider.notifier).addInputImage(
+                        InputImageDraft(
+                          id: 'outpaint_${DateTime.now().millisecondsSinceEpoch}',
+                          bytes: res.expandedImagePng,
+                          mimeType: 'image/png',
+                          maskPngBytes: res.maskPng,
+                        ),
+                      );
+                  if (res.suggestedAspectRatio != null) {
+                    final cur = ref.read(composerProvider).params;
+                    ref.read(composerProvider.notifier).updateParams(
+                          cur.copyWith(aspectRatio: res.suggestedAspectRatio),
+                        );
+                  }
+                  if (ref.read(composerProvider).prompt.trim().isEmpty) {
+                    ref.read(composerProvider.notifier).setPrompt(
+                          '自然无缝地向外扩展画面边缘，保持原图风格、光影与透视完全一致',
+                        );
+                  }
+                  ref.read(composerProvider.notifier).setExpanded(true);
+                  AppToast.success(
+                    context,
+                    '已生成扩图画布与遮罩 (${res.width}×${res.height})',
+                    icon: Icons.open_in_full_rounded,
+                  );
+                  Navigator.of(context).pop();
+                },
+                icon: const Icon(Icons.open_in_full_rounded, size: 19),
+              ),
+            if (task.outputImageIds.isNotEmpty)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: '存入角色 / 风格资产库',
+                onPressed: () async {
+                  final saved = await ReferenceAssetsSheet.showSaveAssetDialog(
+                    context,
+                    ref,
+                    storedImageId: task.outputImageIds.first,
+                    suggestedName: task.prompt.trim().length > 18
+                        ? task.prompt.trim().substring(0, 18)
+                        : task.prompt.trim(),
+                  );
+                  if (saved != null && context.mounted) {
+                    AppToast.success(context, '已存入资产库：${saved.name}');
+                  }
+                },
+                icon: const Icon(Icons.collections_bookmark_outlined, size: 19),
+              ),
             if (task.outputImageIds.isNotEmpty)
               IconButton(
                 visualDensity: VisualDensity.compact,
@@ -298,6 +390,10 @@ class _TaskDetailContent extends ConsumerWidget {
                       imageIds: task.outputImageIds,
                       initialIndex: idx,
                       title: task.prompt,
+                      compareCandidates: LightboxScreen.candidatesForTask(
+                        task,
+                        excludeImageId: imgId,
+                      ),
                     ),
                   ),
                 ),
@@ -797,6 +893,13 @@ class _TaskDetailContent extends ConsumerWidget {
                   if (i == 0 && task.markupImageId != null) {
                     markup = await store.readBytes(task.markupImageId!);
                   }
+                  final role = i < task.inputImageRoles.length
+                      ? ReferenceImageRole.fromString(task.inputImageRoles[i])
+                      : ReferenceImageRole.general;
+                  final roleNote = i < task.inputImageRoleNotes.length &&
+                          task.inputImageRoleNotes[i].isNotEmpty
+                      ? task.inputImageRoleNotes[i]
+                      : null;
                   drafts.add(
                     InputImageDraft(
                       id: imgId,
@@ -804,6 +907,8 @@ class _TaskDetailContent extends ConsumerWidget {
                       mimeType: ImageUtils.detectMimeFromBytes(bytes),
                       maskPngBytes: mask,
                       markupPngBytes: markup,
+                      role: role,
+                      roleNote: roleNote,
                     ),
                   );
                 }

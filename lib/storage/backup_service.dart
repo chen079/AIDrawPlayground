@@ -61,6 +61,18 @@ class BackupService {
       manifest['tasks'] = tasks.map((t) => t.toJson()).toList();
       manifest['favoriteCollections'] = collections.map((c) => c.toJson()).toList();
       manifest['agentConversations'] = conversations.map((c) => c.toJson()).toList();
+      final rawLibs = await db.getKv('reference_asset_libraries_v1');
+      if (rawLibs != null && rawLibs.isNotEmpty) {
+        manifest['referenceAssetLibraries'] = jsonDecode(rawLibs);
+      }
+      final rawAssets = await db.getKv('reference_assets_v1');
+      if (rawAssets != null && rawAssets.isNotEmpty) {
+        manifest['referenceAssets'] = jsonDecode(rawAssets);
+      }
+      final rawPacks = await db.getKv('reference_asset_packs_v1');
+      if (rawPacks != null && rawPacks.isNotEmpty) {
+        manifest['referenceAssetPacks'] = jsonDecode(rawPacks);
+      }
     }
 
     final archive = Archive();
@@ -213,6 +225,22 @@ class BackupService {
           }
         }
       }
+    }
+
+    if (importTasks && manifest['referenceAssetLibraries'] is List) {
+      await db.putKv(
+        'reference_asset_libraries_v1',
+        jsonEncode(manifest['referenceAssetLibraries']),
+      );
+    }
+    if (importTasks && manifest['referenceAssets'] is List) {
+      await db.putKv('reference_assets_v1', jsonEncode(manifest['referenceAssets']));
+    }
+    if (importTasks && manifest['referenceAssetPacks'] is List) {
+      await db.putKv(
+        'reference_asset_packs_v1',
+        jsonEncode(manifest['referenceAssetPacks']),
+      );
     }
 
     return BackupImportSummary(
