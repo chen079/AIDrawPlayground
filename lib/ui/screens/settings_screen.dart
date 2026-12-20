@@ -444,30 +444,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     .read(settingsProvider.notifier)
                     .updateSettings(settings.copyWith(keepScreenAwakeWhileDrawing: v)),
               ),
-              ListTile(
+              SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('生成完成通知策略'),
-                subtitle: const Text('通知栏直接展示成图 BigPicture 预览'),
-                trailing: DropdownButton<NotificationPolicy>(
-                  value: settings.notificationPolicy,
-                  underline: const SizedBox.shrink(),
-                  items: const [
-                    DropdownMenuItem(value: NotificationPolicy.always, child: Text('始终通知')),
-                    DropdownMenuItem(
-                        value: NotificationPolicy.backgroundOnly, child: Text('仅后台时')),
-                    DropdownMenuItem(value: NotificationPolicy.off, child: Text('关闭')),
-                  ],
-                  onChanged: (v) async {
-                    if (v == null) return;
-                    if (v != NotificationPolicy.off) {
-                      await ref.read(notificationServiceProvider).requestPermission();
-                    }
-                    await ref
-                        .read(settingsProvider.notifier)
-                        .updateSettings(settings.copyWith(notificationPolicy: v));
-                    await _refreshDiagnostics();
-                  },
-                ),
+                title: const Text('后台生成完成通知'),
+                subtitle: const Text('仅切到后台时推送成图预览；在应用内不显示，进入应用自动清理通知栏'),
+                value: settings.notificationPolicy != NotificationPolicy.off,
+                onChanged: (enabled) async {
+                  if (enabled) {
+                    await ref.read(notificationServiceProvider).requestPermission();
+                  }
+                  await ref.read(settingsProvider.notifier).updateSettings(
+                        settings.copyWith(
+                          notificationPolicy: enabled
+                              ? NotificationPolicy.backgroundOnly
+                              : NotificationPolicy.off,
+                        ),
+                      );
+                  await _refreshDiagnostics();
+                },
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -824,7 +818,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.2.4 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.2.5 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -854,7 +848,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.2.4',
+                  applicationVersion: '1.2.5',
                 ),
               ),
             ],

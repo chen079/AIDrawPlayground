@@ -10,13 +10,12 @@ enum NotificationPolicy {
 
   static NotificationPolicy fromString(String? value) {
     switch (value) {
-      case 'backgroundOnly':
-        return NotificationPolicy.backgroundOnly;
       case 'off':
         return NotificationPolicy.off;
       case 'always':
+      case 'backgroundOnly':
       default:
-        return NotificationPolicy.always;
+        return NotificationPolicy.backgroundOnly;
     }
   }
 }
@@ -45,7 +44,7 @@ class AppSettings {
     this.customProviders = const [],
     this.themeMode = ThemeMode.dark,
     this.language = 'auto',
-    this.notificationPolicy = NotificationPolicy.always,
+    this.notificationPolicy = NotificationPolicy.backgroundOnly,
     this.enableForegroundKeepAlive = true,
     this.keepScreenAwakeWhileDrawing = false,
     this.clearInputAfterSubmit = true,

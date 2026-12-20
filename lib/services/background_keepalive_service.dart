@@ -61,12 +61,13 @@ class BackgroundKeepAliveService {
     FlutterForegroundTask.initCommunicationPort();
     FlutterForegroundTask.init(
       androidNotificationOptions: AndroidNotificationOptions(
-        channelId: 'ai_draw_keepalive_channel',
+        channelId: 'ai_draw_keepalive_silent_v2',
         channelName: '绘图后台保活服务',
-        channelDescription: '在 AI 绘图生成期间保持网络连接，防止切后台或息屏断联',
+        channelDescription: '在 AI 绘图生成期间保持网络连接，静默不占状态栏图标',
         onlyAlertOnce: true,
-        channelImportance: NotificationChannelImportance.LOW,
-        priority: NotificationPriority.LOW,
+        showWhen: false,
+        channelImportance: NotificationChannelImportance.MIN,
+        priority: NotificationPriority.MIN,
       ),
       iosNotificationOptions: const IOSNotificationOptions(
         showNotification: false,

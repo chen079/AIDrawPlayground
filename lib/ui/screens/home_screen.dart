@@ -39,8 +39,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 
   Future<void> _bootstrap() async {
+    String? launchTaskId;
+    final notifService = ref.read(notificationServiceProvider);
+    notifService.isAppInForeground = true;
     try {
-      await ref.read(notificationServiceProvider).init();
+      await notifService.init();
+      launchTaskId = notifService.consumeLaunchTaskId();
+      await notifService.clearDeliveredNotifications();
       await ref.read(keepAliveServiceProvider).init();
       await ref.read(settingsProvider.notifier).load();
       await ref.read(tasksProvider.notifier).loadAndRecover();
@@ -49,12 +54,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       // 忽略测试环境无原生存储通道时的初始化异常
     }
 
-    _notifTapSub =
-        ref.read(notificationServiceProvider).onNotificationTaskTapped.listen((taskId) {
+    _notifTapSub = notifService.onNotificationTaskTapped.listen((taskId) {
       if (!mounted) return;
+      unawaited(notifService.clearDeliveredNotifications());
       setState(() => _tabIndex = 0);
       TaskDetailSheet.show(context, taskId);
     });
+
+    if (launchTaskId != null && mounted) {
+      final taskId = launchTaskId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) TaskDetailSheet.show(context, taskId);
+      });
+    }
 
     // 监听从系统相册等应用分享进来的单张/多张参考图
     final shareService = ref.read(shareIntentServiceProvider);
@@ -85,8 +97,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final isForeground = state == AppLifecycleState.resumed;
-    ref.read(notificationServiceProvider).isAppInForeground = isForeground;
+    final notifService = ref.read(notificationServiceProvider);
+    switch (state) {
+      case AppLifecycleState.resumed:
+        notifService.isAppInForeground = true;
+        unawaited(notifService.clearDeliveredNotifications());
+        break;
+      case AppLifecycleState.inactive:
+        // 下拉系统通知栏或系统弹窗时应用仍可见，不误判为后台
+        notifService.isAppInForeground = true;
+        break;
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        notifService.isAppInForeground = false;
+        break;
+    }
   }
 
   @override

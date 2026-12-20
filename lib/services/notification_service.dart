@@ -13,8 +13,10 @@ class NotificationService {
 
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   final StreamController<String> _tappedTaskController = StreamController<String>.broadcast();
+  final Set<int> _postedIds = <int>{};
   bool _initialized = false;
   bool isAppInForeground = true;
+  String? _launchTaskId;
 
   Stream<String> get onNotificationTaskTapped => _tappedTaskController.stream;
 
@@ -72,9 +74,55 @@ class NotificationService {
         );
       }
 
+      final launchDetails = await _plugin.getNotificationAppLaunchDetails();
+      if (launchDetails != null && launchDetails.didNotificationLaunchApp) {
+        final payload = launchDetails.notificationResponse?.payload;
+        if (payload != null && payload.isNotEmpty) {
+          _launchTaskId = payload;
+        }
+      }
+
       _initialized = true;
     } catch (_) {
       // 在无平台插件环境（如单元测试或受限桌面环境）中静默降级
+    }
+  }
+
+  /// 获取并消费冷启动点击通知带入的 taskId
+  String? consumeLaunchTaskId() {
+    final id = _launchTaskId;
+    _launchTaskId = null;
+    return id;
+  }
+
+  /// 进入或切回 APP 时自动清理通知栏里的生成完成/失败通知（不影响正在运行的后台保活服务）
+  Future<void> clearDeliveredNotifications() async {
+    if (kIsWeb) return;
+    await init();
+    if (!_initialized) {
+      _postedIds.clear();
+      return;
+    }
+
+    try {
+      for (final id in List<int>.from(_postedIds)) {
+        await _plugin.cancel(id: id);
+      }
+      _postedIds.clear();
+
+      if (Platform.isAndroid) {
+        final active = await _plugin.getActiveNotifications();
+        for (final n in active) {
+          if (n.id == null) continue;
+          if (n.channelId == _doneChannelId || n.channelId == _errorChannelId) {
+            await _plugin.cancel(id: n.id!, tag: n.tag);
+          }
+        }
+      } else {
+        await _plugin.cancelAll();
+      }
+    } catch (_) {
+      // 忽略无平台通道环境下的清理异常
     }
   }
 
@@ -95,15 +143,16 @@ class NotificationService {
     return true;
   }
 
-  bool _shouldNotify(NotificationPolicy policy) {
-    switch (policy) {
-      case NotificationPolicy.off:
-        return false;
-      case NotificationPolicy.backgroundOnly:
-        return !isAppInForeground;
-      case NotificationPolicy.always:
-        return true;
-    }
+  /// 仅当通知未关闭且用户不在 APP 前台时才展示通知
+  bool shouldNotify(NotificationPolicy policy) {
+    if (policy == NotificationPolicy.off) return false;
+    return !isAppInForeground;
+  }
+
+  int _notificationIdFor(String taskId) {
+    final raw = taskId.hashCode & 0x7fffffff;
+    // 避开后台保活前台服务固定使用的 7901
+    return raw == 7901 ? 7902 : raw;
   }
 
   Future<void> showGenerationSuccess({
@@ -114,8 +163,9 @@ class NotificationService {
     String? previewImageFilePath,
     int? elapsedMs,
   }) async {
-    if (!_shouldNotify(policy)) return;
+    if (!shouldNotify(policy)) return;
     await init();
+    if (!_initialized || !shouldNotify(policy)) return;
 
     final cleanPrompt = prompt.trim().replaceAll('\n', ' ');
     final shortPrompt =
@@ -149,14 +199,18 @@ class NotificationService {
         channelDescription: 'AI 绘图任务成功完成时推送通知与结果预览',
         importance: Importance.high,
         priority: Priority.high,
+        autoCancel: true,
         styleInformation: style,
         category: AndroidNotificationCategory.status,
       ),
       iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true),
     );
 
+    if (!shouldNotify(policy)) return;
+    final id = _notificationIdFor(taskId);
+    _postedIds.add(id);
     await _plugin.show(
-      id: taskId.hashCode & 0x7fffffff,
+      id: id,
       title: title,
       body: shortPrompt,
       notificationDetails: details,
@@ -170,8 +224,9 @@ class NotificationService {
     required String errorMessage,
     required NotificationPolicy policy,
   }) async {
-    if (!_shouldNotify(policy)) return;
+    if (!shouldNotify(policy)) return;
     await init();
+    if (!_initialized || !shouldNotify(policy)) return;
 
     final cleanErr = errorMessage.replaceAll('\n', ' ');
     final shortErr = cleanErr.length > 80 ? '${cleanErr.substring(0, 80)}…' : cleanErr;
@@ -183,13 +238,17 @@ class NotificationService {
         channelDescription: 'AI 绘图任务出错时推送提醒',
         importance: Importance.defaultImportance,
         priority: Priority.defaultPriority,
+        autoCancel: true,
         styleInformation: BigTextStyleInformation(shortErr),
       ),
       iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true),
     );
 
+    if (!shouldNotify(policy)) return;
+    final id = _notificationIdFor(taskId);
+    _postedIds.add(id);
     await _plugin.show(
-      id: taskId.hashCode & 0x7fffffff,
+      id: id,
       title: '绘图失败',
       body: shortErr,
       notificationDetails: details,

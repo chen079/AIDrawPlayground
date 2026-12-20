@@ -14,6 +14,7 @@ import 'package:ai_draw_playground/domain/reference_presets.dart';
 import 'package:ai_draw_playground/domain/size_utils.dart';
 import 'package:ai_draw_playground/main.dart';
 import 'package:ai_draw_playground/models/api_profile.dart';
+import 'package:ai_draw_playground/models/app_settings.dart';
 import 'package:ai_draw_playground/models/image_host_config.dart';
 import 'package:ai_draw_playground/models/task_models.dart';
 import 'package:ai_draw_playground/providers_api/http_template_provider.dart';
@@ -21,6 +22,7 @@ import 'package:ai_draw_playground/providers_api/openai_provider.dart';
 import 'package:ai_draw_playground/providers_api/provider_types.dart';
 import 'package:ai_draw_playground/providers_api/sse_parser.dart';
 import 'package:ai_draw_playground/services/image_host_service.dart';
+import 'package:ai_draw_playground/services/notification_service.dart';
 import 'package:ai_draw_playground/services/share_intent_service.dart';
 import 'package:ai_draw_playground/state/tasks_controller.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
@@ -336,6 +338,31 @@ void main() {
         await db.close();
         await tmpDir.delete(recursive: true);
       }
+    });
+  });
+
+  group('NotificationService', () {
+    test('suppresses notifications in foreground and notifies only in background', () async {
+      final svc = NotificationService();
+      expect(AppSettings.defaults().notificationPolicy, NotificationPolicy.backgroundOnly);
+      expect(NotificationPolicy.fromString('always'), NotificationPolicy.backgroundOnly);
+      expect(NotificationPolicy.fromString('off'), NotificationPolicy.off);
+
+      // 用户在 APP 内（默认前台）：任何策略都不展示通知
+      svc.isAppInForeground = true;
+      expect(svc.shouldNotify(NotificationPolicy.backgroundOnly), isFalse);
+      expect(svc.shouldNotify(NotificationPolicy.always), isFalse);
+      expect(svc.shouldNotify(NotificationPolicy.off), isFalse);
+
+      // 用户切到后台：开启时才展示通知
+      svc.isAppInForeground = false;
+      expect(svc.shouldNotify(NotificationPolicy.backgroundOnly), isTrue);
+      expect(svc.shouldNotify(NotificationPolicy.always), isTrue);
+      expect(svc.shouldNotify(NotificationPolicy.off), isFalse);
+
+      // 进入 APP 清理通知在无平台插件环境中应安全完成
+      await svc.clearDeliveredNotifications();
+      svc.dispose();
     });
   });
 
