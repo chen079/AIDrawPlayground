@@ -12,6 +12,7 @@ import '../../models/task_models.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/stored_image_view.dart';
 import 'lightbox_screen.dart';
 
@@ -118,26 +119,19 @@ class _TaskDetailContent extends ConsumerWidget {
               visualDensity: VisualDensity.compact,
               tooltip: '删除任务',
               onPressed: () async {
-                final confirmed = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('删除任务'),
-                    content: const Text('确定删除这条生成记录及其独享图片吗？'),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.of(ctx).pop(false),
-                        child: const Text('取消'),
-                      ),
-                      FilledButton(
-                        onPressed: () => Navigator.of(ctx).pop(true),
-                        child: const Text('删除'),
-                      ),
-                    ],
-                  ),
+                final confirmed = await ConfirmDialog.show(
+                  context,
+                  title: '删除任务',
+                  content: '确定删除这条生成记录及其独享图片吗？删除后无法恢复。',
+                  confirmLabel: '删除',
+                  destructive: true,
                 );
-                if (confirmed == true) {
+                if (confirmed) {
                   await ref.read(tasksProvider.notifier).deleteTask(task.id);
-                  if (context.mounted) Navigator.of(context).pop();
+                  if (context.mounted) {
+                    AppToast.success(context, '已删除任务');
+                    Navigator.of(context).pop();
+                  }
                 }
               },
               icon: Icon(
@@ -398,11 +392,61 @@ class _TaskDetailContent extends ConsumerWidget {
 
             final reuseBtn = OutlinedButton.icon(
               style: OutlinedButton.styleFrom(padding: compactPadding),
-              onPressed: () {
-                ref.read(composerProvider.notifier).setPrompt(task.prompt);
-                ref.read(composerProvider.notifier).updateParams(task.params);
-                ref.read(composerProvider.notifier).setExpanded(true);
-                Navigator.of(context).pop();
+              onPressed: () async {
+                final store = ref.read(imageStoreProvider);
+                final drafts = <InputImageDraft>[];
+                for (var i = 0; i < task.inputImageIds.length; i++) {
+                  final imgId = task.inputImageIds[i];
+                  final bytes = await store.readBytes(imgId);
+                  if (bytes == null) continue;
+                  Uint8List? mask;
+                  Uint8List? markup;
+                  if (i == 0 && task.maskImageId != null) {
+                    mask = await store.readBytes(task.maskImageId!);
+                  }
+                  if (i == 0 && task.markupImageId != null) {
+                    markup = await store.readBytes(task.markupImageId!);
+                  }
+                  drafts.add(
+                    InputImageDraft(
+                      id: imgId,
+                      bytes: bytes,
+                      mimeType: ImageUtils.detectMimeFromBytes(bytes),
+                      maskPngBytes: mask,
+                      markupPngBytes: markup,
+                    ),
+                  );
+                }
+
+                // 若原任务的 API 配置与模型仍然存在，一并恢复选中状态
+                final settings = ref.read(settingsProvider);
+                if (task.apiProfileId != null) {
+                  final targetProfile = settings.profileById(task.apiProfileId);
+                  if (targetProfile != null) {
+                    await ref.read(settingsProvider.notifier).selectProfile(
+                          targetProfile.id,
+                          model: (task.apiModel != null &&
+                                  targetProfile.modelList.contains(task.apiModel))
+                              ? task.apiModel
+                              : null,
+                        );
+                  }
+                }
+
+                ref.read(composerProvider.notifier).loadFromTask(
+                      prompt: task.prompt,
+                      params: task.params,
+                      inputImages: drafts,
+                    );
+                if (context.mounted) {
+                  AppToast.success(
+                    context,
+                    drafts.isNotEmpty
+                        ? '已复用配置与 ${drafts.length} 张参考图'
+                        : '已复用参数与提示词',
+                  );
+                  Navigator.of(context).pop();
+                }
               },
               icon: const Icon(Icons.edit_rounded, size: 16),
               label: singleLineLabel('复用参数'),

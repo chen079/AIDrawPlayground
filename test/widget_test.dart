@@ -24,12 +24,14 @@ import 'package:ai_draw_playground/providers_api/sse_parser.dart';
 import 'package:ai_draw_playground/services/image_host_service.dart';
 import 'package:ai_draw_playground/services/notification_service.dart';
 import 'package:ai_draw_playground/services/share_intent_service.dart';
+import 'package:ai_draw_playground/state/services_provider.dart';
 import 'package:ai_draw_playground/state/tasks_controller.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
 import 'package:ai_draw_playground/ui/screens/settings_screen.dart';
 import 'package:ai_draw_playground/ui/screens/task_detail_sheet.dart';
 import 'package:ai_draw_playground/ui/theme/app_theme.dart';
 import 'package:ai_draw_playground/ui/widgets/app_toast.dart';
+import 'package:ai_draw_playground/ui/widgets/confirm_dialog.dart';
 import 'package:ai_draw_playground/ui/widgets/task_card.dart';
 
 void main() {
@@ -676,6 +678,106 @@ void main() {
     // 自动消失后应清理完成
     await tester.pump(const Duration(seconds: 3));
     expect(toastText, findsNothing);
+  });
+
+  testWidgets('SettingsScreen buffers edits until explicit 保存 button is pressed',
+      (tester) async {
+    final container = ProviderContainer();
+    addTearDown(() {
+      AppToast.dismiss();
+      container.dispose();
+    });
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const SettingsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('保存'), findsOneWidget);
+    expect(find.text('未保存'), findsNothing);
+    expect(container.read(settingsProvider).autoSaveToGallery, isFalse);
+
+    // 切换开关：仅更新草稿，未点击保存前不立即写入 settingsProvider
+    await tester.tap(find.text('生成完成自动保存到系统相册'));
+    await tester.pumpAndSettle();
+    expect(find.text('未保存'), findsOneWidget);
+    expect(container.read(settingsProvider).autoSaveToGallery, isFalse);
+
+    // 点击「保存」后写入 settingsProvider 并弹出顶部确认提示
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(container.read(settingsProvider).autoSaveToGallery, isTrue);
+  });
+
+  testWidgets('ConfirmDialog returns true on confirm and false on cancel', (tester) async {
+    bool? lastResult;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => Center(
+              child: FilledButton(
+                onPressed: () async {
+                  lastResult = await ConfirmDialog.show(
+                    ctx,
+                    title: '删除任务',
+                    content: '确定删除？',
+                    confirmLabel: '删除',
+                    destructive: true,
+                  );
+                },
+                child: const Text('打开弹窗'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开弹窗'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(lastResult, isFalse);
+
+    await tester.tap(find.text('打开弹窗'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(lastResult, isTrue);
+  });
+
+  test('ComposerNotifier.loadFromTask restores prompt, params and reference images', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    final draftImg = InputImageDraft(
+      id: 'ref_1',
+      bytes: Uint8List.fromList([1, 2, 3]),
+      mimeType: 'image/png',
+      maskPngBytes: Uint8List.fromList([4, 5]),
+    );
+    container.read(composerProvider.notifier).loadFromTask(
+          prompt: '把@图1变成水彩风格',
+          params: const TaskParams(size: '1536x1024', quality: 'high', moderation: 'low'),
+          inputImages: [draftImg],
+        );
+
+    final state = container.read(composerProvider);
+    expect(state.prompt, '把@图1变成水彩风格');
+    expect(state.params.size, '1536x1024');
+    expect(state.params.moderation, 'low');
+    expect(state.inputImages.length, 1);
+    expect(state.inputImages.first.id, 'ref_1');
+    expect(state.inputImages.first.maskPngBytes, isNotNull);
+    expect(state.expanded, isTrue);
   });
 
   testWidgets('App renders main Gallery & Agent navigation shell', (tester) async {

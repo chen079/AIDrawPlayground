@@ -6,6 +6,7 @@ import '../../models/image_host_config.dart';
 import '../../services/image_host_service.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/confirm_dialog.dart';
 
 /// 图床 API 配置页：支持 Lsky Pro（兰空图床）、Chevereto、SM.MS、ImgBB、EasyImages、CF-ImgBed 与自定义图床
 class ImageHostSettingsScreen extends ConsumerStatefulWidget {
@@ -60,6 +61,14 @@ class _ImageHostSettingsScreenState
   }
 
   Future<void> _clearCache() async {
+    final ok = await ConfirmDialog.show(
+      context,
+      title: '清除直链缓存',
+      content: '确定清除本地 $_cachedCount 条图床直链缓存吗？清除后再次引用同张参考图会重新上传。',
+      confirmLabel: '清除',
+      destructive: true,
+    );
+    if (!ok) return;
     final cleared = await ref.read(imageHostServiceProvider).clearCache();
     await _refreshCacheCount();
     if (mounted) {
@@ -96,6 +105,35 @@ class _ImageHostSettingsScreenState
           : _urlPathCtrl.text.trim(),
       preferUrlOverBase64: _preferUrl,
     );
+  }
+
+  bool _hasUnsavedChanges() {
+    final saved = ref.read(settingsProvider).imageHost;
+    final draft = _buildConfig();
+    return draft.enabled != saved.enabled ||
+        draft.type != saved.type ||
+        draft.baseUrl != saved.baseUrl ||
+        draft.token != saved.token ||
+        draft.strategyId != saved.strategyId ||
+        draft.customFileField != saved.customFileField ||
+        draft.customAuthHeader != saved.customAuthHeader ||
+        draft.customAuthPrefix != saved.customAuthPrefix ||
+        draft.customResponseUrlPath != saved.customResponseUrlPath ||
+        draft.preferUrlOverBase64 != saved.preferUrlOverBase64;
+  }
+
+  Future<void> _handleBackWithUnsavedCheck() async {
+    final action = await ConfirmDialog.showUnsavedChanges(
+      context,
+      title: '保存图床配置？',
+      content: '图床配置已修改但尚未保存，离开前是否保存？',
+    );
+    if (!mounted) return;
+    if (action == UnsavedAction.save) {
+      await _save();
+    } else if (action == UnsavedAction.discard) {
+      Navigator.of(context).pop();
+    }
   }
 
   Future<void> _save() async {
@@ -176,13 +214,23 @@ class _ImageHostSettingsScreenState
       }
     }();
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_hasUnsavedChanges()) {
+          _handleBackWithUnsavedCheck();
+        } else {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('图床直链配置'),
         actions: [
           FilledButton(
             onPressed: _save,
-            child: const Text('保存'),
+            child: const Text('保存', maxLines: 1, softWrap: false),
           ),
           const SizedBox(width: 12),
         ],
@@ -436,6 +484,7 @@ class _ImageHostSettingsScreenState
             ),
           ],
         ],
+      ),
       ),
     );
   }

@@ -18,6 +18,7 @@ import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/confirm_dialog.dart';
 import 'image_host_settings_screen.dart';
 
 /// 现代化设置页：一键导入参考项目预置服务商、多配置管理、Android 后台保活诊断、备份恢复与致谢
@@ -34,14 +35,112 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   static const _uuid = Uuid();
   KeepAliveDiagnostics? _diagnostics;
 
+  // 本地设置草稿：修改开关/偏好后需点击顶部「保存」确认落盘，防止误改且给予清晰确认感
+  late bool _enableKeepAlive;
+  late bool _keepScreenAwake;
+  late bool _notificationsEnabled;
+  late bool _autoSaveToGallery;
+  late ThemeMode _themeMode;
+  late bool _clearInputAfterSubmit;
+  late bool _batchPromptEnabled;
+  late int _batchConcurrency;
+  String? _agentTextProfileId;
+  late String _activeProfileId;
+
   @override
   void initState() {
     super.initState();
+    _syncDraftFromSettings(ref.read(settingsProvider));
     _refreshDiagnostics();
     if (widget.autoOpenPresets) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openPresetsSheet();
       });
+    }
+  }
+
+  void _syncDraftFromSettings(AppSettings s) {
+    _enableKeepAlive = s.enableForegroundKeepAlive;
+    _keepScreenAwake = s.keepScreenAwakeWhileDrawing;
+    _notificationsEnabled = s.notificationPolicy != NotificationPolicy.off;
+    _autoSaveToGallery = s.autoSaveToGallery;
+    _themeMode = s.themeMode;
+    _clearInputAfterSubmit = s.clearInputAfterSubmit;
+    _batchPromptEnabled = s.batchPromptEnabled;
+    _batchConcurrency = s.batchConcurrency;
+    _agentTextProfileId = s.agentTextProfileId;
+    _activeProfileId = s.activeProfileId;
+  }
+
+  bool _hasUnsavedChanges(AppSettings s) {
+    final resolvedActive = s.profiles.any((p) => p.id == _activeProfileId)
+        ? _activeProfileId
+        : s.activeProfileId;
+    final resolvedAgentText =
+        (_agentTextProfileId != null && s.profiles.any((p) => p.id == _agentTextProfileId))
+            ? _agentTextProfileId
+            : null;
+    return _enableKeepAlive != s.enableForegroundKeepAlive ||
+        _keepScreenAwake != s.keepScreenAwakeWhileDrawing ||
+        _notificationsEnabled != (s.notificationPolicy != NotificationPolicy.off) ||
+        _autoSaveToGallery != s.autoSaveToGallery ||
+        _themeMode != s.themeMode ||
+        _clearInputAfterSubmit != s.clearInputAfterSubmit ||
+        _batchPromptEnabled != s.batchPromptEnabled ||
+        _batchConcurrency != s.batchConcurrency ||
+        resolvedAgentText != s.agentTextProfileId ||
+        resolvedActive != s.activeProfileId;
+  }
+
+  Future<void> _saveSettings({bool popAfter = true}) async {
+    final current = ref.read(settingsProvider);
+    if (_notificationsEnabled && current.notificationPolicy == NotificationPolicy.off) {
+      await ref.read(notificationServiceProvider).requestPermission();
+    }
+    final resolvedActive = current.profiles.any((p) => p.id == _activeProfileId)
+        ? _activeProfileId
+        : current.activeProfileId;
+    final resolvedAgentText = (_agentTextProfileId != null &&
+            current.profiles.any((p) => p.id == _agentTextProfileId))
+        ? _agentTextProfileId
+        : null;
+
+    await ref.read(settingsProvider.notifier).updateSettings(
+          current.copyWith(
+            activeProfileId: resolvedActive,
+            enableForegroundKeepAlive: _enableKeepAlive,
+            keepScreenAwakeWhileDrawing: _keepScreenAwake,
+            notificationPolicy: _notificationsEnabled
+                ? NotificationPolicy.backgroundOnly
+                : NotificationPolicy.off,
+            autoSaveToGallery: _autoSaveToGallery,
+            themeMode: _themeMode,
+            clearInputAfterSubmit: _clearInputAfterSubmit,
+            batchPromptEnabled: _batchPromptEnabled,
+            batchConcurrency: _batchConcurrency,
+            agentTextProfileId: resolvedAgentText,
+            clearAgentTextProfile: resolvedAgentText == null,
+          ),
+        );
+    await _refreshDiagnostics();
+    if (!mounted) return;
+    AppToast.success(context, '设置已保存');
+    if (popAfter) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _handleBackWithUnsavedCheck() async {
+    final action = await ConfirmDialog.showUnsavedChanges(
+      context,
+      title: '保存设置更改？',
+      content: '当前设置已修改但尚未保存，是否保存后再退出？',
+    );
+    if (!mounted) return;
+    if (action == UnsavedAction.save) {
+      await _saveSettings(popAfter: true);
+    } else if (action == UnsavedAction.discard) {
+      Navigator.of(context).pop();
     }
   }
 
@@ -240,10 +339,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
     );
     if (result != null) {
+      final makeActive = existing == null || isNewFromPreset;
       await ref.read(settingsProvider.notifier).upsertProfile(
             result,
-            makeActive: existing == null || isNewFromPreset,
+            makeActive: makeActive,
           );
+      if (makeActive && mounted) {
+        setState(() => _activeProfileId = result.id);
+      }
+      if (mounted) {
+        AppToast.success(context, 'API 配置已保存');
+      }
     }
   }
 
@@ -280,7 +386,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 final def = CustomProviderDefinition.fromJson(map);
                 if (def.id.isEmpty) throw const FormatException('缺少 id 字段');
                 await ref.read(settingsProvider.notifier).upsertCustomProvider(def);
-                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (ctx.mounted) {
+                  AppToast.success(ctx, '自定义服务商已保存');
+                  Navigator.of(ctx).pop();
+                }
               } catch (e) {
                 if (ctx.mounted) {
                   AppToast.error(ctx, 'JSON 格式错误：$e');
@@ -317,10 +426,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         allowedExtensions: const ['zip', 'json'],
       );
       if (picked?.path == null) return;
+      if (!mounted) return;
+      final fileName = picked!.name;
+      final confirmed = await ConfirmDialog.show(
+        context,
+        title: '导入本地备份',
+        content: '确定导入「$fileName」吗？将合并其中的配置、历史任务与图片资源。',
+        confirmLabel: '开始导入',
+      );
+      if (!confirmed) return;
       final summary = await ref
           .read(backupServiceProvider)
-          .importBackupFile(File(picked!.path!));
+          .importBackupFile(File(picked.path!));
       await ref.read(settingsProvider.notifier).load();
+      if (mounted) {
+        setState(() => _syncDraftFromSettings(ref.read(settingsProvider)));
+      }
       await ref.read(tasksProvider.notifier).loadAndRecover();
       await ref.read(agentProvider.notifier).load();
       if (mounted) {
@@ -341,10 +462,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final settings = ref.watch(settingsProvider);
     final theme = Theme.of(context);
     final diag = _diagnostics;
+    final hasUnsaved = _hasUnsavedChanges(settings);
+    final resolvedActiveProfileId = settings.profiles.any((p) => p.id == _activeProfileId)
+        ? _activeProfileId
+        : settings.activeProfileId;
+    final resolvedAgentTextProfileId = (_agentTextProfileId != null &&
+            settings.profiles.any((p) => p.id == _agentTextProfileId))
+        ? _agentTextProfileId
+        : null;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('设置')),
-      body: ListView(
+    return PopScope(
+      canPop: !hasUnsaved,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleBackWithUnsavedCheck();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('设置'),
+              if (hasUnsaved) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: Text(
+                    '未保存',
+                    style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => _saveSettings(popAfter: true),
+              child: const Text('保存', maxLines: 1, softWrap: false),
+            ),
+            const SizedBox(width: 12),
+          ],
+        ),
+        body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 32),
         children: [
           // 快速导入 Reference 预置服务商卡片（纯色极简）
@@ -423,46 +588,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('绘图时启用 Android 前台服务保活'),
                 subtitle: const Text('切到后台时自动启用前台服务并合并为单条顶部进度通知，防止息屏断联'),
-                value: settings.enableForegroundKeepAlive,
-                onChanged: (v) => ref
-                    .read(settingsProvider.notifier)
-                    .updateSettings(settings.copyWith(enableForegroundKeepAlive: v)),
+                value: _enableKeepAlive,
+                onChanged: (v) => setState(() => _enableKeepAlive = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('绘图时保持屏幕常亮'),
-                value: settings.keepScreenAwakeWhileDrawing,
-                onChanged: (v) => ref
-                    .read(settingsProvider.notifier)
-                    .updateSettings(settings.copyWith(keepScreenAwakeWhileDrawing: v)),
+                value: _keepScreenAwake,
+                onChanged: (v) => setState(() => _keepScreenAwake = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('后台任务汇总通知'),
                 subtitle: const Text('切到后台时仅用单条通知汇总进行中与已完成数量；在应用内不显示，进入应用自动清理'),
-                value: settings.notificationPolicy != NotificationPolicy.off,
-                onChanged: (enabled) async {
-                  if (enabled) {
-                    await ref.read(notificationServiceProvider).requestPermission();
-                  }
-                  await ref.read(settingsProvider.notifier).updateSettings(
-                        settings.copyWith(
-                          notificationPolicy: enabled
-                              ? NotificationPolicy.backgroundOnly
-                              : NotificationPolicy.off,
-                        ),
-                      );
-                  await _refreshDiagnostics();
-                },
+                value: _notificationsEnabled,
+                onChanged: (enabled) => setState(() => _notificationsEnabled = enabled),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('生成完成自动保存到系统相册'),
                 subtitle: const Text('保存到 Pictures/AIDrawPlayground'),
-                value: settings.autoSaveToGallery,
-                onChanged: (v) => ref
-                    .read(settingsProvider.notifier)
-                    .updateSettings(settings.copyWith(autoSaveToGallery: v)),
+                value: _autoSaveToGallery,
+                onChanged: (v) => setState(() => _autoSaveToGallery = v),
               ),
             ],
           ),
@@ -491,7 +638,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     decoration: BoxDecoration(
                       color: AppTheme.providerColor(p.provider).withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(10),
-                      border: p.id == settings.activeProfileId
+                      border: p.id == resolvedActiveProfileId
                           ? Border.all(
                               color: AppTheme.providerColor(p.provider),
                               width: 1.5,
@@ -499,7 +646,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           : null,
                     ),
                     child: Icon(
-                      p.id == settings.activeProfileId
+                      p.id == resolvedActiveProfileId
                           ? Icons.check_rounded
                           : Icons.hub_outlined,
                       size: 18,
@@ -522,12 +669,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       if (settings.profiles.length > 1)
                         IconButton(
                           icon: const Icon(Icons.delete_outline_rounded, size: 19),
-                          onPressed: () =>
-                              ref.read(settingsProvider.notifier).deleteProfile(p.id),
+                          onPressed: () async {
+                            final ok = await ConfirmDialog.show(
+                              context,
+                              title: '删除 API 配置',
+                              content: '确定删除配置「${p.name}」吗？删除后需重新填写 API Key。',
+                              confirmLabel: '删除',
+                              destructive: true,
+                            );
+                            if (!ok || !context.mounted) return;
+                            await ref.read(settingsProvider.notifier).deleteProfile(p.id);
+                            if (context.mounted) {
+                              setState(() {
+                                if (_activeProfileId == p.id) {
+                                  _activeProfileId =
+                                      ref.read(settingsProvider).activeProfileId;
+                                }
+                              });
+                              AppToast.success(context, '已删除配置「${p.name}」');
+                            }
+                          },
                         ),
                     ],
                   ),
-                  onTap: () => ref.read(settingsProvider.notifier).selectProfile(p.id),
+                  onTap: () => setState(() => _activeProfileId = p.id),
                 ),
             ],
           ),
@@ -574,9 +739,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                          onPressed: () => ref
-                              .read(settingsProvider.notifier)
-                              .deleteCustomProvider(cp.id),
+                          onPressed: () async {
+                            final ok = await ConfirmDialog.show(
+                              context,
+                              title: '删除自定义服务商',
+                              content: '确定删除自定义服务商「${cp.name}」吗？',
+                              confirmLabel: '删除',
+                              destructive: true,
+                            );
+                            if (!ok || !context.mounted) return;
+                            await ref
+                                .read(settingsProvider.notifier)
+                                .deleteCustomProvider(cp.id);
+                            if (context.mounted) {
+                              AppToast.success(context, '已删除自定义服务商');
+                            }
+                          },
                         ),
                       ],
                     ),
@@ -631,7 +809,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('界面主题'),
                 trailing: DropdownButton<ThemeMode>(
-                  value: settings.themeMode,
+                  value: _themeMode,
                   underline: const SizedBox.shrink(),
                   items: const [
                     DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
@@ -639,48 +817,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
                   ],
                   onChanged: (v) {
-                    if (v != null) {
-                      ref
-                          .read(settingsProvider.notifier)
-                          .updateSettings(settings.copyWith(themeMode: v));
-                    }
+                    if (v != null) setState(() => _themeMode = v);
                   },
                 ),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('提交后自动清空输入框'),
-                value: settings.clearInputAfterSubmit,
-                onChanged: (v) => ref
-                    .read(settingsProvider.notifier)
-                    .updateSettings(settings.copyWith(clearInputAfterSubmit: v)),
+                value: _clearInputAfterSubmit,
+                onChanged: (v) => setState(() => _clearInputAfterSubmit = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('启用多提示词批量提交'),
                 subtitle: const Text('提示词之间空两行即可批量并发或排队生图'),
-                value: settings.batchPromptEnabled,
-                onChanged: (v) => ref
-                    .read(settingsProvider.notifier)
-                    .updateSettings(settings.copyWith(batchPromptEnabled: v)),
+                value: _batchPromptEnabled,
+                onChanged: (v) => setState(() => _batchPromptEnabled = v),
               ),
-              if (settings.batchPromptEnabled)
+              if (_batchPromptEnabled)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('批量并发数量'),
                   trailing: DropdownButton<int>(
-                    value: settings.batchConcurrency,
+                    value: _batchConcurrency,
                     underline: const SizedBox.shrink(),
                     items: [
                       for (final n in [1, 2, 3, 4, 6])
                         DropdownMenuItem(value: n, child: Text('$n 并发')),
                     ],
                     onChanged: (v) {
-                      if (v != null) {
-                        ref
-                            .read(settingsProvider.notifier)
-                            .updateSettings(settings.copyWith(batchConcurrency: v));
-                      }
+                      if (v != null) setState(() => _batchConcurrency = v);
                     },
                   ),
                 ),
@@ -691,7 +857,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 trailing: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 148),
                   child: DropdownButton<String?>(
-                    value: settings.agentTextProfileId,
+                    value: resolvedAgentTextProfileId,
                     isExpanded: true,
                     underline: const SizedBox.shrink(),
                     items: [
@@ -705,11 +871,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           child: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                     ],
-                    onChanged: (v) => ref.read(settingsProvider.notifier).updateSettings(
-                          v == null
-                              ? settings.copyWith(clearAgentTextProfile: true)
-                              : settings.copyWith(agentTextProfileId: v),
-                        ),
+                    onChanged: (v) => setState(() => _agentTextProfileId = v),
                   ),
                 ),
               ),
@@ -810,7 +972,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.2.8 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.2.9 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -840,12 +1002,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.2.8',
+                  applicationVersion: '1.2.9',
                 ),
               ),
             ],
           ),
         ],
+      ),
       ),
     );
   }
@@ -984,6 +1147,34 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
     );
   }
 
+  bool _hasUnsavedChanges() {
+    final init = widget.initial;
+    final draft = _buildDraft();
+    return draft.name != (init.name.trim().isEmpty ? '未命名配置' : init.name.trim()) ||
+        draft.provider != init.provider ||
+        draft.baseUrl != init.baseUrl.trim() ||
+        draft.apiKey != init.apiKey.trim() ||
+        draft.model != init.model.trim() ||
+        draft.timeout != init.timeout ||
+        draft.apiMode != init.apiMode ||
+        draft.streamImages != init.streamImages ||
+        draft.responseFormatB64Json != init.responseFormatB64Json;
+  }
+
+  Future<void> _handleBackWithUnsavedCheck() async {
+    final action = await ConfirmDialog.showUnsavedChanges(
+      context,
+      title: '保存 API 配置？',
+      content: '当前 API 配置尚未保存，离开前是否保存？',
+    );
+    if (!mounted) return;
+    if (action == UnsavedAction.save) {
+      Navigator.of(context).pop(_buildDraft());
+    } else if (action == UnsavedAction.discard) {
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _fetchModels() async {
     setState(() => _fetchingModels = true);
     try {
@@ -1071,13 +1262,23 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
         DropdownMenuItem(value: cp.id, child: Text('${cp.name}（预置/自定义）')),
     ];
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_hasUnsavedChanges()) {
+          _handleBackWithUnsavedCheck();
+        } else {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('编辑 API 配置'),
         actions: [
           FilledButton(
             onPressed: () => Navigator.of(context).pop(_buildDraft()),
-            child: const Text('保存'),
+            child: const Text('保存', maxLines: 1, softWrap: false),
           ),
           const SizedBox(width: 12),
         ],
@@ -1193,6 +1394,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
             onChanged: (v) => setState(() => _b64Json = v),
           ),
         ],
+      ),
       ),
     );
   }

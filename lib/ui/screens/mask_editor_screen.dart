@@ -2,6 +2,8 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
+import '../widgets/confirm_dialog.dart';
+
 class _MaskStroke {
   final List<Offset> points;
   final double width;
@@ -109,7 +111,18 @@ class _MaskEditorScreenState extends State<MaskEditorScreen> {
             icon: const Icon(Icons.undo_rounded),
           ),
           IconButton(
-            onPressed: _strokes.isEmpty ? null : () => setState(() => _strokes.clear()),
+            onPressed: _strokes.isEmpty
+                ? null
+                : () async {
+                    final ok = await ConfirmDialog.show(
+                      context,
+                      title: '清空遮罩',
+                      content: '确定清空当前所有遮罩涂抹笔迹吗？',
+                      confirmLabel: '清空',
+                      destructive: true,
+                    );
+                    if (ok && mounted) setState(() => _strokes.clear());
+                  },
             tooltip: '清空',
             icon: const Icon(Icons.layers_clear_rounded),
           ),

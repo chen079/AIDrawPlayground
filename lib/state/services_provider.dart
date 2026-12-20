@@ -184,6 +184,20 @@ class ComposerNotifier extends Notifier<ComposerState> {
     state = state.copyWith(inputImages: const []);
   }
 
+  /// 复用历史任务的提示词、参数及参考图列表（保留遮罩与标注）
+  void loadFromTask({
+    required String prompt,
+    required TaskParams params,
+    required List<InputImageDraft> inputImages,
+  }) {
+    state = state.copyWith(
+      prompt: prompt,
+      params: params,
+      inputImages: inputImages.take(16).toList(),
+      expanded: true,
+    );
+  }
+
   void clearAfterSubmit() {
     state = state.copyWith(prompt: '', inputImages: const []);
   }

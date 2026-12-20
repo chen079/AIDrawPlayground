@@ -242,484 +242,490 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     }
   }
 
-  /// 统一绘图参数面板：集中管理模型/服务商、尺寸/比例、质量、数量、格式、背景、思考等级与搜索开关
+  /// 统一绘图参数面板：集中管理模型/服务商、尺寸/比例、质量、数量、格式、背景、审核、思考等级与搜索开关，
+  /// 修改在草稿中生效，需点击「保存设置」确认落盘
   Future<void> _openGenerationSettingsMenu() async {
+    var draftParams = ref.read(composerProvider).params;
+
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (ctx) => Consumer(
-        builder: (ctx, modalRef, _) {
-          final settings = modalRef.watch(settingsProvider);
-          final composer = modalRef.watch(composerProvider);
-          final profile = settings.activeProfile;
-          final customDef = settings.customProviderById(profile.provider);
-          final caps =
-              ModelCatalog.capabilitiesFor(profile, profile.activeModel, customDef);
-          final params = composer.params;
-          final theme = Theme.of(ctx);
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Consumer(
+          builder: (ctx, modalRef, _) {
+            final settings = modalRef.watch(settingsProvider);
+            final profile = settings.activeProfile;
+            final customDef = settings.customProviderById(profile.provider);
+            final caps =
+                ModelCatalog.capabilitiesFor(profile, profile.activeModel, customDef);
+            final params = draftParams;
+            final theme = Theme.of(ctx);
 
-          return DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.72,
-            minChildSize: 0.45,
-            maxChildSize: 0.92,
-            builder: (_, sc) => ListView(
-              controller: sc,
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                ),
-                Row(
-                  children: [
-                    Text(
-                      '绘图参数设置',
-                      style: theme.textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    const Spacer(),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        visualDensity: VisualDensity.compact,
+            void updateDraft(TaskParams next) {
+              setModalState(() => draftParams = next);
+            }
+
+            return DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: 0.74,
+              minChildSize: 0.45,
+              maxChildSize: 0.92,
+              builder: (_, sc) => ListView(
+                controller: sc,
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(4),
                       ),
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                        );
-                      },
-                      icon: const Icon(Icons.settings_outlined, size: 16),
-                      label: const Text('管理服务商', maxLines: 1, softWrap: false),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-
-                // 1. 模型与配置下拉选择
-                _SettingLabel('模型与配置'),
-                const SizedBox(height: 6),
-                InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => _pickModelSubSheet(ctx),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: AppTheme.providerColor(profile.provider),
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                profile.activeModel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600, fontSize: 13.5),
-                              ),
-                              Text(
-                                '${profile.name} (${profile.provider})',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-                      ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 14),
-
-                // 2. 尺寸 / 比例与分辨率
-                _SettingLabel(
-                  caps.sizeMode == ImageSizeMode.aspectRatio ? '画面比例与分辨率' : '图像尺寸',
-                ),
-                const SizedBox(height: 6),
-                if (caps.sizeMode == ImageSizeMode.aspectRatio) ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+                  Row(
                     children: [
-                      for (final r in caps.aspectRatios)
-                        ChoiceChip(
-                          label: Text(r),
-                          selected: (params.aspectRatio ?? 'auto') == r,
-                          onSelected: (_) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(aspectRatio: r)),
+                      Text(
+                        '绘图参数设置',
+                        style: theme.textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const Spacer(),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          visualDensity: VisualDensity.compact,
                         ),
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                          );
+                        },
+                        icon: const Icon(Icons.settings_outlined, size: 16),
+                        label: const Text('管理服务商', maxLines: 1, softWrap: false),
+                      ),
                     ],
                   ),
-                  if (caps.resolutions.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+
+                  // 1. 模型与配置下拉选择
+                  _SettingLabel('模型与配置'),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _pickModelSubSheet(ctx),
+                    child: Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: theme.dividerColor),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: AppTheme.providerColor(profile.provider),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  profile.activeModel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600, fontSize: 13.5),
+                                ),
+                                Text(
+                                  '${profile.name} (${profile.provider})',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // 2. 尺寸 / 比例与分辨率
+                  _SettingLabel(
+                    caps.sizeMode == ImageSizeMode.aspectRatio ? '画面比例与分辨率' : '图像尺寸',
+                  ),
+                  const SizedBox(height: 6),
+                  if (caps.sizeMode == ImageSizeMode.aspectRatio) ...[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final r in caps.aspectRatios)
+                          ChoiceChip(
+                            label: Text(r),
+                            selected: (params.aspectRatio ?? 'auto') == r,
+                            onSelected: (_) =>
+                                updateDraft(params.copyWith(aspectRatio: r)),
+                          ),
+                      ],
+                    ),
+                    if (caps.resolutions.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          ChoiceChip(
+                            label: const Text('默认分辨率'),
+                            selected: params.resolution == null,
+                            onSelected: (_) =>
+                                updateDraft(params.copyWith(clearResolution: true)),
+                          ),
+                          for (final res in caps.resolutions)
+                            ChoiceChip(
+                              label: Text(res),
+                              selected: params.resolution == res,
+                              onSelected: (_) =>
+                                  updateDraft(params.copyWith(resolution: res)),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ] else ...[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in const [
+                          'auto',
+                          '1024x1024',
+                          '1024x1536',
+                          '1536x1024',
+                          '1360x768',
+                          '768x1360',
+                          '2048x2048',
+                        ])
+                          ChoiceChip(
+                            label: Text(preset),
+                            selected: params.size == preset,
+                            onSelected: (_) =>
+                                updateDraft(params.copyWith(size: preset)),
+                          ),
+                        ActionChip(
+                          avatar: const Icon(Icons.aspect_ratio_rounded, size: 15),
+                          label: Text(
+                            const [
+                              'auto',
+                              '1024x1024',
+                              '1024x1536',
+                              '1536x1024',
+                              '1360x768',
+                              '768x1360',
+                              '2048x2048',
+                            ].contains(params.size)
+                                ? '自定义 W×H'
+                                : '自定义 ${params.size}',
+                          ),
+                          onPressed: () => _openCustomSizeDialog(
+                            ctx,
+                            params,
+                            isSeedream: caps.sizeMode == ImageSizeMode.seedream,
+                            onApply: updateDraft,
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        ChoiceChip(
-                          label: const Text('默认分辨率'),
-                          selected: params.resolution == null,
-                          onSelected: (_) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(clearResolution: true)),
+                        for (final tier in caps.resolutions)
+                          for (final ratio in const ['1:1', '2:3', '3:2', '16:9', '9:16'])
+                            ActionChip(
+                              label: Text('$tier $ratio',
+                                  style: const TextStyle(fontSize: 11.5)),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                final px = SizeUtils.calculateSizeFromTierAndRatio(
+                                  tier,
+                                  ratio,
+                                  seedream: caps.sizeMode == ImageSizeMode.seedream,
+                                );
+                                if (px != null) {
+                                  updateDraft(params.copyWith(size: px));
+                                }
+                              },
+                            ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+
+                  // 3. 质量、数量、格式、背景、审核、安全容忍度、压缩率、复杂度、思考、GIF（自适应网格）
+                  _SettingLabel('基础与高级参数'),
+                  const SizedBox(height: 8),
+                  LayoutBuilder(
+                    builder: (_, constraints) {
+                      final cols = constraints.maxWidth >= 520 ? 3 : 2;
+                      final itemWidth = (constraints.maxWidth - (cols - 1) * 8) / cols;
+                      final supportsComp = caps.supportsCompression &&
+                          (params.outputFormat == 'jpeg' || params.outputFormat == 'webp');
+                      final compressionValue = params.outputCompression == null
+                          ? 'auto'
+                          : '${params.outputCompression}';
+                      final compressionOptions = <String>[
+                        'auto',
+                        '100',
+                        '95',
+                        '90',
+                        '85',
+                        '80',
+                        '70',
+                        '60',
+                        '50',
+                        '30',
+                        if (params.outputCompression != null &&
+                            !const ['100', '95', '90', '85', '80', '70', '60', '50', '30']
+                                .contains(compressionValue))
+                          compressionValue,
+                      ];
+                      final gifDurationOptions = <String>[
+                        '50',
+                        '100',
+                        '150',
+                        '200',
+                        '300',
+                        '500',
+                        '1000',
+                        if (!const ['50', '100', '150', '200', '300', '500', '1000']
+                            .contains('${params.frameDurationMs}'))
+                          '${params.frameDurationMs}',
+                      ];
+
+                      final dropdowns = <Widget>[
+                        if (caps.supportsQuality)
+                          _MenuDropdown(
+                            prefix: '质量',
+                            value: caps.qualityOptions.contains(params.quality)
+                                ? params.quality
+                                : 'auto',
+                            items: caps.qualityOptions,
+                            onChanged: (v) =>
+                                updateDraft(params.copyWith(quality: v)),
+                          ),
+                        _MenuDropdown(
+                          prefix: '数量',
+                          value: '${params.n}',
+                          items: const ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+                          onChanged: (v) =>
+                              updateDraft(params.copyWith(n: int.tryParse(v) ?? 1)),
                         ),
-                        for (final res in caps.resolutions)
-                          ChoiceChip(
-                            label: Text(res),
-                            selected: params.resolution == res,
-                            onSelected: (_) => modalRef
-                                .read(composerProvider.notifier)
-                                .updateParams(params.copyWith(resolution: res)),
+                        if (caps.supportsOutputFormat)
+                          _MenuDropdown(
+                            prefix: '格式',
+                            value: caps.outputFormats.contains(params.outputFormat)
+                                ? params.outputFormat
+                                : caps.outputFormats.first,
+                            items: caps.outputFormats,
+                            labelBuilder: (v) => v == 'webp' ? 'WebP' : v.toUpperCase(),
+                            onChanged: (v) =>
+                                updateDraft(params.copyWith(outputFormat: v)),
+                          ),
+                        if (caps.supportsBackground)
+                          _MenuDropdown(
+                            prefix: '背景',
+                            value: params.background,
+                            items: const ['auto', 'transparent', 'opaque'],
+                            labelBuilder: (v) => switch (v) {
+                              'auto' => '自动',
+                              'transparent' => '透明',
+                              'opaque' => '不透明',
+                              _ => v,
+                            },
+                            onChanged: (v) =>
+                                updateDraft(params.copyWith(background: v)),
+                          ),
+                        if (caps.supportsModeration)
+                          _MenuDropdown(
+                            prefix: '审核',
+                            value: const ['auto', 'low'].contains(params.moderation)
+                                ? params.moderation
+                                : 'auto',
+                            items: const ['auto', 'low'],
+                            labelBuilder: (v) => v == 'low' ? '宽松 (low)' : '自动 (auto)',
+                            onChanged: (v) =>
+                                updateDraft(params.copyWith(moderation: v)),
+                          ),
+                        if (caps.supportsSafetyTolerance)
+                          _MenuDropdown(
+                            prefix: '安全',
+                            value: params.safetyTolerance ?? 'auto',
+                            items: const ['auto', '1', '2', '3', '4', '5', '6'],
+                            labelBuilder: (v) => switch (v) {
+                              'auto' => '默认 (4)',
+                              '1' => '1 (最严)',
+                              '6' => '6 (最宽)',
+                              _ => v,
+                            },
+                            onChanged: (v) => updateDraft(
+                              v == 'auto'
+                                  ? params.copyWith(clearSafetyTolerance: true)
+                                  : params.copyWith(safetyTolerance: v),
+                            ),
+                          ),
+                        if (supportsComp)
+                          _MenuDropdown(
+                            prefix: '压缩',
+                            value: compressionValue,
+                            items: compressionOptions,
+                            labelBuilder: (v) => v == 'auto' ? '默认' : '$v%',
+                            onChanged: (v) => updateDraft(
+                              v == 'auto'
+                                  ? params.copyWith(clearOutputCompression: true)
+                                  : params.copyWith(outputCompression: int.tryParse(v)),
+                            ),
+                          ),
+                        if (caps.supportsComplexity)
+                          _MenuDropdown(
+                            prefix: '复杂度',
+                            value: params.complexity,
+                            items: const ['auto', 'low', 'medium', 'high'],
+                            onChanged: (v) =>
+                                updateDraft(params.copyWith(complexity: v)),
+                          ),
+                        if (caps.supportsThinkingLevel)
+                          _MenuDropdown(
+                            prefix: '思考',
+                            value: params.thinkingLevel ?? 'auto',
+                            items: const ['auto', 'minimal', 'low', 'medium', 'high'],
+                            onChanged: (v) =>
+                                updateDraft(params.copyWith(thinkingLevel: v)),
+                          ),
+                        if (params.outputFormat == 'gif') ...[
+                          _MenuDropdown(
+                            prefix: '帧数',
+                            value: '${params.frameCount}',
+                            items: [for (var i = 2; i <= 16; i++) '$i'],
+                            labelBuilder: (v) => '$v 帧',
+                            onChanged: (v) =>
+                                updateDraft(params.copyWith(frameCount: int.tryParse(v))),
+                          ),
+                          _MenuDropdown(
+                            prefix: '帧时长',
+                            value: '${params.frameDurationMs}',
+                            items: gifDurationOptions,
+                            labelBuilder: (v) => '${v}ms',
+                            onChanged: (v) => updateDraft(
+                              params.copyWith(frameDurationMs: int.tryParse(v)),
+                            ),
+                          ),
+                        ],
+                      ];
+                      return Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final child in dropdowns)
+                            SizedBox(width: itemWidth, child: child),
+                        ],
+                      );
+                    },
+                  ),
+
+                  if (caps.supportsGoogleSearch ||
+                      caps.supportsImageSearch ||
+                      caps.supportsWatermark) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (caps.supportsGoogleSearch)
+                          FilterChip(
+                            label: const Text('联网搜索'),
+                            selected: params.googleSearch,
+                            onSelected: (v) =>
+                                updateDraft(params.copyWith(googleSearch: v)),
+                          ),
+                        if (caps.supportsImageSearch)
+                          FilterChip(
+                            label: const Text('图片搜索'),
+                            selected: params.imageSearch,
+                            onSelected: (v) =>
+                                updateDraft(params.copyWith(imageSearch: v)),
+                          ),
+                        if (caps.supportsWatermark)
+                          FilterChip(
+                            label: const Text('去除水印'),
+                            selected: !(params.watermark ?? false),
+                            onSelected: (v) =>
+                                updateDraft(params.copyWith(watermark: !v)),
                           ),
                       ],
                     ),
                   ],
-                ] else ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+
+                  const SizedBox(height: 18),
+                  Row(
                     children: [
-                      for (final preset in const [
-                        'auto',
-                        '1024x1024',
-                        '1024x1536',
-                        '1536x1024',
-                        '1360x768',
-                        '768x1360',
-                        '2048x2048',
-                      ])
-                        ChoiceChip(
-                          label: Text(preset),
-                          selected: params.size == preset,
-                          onSelected: (_) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(size: preset)),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () {
+                            updateDraft(const TaskParams());
+                            AppToast.info(ctx, '已重置为默认参数，点击保存生效');
+                          },
+                          child: const Text('重置默认', maxLines: 1, softWrap: false),
                         ),
-                      ActionChip(
-                        avatar: const Icon(Icons.aspect_ratio_rounded, size: 15),
-                        label: Text(
-                          const [
-                            'auto',
-                            '1024x1024',
-                            '1024x1536',
-                            '1536x1024',
-                            '1360x768',
-                            '768x1360',
-                            '2048x2048',
-                          ].contains(params.size)
-                              ? '自定义 W×H'
-                              : '自定义 ${params.size}',
-                        ),
-                        onPressed: () => _openCustomSizeDialog(
-                          ctx,
-                          modalRef,
-                          params,
-                          isSeedream: caps.sizeMode == ImageSizeMode.seedream,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            modalRef
+                                .read(composerProvider.notifier)
+                                .updateParams(draftParams);
+                            AppToast.success(ctx, '绘图参数已保存');
+                            Navigator.of(ctx).pop();
+                          },
+                          icon: const Icon(Icons.check_rounded, size: 17),
+                          label: const Text('保存设置', maxLines: 1, softWrap: false),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final tier in caps.resolutions)
-                        for (final ratio in const ['1:1', '2:3', '3:2', '16:9', '9:16'])
-                          ActionChip(
-                            label: Text('$tier $ratio',
-                                style: const TextStyle(fontSize: 11.5)),
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () {
-                              final px = SizeUtils.calculateSizeFromTierAndRatio(
-                                tier,
-                                ratio,
-                                seedream: caps.sizeMode == ImageSizeMode.seedream,
-                              );
-                              if (px != null) {
-                                modalRef
-                                    .read(composerProvider.notifier)
-                                    .updateParams(params.copyWith(size: px));
-                              }
-                            },
-                          ),
-                    ],
-                  ),
                 ],
-                const SizedBox(height: 14),
-
-                // 3. 质量、数量、格式、背景、审核、安全容忍度、压缩率、复杂度、思考、GIF（自适应网格）
-                _SettingLabel('基础与高级参数'),
-                const SizedBox(height: 8),
-                LayoutBuilder(
-                  builder: (_, constraints) {
-                    final cols = constraints.maxWidth >= 520 ? 3 : 2;
-                    final itemWidth = (constraints.maxWidth - (cols - 1) * 8) / cols;
-                    final supportsComp = caps.supportsCompression &&
-                        (params.outputFormat == 'jpeg' || params.outputFormat == 'webp');
-                    final compressionValue = params.outputCompression == null
-                        ? 'auto'
-                        : '${params.outputCompression}';
-                    final compressionOptions = <String>[
-                      'auto',
-                      '100',
-                      '95',
-                      '90',
-                      '85',
-                      '80',
-                      '70',
-                      '60',
-                      '50',
-                      '30',
-                      if (params.outputCompression != null &&
-                          !const ['100', '95', '90', '85', '80', '70', '60', '50', '30']
-                              .contains(compressionValue))
-                        compressionValue,
-                    ];
-                    final gifDurationOptions = <String>[
-                      '50',
-                      '100',
-                      '150',
-                      '200',
-                      '300',
-                      '500',
-                      '1000',
-                      if (!const ['50', '100', '150', '200', '300', '500', '1000']
-                          .contains('${params.frameDurationMs}'))
-                        '${params.frameDurationMs}',
-                    ];
-
-                    final dropdowns = <Widget>[
-                      if (caps.supportsQuality)
-                        _MenuDropdown(
-                          prefix: '质量',
-                          value: caps.qualityOptions.contains(params.quality)
-                              ? params.quality
-                              : 'auto',
-                          items: caps.qualityOptions,
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(quality: v)),
-                        ),
-                      _MenuDropdown(
-                        prefix: '数量',
-                        value: '${params.n}',
-                        items: const ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
-                        onChanged: (v) => modalRef
-                            .read(composerProvider.notifier)
-                            .updateParams(params.copyWith(n: int.tryParse(v) ?? 1)),
-                      ),
-                      if (caps.supportsOutputFormat)
-                        _MenuDropdown(
-                          prefix: '格式',
-                          value: caps.outputFormats.contains(params.outputFormat)
-                              ? params.outputFormat
-                              : caps.outputFormats.first,
-                          items: caps.outputFormats,
-                          labelBuilder: (v) => v == 'webp' ? 'WebP' : v.toUpperCase(),
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(outputFormat: v)),
-                        ),
-                      if (caps.supportsBackground)
-                        _MenuDropdown(
-                          prefix: '背景',
-                          value: params.background,
-                          items: const ['auto', 'transparent', 'opaque'],
-                          labelBuilder: (v) => switch (v) {
-                            'auto' => '自动',
-                            'transparent' => '透明',
-                            'opaque' => '不透明',
-                            _ => v,
-                          },
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(background: v)),
-                        ),
-                      if (caps.supportsModeration)
-                        _MenuDropdown(
-                          prefix: '审核',
-                          value: const ['auto', 'low'].contains(params.moderation)
-                              ? params.moderation
-                              : 'auto',
-                          items: const ['auto', 'low'],
-                          labelBuilder: (v) => v == 'low' ? '宽松 (low)' : '自动 (auto)',
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(moderation: v)),
-                        ),
-                      if (caps.supportsSafetyTolerance)
-                        _MenuDropdown(
-                          prefix: '安全',
-                          value: params.safetyTolerance ?? 'auto',
-                          items: const ['auto', '1', '2', '3', '4', '5', '6'],
-                          labelBuilder: (v) => switch (v) {
-                            'auto' => '默认 (4)',
-                            '1' => '1 (最严)',
-                            '6' => '6 (最宽)',
-                            _ => v,
-                          },
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(
-                                v == 'auto'
-                                    ? params.copyWith(clearSafetyTolerance: true)
-                                    : params.copyWith(safetyTolerance: v),
-                              ),
-                        ),
-                      if (supportsComp)
-                        _MenuDropdown(
-                          prefix: '压缩',
-                          value: compressionValue,
-                          items: compressionOptions,
-                          labelBuilder: (v) => v == 'auto' ? '默认' : '$v%',
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(
-                                v == 'auto'
-                                    ? params.copyWith(clearOutputCompression: true)
-                                    : params.copyWith(outputCompression: int.tryParse(v)),
-                              ),
-                        ),
-                      if (caps.supportsComplexity)
-                        _MenuDropdown(
-                          prefix: '复杂度',
-                          value: params.complexity,
-                          items: const ['auto', 'low', 'medium', 'high'],
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(complexity: v)),
-                        ),
-                      if (caps.supportsThinkingLevel)
-                        _MenuDropdown(
-                          prefix: '思考',
-                          value: params.thinkingLevel ?? 'auto',
-                          items: const ['auto', 'minimal', 'low', 'medium', 'high'],
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(thinkingLevel: v)),
-                        ),
-                      if (params.outputFormat == 'gif') ...[
-                        _MenuDropdown(
-                          prefix: '帧数',
-                          value: '${params.frameCount}',
-                          items: [for (var i = 2; i <= 16; i++) '$i'],
-                          labelBuilder: (v) => '$v 帧',
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(frameCount: int.tryParse(v))),
-                        ),
-                        _MenuDropdown(
-                          prefix: '帧时长',
-                          value: '${params.frameDurationMs}',
-                          items: gifDurationOptions,
-                          labelBuilder: (v) => '${v}ms',
-                          onChanged: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(
-                                params.copyWith(frameDurationMs: int.tryParse(v)),
-                              ),
-                        ),
-                      ],
-                    ];
-                    return Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final child in dropdowns)
-                          SizedBox(width: itemWidth, child: child),
-                      ],
-                    );
-                  },
-                ),
-
-                if (caps.supportsGoogleSearch ||
-                    caps.supportsImageSearch ||
-                    caps.supportsWatermark) ...[
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      if (caps.supportsGoogleSearch)
-                        FilterChip(
-                          label: const Text('联网搜索'),
-                          selected: params.googleSearch,
-                          onSelected: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(googleSearch: v)),
-                        ),
-                      if (caps.supportsImageSearch)
-                        FilterChip(
-                          label: const Text('图片搜索'),
-                          selected: params.imageSearch,
-                          onSelected: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(imageSearch: v)),
-                        ),
-                      if (caps.supportsWatermark)
-                        FilterChip(
-                          label: const Text('去除水印'),
-                          selected: !(params.watermark ?? false),
-                          onSelected: (v) => modalRef
-                              .read(composerProvider.notifier)
-                              .updateParams(params.copyWith(watermark: !v)),
-                        ),
-                    ],
-                  ),
-                ],
-
-                const SizedBox(height: 18),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    child: const Text('完成'),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 
   Future<void> _openCustomSizeDialog(
     BuildContext parentContext,
-    WidgetRef modalRef,
     TaskParams params, {
     required bool isSeedream,
+    required ValueChanged<TaskParams> onApply,
   }) async {
     final dims = SizeUtils.parseDimensions(params.size);
     final wCtrl = TextEditingController(text: '${dims?.width ?? 1024}');
@@ -761,9 +767,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               final h = int.tryParse(hCtrl.text.trim()) ?? 1024;
               final raw = '${w.clamp(256, 4096)}x${h.clamp(256, 4096)}';
               final resolved = isSeedream ? raw : SizeUtils.normalizeImageSize(raw);
-              modalRef
-                  .read(composerProvider.notifier)
-                  .updateParams(params.copyWith(size: resolved));
+              onApply(params.copyWith(size: resolved));
               Navigator.of(ctx).pop();
             },
             child: const Text('确定'),

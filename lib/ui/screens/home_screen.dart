@@ -10,6 +10,7 @@ import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/composer_sheet.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/task_card.dart';
 import 'agent_tab.dart';
 import 'lightbox_screen.dart';
@@ -414,10 +415,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                 }
                               }
                             },
-                            onDelete: () =>
-                                ref.read(tasksProvider.notifier).deleteTask(task.id),
-                            onCancel: () =>
-                                ref.read(tasksProvider.notifier).cancelTask(task.id),
+                            onDelete: () async {
+                              final ok = await ConfirmDialog.show(
+                                context,
+                                title: '删除任务',
+                                content: '确定删除这条生成记录及其独享图片吗？删除后无法恢复。',
+                                confirmLabel: '删除',
+                                destructive: true,
+                              );
+                              if (!ok || !context.mounted) return;
+                              await ref.read(tasksProvider.notifier).deleteTask(task.id);
+                              if (context.mounted) {
+                                AppToast.success(context, '已删除任务');
+                              }
+                            },
+                            onCancel: () async {
+                              final ok = await ConfirmDialog.show(
+                                context,
+                                title: '停止生成',
+                                content: '确定停止当前正在进行的绘图任务吗？',
+                                confirmLabel: '停止',
+                                destructive: true,
+                              );
+                              if (!ok || !context.mounted) return;
+                              await ref.read(tasksProvider.notifier).cancelTask(task.id);
+                              if (context.mounted) {
+                                AppToast.info(context, '已停止生成任务');
+                              }
+                            },
                           );
                         },
                       ),

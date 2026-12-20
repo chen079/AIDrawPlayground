@@ -8,6 +8,8 @@ import '../../domain/image_utils.dart';
 import '../../models/agent_models.dart';
 import '../../models/task_models.dart';
 import '../../state/agent_controller.dart';
+import '../widgets/app_toast.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/stored_image_view.dart';
 import 'lightbox_screen.dart';
 
@@ -96,9 +98,20 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                     subtitle: Text('${c.messages.length} 条消息'),
                     trailing: IconButton(
                       icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                      onPressed: () {
-                        ref.read(agentProvider.notifier).deleteConversation(c.id);
-                        Navigator.of(ctx).pop();
+                      onPressed: () async {
+                        final ok = await ConfirmDialog.show(
+                          ctx,
+                          title: '删除对话',
+                          content: '确定删除对话「${c.title}」及其全部记录吗？',
+                          confirmLabel: '删除',
+                          destructive: true,
+                        );
+                        if (!ok) return;
+                        await ref.read(agentProvider.notifier).deleteConversation(c.id);
+                        if (ctx.mounted) {
+                          AppToast.success(ctx, '已删除对话');
+                          Navigator.of(ctx).pop();
+                        }
                       },
                     ),
                     onTap: () {
