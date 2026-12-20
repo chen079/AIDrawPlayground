@@ -4,14 +4,15 @@
 
 # AI Draw Playground
 
-**基于 Flutter 的 Android 优先 AI 图像生成与编辑客户端**
+**基于 Flutter 的 Android & Windows 跨平台 AI 图像生成与编辑客户端**
 
 [![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=flat-square&logo=flutter&logoColor=white)](https://flutter.dev/)
 [![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
+[![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/chen079/AIDrawPlayground/releases)
 [![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
 
 支持 **GPT Image**、**Google Gemini（Nano Banana 2 / Pro / 3）**、**xAI Grok Imagine**、**字节跳动 Seedream**、**New API**、**sub2api（异步）**、**fal.ai** 与 **自定义 HTTP 服务商**。<br>
-专为 Android 原生体验打造：支持 **前台服务防断联保活**、**生成完成大图通知**、**参考图编辑**、**局部遮罩**、**画板标注**、**Agent 多轮创作** 与 **本地 SQLite 画廊**。
+兼顾移动端与桌面端体验：支持 **Android 后台防断联保活与大图通知**、**Windows 桌面端宽屏多列布局 / 快捷键 / 剪贴板图片粘贴与复制 / 原生安装与便携包**、**参考图角色资产库**、**可视化扩图与前后对比**、**Agent 多轮创作** 与 **本地 SQLite 画廊**。
 
 </div>
 
@@ -19,6 +20,15 @@
 
 ## ✨ 核心特性
 
+- **Windows 电脑端深度适配**
+  - **宽屏响应式多列画廊**：桌面宽屏自动切换 2–3 列任务卡片瀑布流、3–5 列纯图瀑布流，底部输入栏、设置页、Agent 对话与弹窗自动居中收束，支持鼠标拖拽横向列表与右键菜单。
+  - **Windows 原生剪贴板与文件交互**：支持复制成品图/参考图到 Windows 剪贴板（兼容位图与文件列表，支持 WebP 自动转 PNG）、`Ctrl+Shift+V` 直接粘贴截图或图片文件为参考图、保存到 `Pictures/AIDrawPlayground` 并一键在资源管理器中定位文件，备份/批量 ZIP 调起系统「另存为」对话框。
+  - **桌面端高频快捷键**：
+    - `Ctrl+Enter`：提交生成 / 发送 Agent 消息
+    - `Ctrl+Shift+V`：从剪贴板粘贴图片作为参考图
+    - `Ctrl+F`：快速搜索画廊；`Ctrl+B`：打开角色与风格资产库；`Esc`：关闭搜索/多选/补全浮层
+    - 图片灯箱内：`←` / `→` 切换图片与任务、`C` 切换前后对比、`Ctrl+C` 复制图片、`Esc` 退出预览
+  - **双形态自动发布**：GitHub Releases 同时提供 **Windows 安装包（`*-windows-x64-setup.exe`）** 与 **免安装便携版（`*-windows-x64-portable.zip`）**，应用内自动检测并直链下载对应平台安装包。
 - **Android 优先的后台保活（防绘图断联）**
   - 绘图或 Agent 多轮生成开始时，自动启动 Android 原生 `ForegroundService`（`foregroundServiceType="dataSync"`），通知栏实时展示运行中的任务数与已耗时。
   - 通过原生 Kotlin `MethodChannel` 在生成期间持有 `PARTIAL_WAKE_LOCK` 与 `WIFI_MODE_FULL_LOW_LATENCY`，防止切后台或息屏进入 Doze 模式导致长连接 / SSE 流式生图中断。
@@ -101,11 +111,20 @@ flutter build apk --release --split-per-abi
 
 构建产物位于 `build/app/outputs/flutter-apk/`。
 
+### 构建 Windows 桌面版
+
+```powershell
+flutter config --enable-windows-desktop
+flutter build windows --release
+```
+
+构建产物位于 `build/windows/x64/runner/Release/`，可使用 [windows/packaging/installer.iss](windows/packaging/installer.iss) 通过 Inno Setup 6 打包安装程序。
+
 ### GitHub Actions 自动构建与发布
 
-仓库已配置 [Android Build & Release](.github/workflows/android-build.yml) 工作流：
-- 推送到 `main` 分支：自动执行静态分析、单元测试，使用仓库 Secrets 中的签名密钥编译分 ABI 正式版 APK，并上传至 Actions Artifacts。
-- 推送 `v*` 标签（例如 `git tag v1.0.1 && git push origin v1.0.1`）或在 Actions 页面手动点击 **Run workflow** 并填写 `release_tag`：自动编译正式签名 APK、生成 `SHA256SUMS.txt` 并发布/更新对应的 GitHub Release。
+仓库已配置 [Build & Release (Android & Windows)](.github/workflows/android-build.yml) 双端并行工作流：
+- 推送到 `main` 分支：并行运行 `build-android`（`ubuntu-latest`，含静态分析、单元测试与分 ABI 正式签名 APK 构建）与 `build-windows`（`windows-latest`，构建 x64 便携版 ZIP 与 Inno Setup 安装包 EXE），并上传至 Actions Artifacts。
+- 推送 `v*` 标签（例如 `git tag v1.6.0 && git push origin v1.6.0`）或在 Actions 页面手动点击 **Run workflow** 并填写 `release_tag`：双端构建完成后由统一 `release` 任务汇总 Android APK、Windows Setup EXE、Windows Portable ZIP 与 `SHA256SUMS.txt` 并发布/更新对应的 GitHub Release。
 
 ---
 

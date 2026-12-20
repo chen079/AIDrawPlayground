@@ -10,6 +10,7 @@ import '../../domain/image_utils.dart';
 import '../../models/reference_asset.dart';
 import '../../models/task_models.dart';
 import '../../services/gallery_album_service.dart';
+import '../../services/gallery_saver_service.dart';
 import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
@@ -25,6 +26,7 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 960),
       builder: (_) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.88,
@@ -55,6 +57,7 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 680),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => Consumer(
           builder: (ctx, modalRef, _) {
@@ -1819,27 +1822,33 @@ class _ReferenceAssetsSheetBodyState
                     ),
                   ),
                 )
-              : GridView.builder(
-                  controller: _detailScrollCtrl,
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(640),
-                  addAutomaticKeepAlives: false,
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
-                    childAspectRatio: 0.88,
-                  ),
-                  itemCount: visibleItems.length,
-                  itemBuilder: (_, idx) {
-                    final asset = visibleItems[idx];
-                    final selected = asset.selectedAsReference;
-                    return RepaintBoundary(
-                      child: GestureDetector(
-                        onTap: () => ref
-                            .read(referenceAssetsProvider.notifier)
-                            .toggleSelectedAsReference(asset.id),
-                        onLongPress: () => _showAssetContextMenu(asset),
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = constraints.maxWidth >= 780
+                        ? 5
+                        : (constraints.maxWidth >= 520 ? 4 : 3);
+                    return GridView.builder(
+                      controller: _detailScrollCtrl,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(640),
+                      addAutomaticKeepAlives: false,
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
+                        childAspectRatio: 0.88,
+                      ),
+                      itemCount: visibleItems.length,
+                      itemBuilder: (_, idx) {
+                        final asset = visibleItems[idx];
+                        final selected = asset.selectedAsReference;
+                        return RepaintBoundary(
+                          child: GestureDetector(
+                            onTap: () => ref
+                                .read(referenceAssetsProvider.notifier)
+                                .toggleSelectedAsReference(asset.id),
+                            onLongPress: () => _showAssetContextMenu(asset),
+                            onSecondaryTap: () => _showAssetContextMenu(asset),
                         child: Container(
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(12),
@@ -1936,7 +1945,9 @@ class _ReferenceAssetsSheetBodyState
                       ),
                     );
                   },
-                ),
+                );
+              },
+            ),
         ),
 
         // 底部固定引用栏
@@ -2137,8 +2148,17 @@ class _ReferenceAssetsSheetBodyState
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                 ),
                 onPressed: _importing ? null : _openAlbumMultiImportDialog,
-                icon: const Icon(Icons.photo_album_outlined, size: 16),
-                label: const Text('导入相册', maxLines: 1, softWrap: false),
+                icon: Icon(
+                  GallerySaverService.isDesktop
+                      ? Icons.folder_open_rounded
+                      : Icons.photo_album_outlined,
+                  size: 16,
+                ),
+                label: Text(
+                  GallerySaverService.isDesktop ? '导入文件夹' : '导入相册',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
               ),
               const SizedBox(width: 6),
               IconButton.filledTonal(
@@ -2228,27 +2248,40 @@ class _ReferenceAssetsSheetBodyState
                           FilledButton.icon(
                             onPressed:
                                 _importing ? null : _openAlbumMultiImportDialog,
-                            icon: const Icon(Icons.photo_album_outlined, size: 17),
-                            label: const Text('整册导入本机相册'),
+                            icon: Icon(
+                              GallerySaverService.isDesktop
+                                  ? Icons.folder_open_rounded
+                                  : Icons.photo_album_outlined,
+                              size: 17,
+                            ),
+                            label: Text(
+                              GallerySaverService.isDesktop
+                                  ? '从本地文件夹批量导入'
+                                  : '整册导入本机相册',
+                            ),
                           ),
                         ],
                       ),
                     ),
                   )
-                : GridView.builder(
-                    controller: _librariesScrollCtrl,
-                    scrollCacheExtent: const ScrollCacheExtent.pixels(720),
-                    addAutomaticKeepAlives: false,
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 10,
-                      mainAxisSpacing: 10,
-                      childAspectRatio: 0.74,
-                    ),
-                    itemCount: filteredLibs.length,
-                    itemBuilder: (_, idx) {
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final cols = constraints.maxWidth >= 780
+                          ? 4
+                          : (constraints.maxWidth >= 520 ? 3 : 2);
+                      return GridView.builder(
+                        controller: _librariesScrollCtrl,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(720),
+                        addAutomaticKeepAlives: false,
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: cols,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
+                          childAspectRatio: 0.74,
+                        ),
+                        itemCount: filteredLibs.length,
+                        itemBuilder: (_, idx) {
                       final lib = filteredLibs[idx];
                       final all = state.assetsInLibrary(lib.id);
                       final pinned = state.selectedReferencesInLibrary(lib.id);
@@ -2436,7 +2469,9 @@ class _ReferenceAssetsSheetBodyState
                         ),
                       );
                     },
-                  ),
+                  );
+                },
+              ),
           ),
         ] else ...[
           if (composerDrafts.isNotEmpty)

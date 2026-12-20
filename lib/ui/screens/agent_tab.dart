@@ -254,8 +254,11 @@ class _AgentTabState extends ConsumerState<AgentTab> {
         : rawConv;
     final theme = Theme.of(context);
 
-    return Column(
-      children: [
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 960),
+        child: Column(
+          children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
           child: Row(
@@ -630,13 +633,21 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                       icon: const Icon(Icons.add_photo_alternate_outlined),
                     ),
                     Expanded(
-                      child: TextField(
-                        controller: _inputCtrl,
-                        minLines: 1,
-                        maxLines: 4,
-                        decoration: const InputDecoration(
-                          hintText: '告诉 Agent 你想画什么，或如何修改上一张图…',
-                          isDense: true,
+                      child: CallbackShortcuts(
+                        bindings: <ShortcutActivator, VoidCallback>{
+                          const SingleActivator(LogicalKeyboardKey.enter, control: true):
+                              () {
+                            if (!agentState.isRunning) _send();
+                          },
+                        },
+                        child: TextField(
+                          controller: _inputCtrl,
+                          minLines: 1,
+                          maxLines: 4,
+                          decoration: const InputDecoration(
+                            hintText: '告诉 Agent 你想画什么，或如何修改上一张图…',
+                            isDense: true,
+                          ),
                         ),
                       ),
                     ),
@@ -661,6 +672,8 @@ class _AgentTabState extends ConsumerState<AgentTab> {
           ),
         ),
       ],
+        ),
+      ),
     );
   }
 }

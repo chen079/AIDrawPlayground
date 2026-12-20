@@ -251,6 +251,7 @@ class NotificationService {
         category: AndroidNotificationCategory.progress,
       ),
       iOS: const DarwinNotificationDetails(presentAlert: false, presentSound: false),
+      windows: const WindowsNotificationDetails(),
     );
 
     if (!shouldNotify(policy)) return;
@@ -319,6 +320,7 @@ class NotificationService {
         category: AndroidNotificationCategory.status,
       ),
       iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true),
+      windows: const WindowsNotificationDetails(),
     );
 
     if (!shouldNotify(policy)) return;

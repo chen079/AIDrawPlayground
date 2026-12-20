@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +17,20 @@ void main() {
   runApp(const ProviderScope(child: AiDrawPlaygroundApp()));
 }
 
+/// 桌面端友好滚动行为：允许鼠标与触控板直接拖拽横向滚动条与列表
+class AppScrollBehavior extends MaterialScrollBehavior {
+  const AppScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.unknown,
+      };
+}
+
 class AiDrawPlaygroundApp extends ConsumerWidget {
   const AiDrawPlaygroundApp({super.key});
 
@@ -29,6 +45,7 @@ class AiDrawPlaygroundApp extends ConsumerWidget {
     return MaterialApp(
       title: 'AI Draw Playground',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const AppScrollBehavior(),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: settings.themeMode,

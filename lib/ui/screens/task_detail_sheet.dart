@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gal/gal.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,6 +9,7 @@ import '../../domain/image_utils.dart';
 import '../../domain/size_utils.dart';
 import '../../models/reference_asset.dart';
 import '../../models/task_models.dart';
+import '../../services/gallery_saver_service.dart';
 import '../../services/image_clipboard_service.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
@@ -40,6 +40,7 @@ class TaskDetailSheet extends ConsumerStatefulWidget {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 920),
       builder: (_) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.86,
@@ -1040,17 +1041,30 @@ class _TaskDetailContent extends ConsumerWidget {
   Future<void> _saveAll(BuildContext context, WidgetRef ref, TaskRecord task) async {
     final store = ref.read(imageStoreProvider);
     var saved = 0;
+    String? lastSavedPath;
     for (final id in task.outputImageIds) {
       final path = await store.getFilePath(id);
       if (path != null && !path.toLowerCase().endsWith('.svg')) {
         try {
-          await Gal.putImage(path, album: 'AIDrawPlayground');
+          lastSavedPath = await GallerySaverService.saveImage(
+            path,
+            album: 'AIDrawPlayground',
+          );
           saved++;
         } catch (_) {}
       }
     }
     if (context.mounted) {
-      AppToast.success(context, '已保存 $saved 张图片到系统相册');
+      AppToast.success(
+        context,
+        '已保存 $saved 张图片到${GallerySaverService.saveDestinationLabel}',
+        actionLabel: (GallerySaverService.isDesktop && lastSavedPath != null)
+            ? '打开文件夹'
+            : null,
+        onAction: (GallerySaverService.isDesktop && lastSavedPath != null)
+            ? () => GallerySaverService.revealInFileManager(lastSavedPath!)
+            : null,
+      );
     }
   }
 

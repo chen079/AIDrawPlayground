@@ -710,7 +710,8 @@ void main() {
     expect(container.read(settingsProvider).autoSaveToGallery, isFalse);
 
     // 切换开关：仅更新草稿，未点击保存前不立即写入 settingsProvider
-    await tester.tap(find.text('生成完成自动保存到系统相册'));
+    final autoSaveLabel = find.textContaining('生成完成自动保存到');
+    await tester.tap(autoSaveLabel.first);
     await tester.pumpAndSettle();
     expect(find.text('未保存'), findsOneWidget);
     expect(container.read(settingsProvider).autoSaveToGallery, isFalse);

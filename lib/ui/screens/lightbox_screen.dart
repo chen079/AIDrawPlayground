@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:gal/gal.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:share_plus/share_plus.dart';
@@ -11,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../domain/image_utils.dart';
 import '../../models/task_models.dart';
+import '../../services/gallery_saver_service.dart';
 import '../../services/image_clipboard_service.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
@@ -197,9 +197,17 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
         await _shareCurrent();
         return;
       }
-      await Gal.putImage(path, album: 'AIDrawPlayground');
+      final savedPath =
+          await GallerySaverService.saveImage(path, album: 'AIDrawPlayground');
       if (mounted) {
-        AppToast.success(context, '已保存到相册 (Pictures/AIDrawPlayground)');
+        AppToast.success(
+          context,
+          '已保存到${GallerySaverService.saveDestinationLabel} (Pictures/AIDrawPlayground)',
+          actionLabel: GallerySaverService.isDesktop ? '打开文件夹' : null,
+          onAction: GallerySaverService.isDesktop
+              ? () => GallerySaverService.revealInFileManager(savedPath)
+              : null,
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -207,6 +215,40 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
       }
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _revealCurrentInFileManager() async {
+    final path =
+        await ref.read(imageStoreProvider).getFilePath(_currentImageId);
+    if (path == null) return;
+    final ok = await GallerySaverService.revealInFileManager(path);
+    if (!ok && mounted) {
+      AppToast.info(context, '无法在文件管理器中打开此文件');
+    }
+  }
+
+  void _stepPrevious() {
+    if (_currentIndex > 0) {
+      _pageController.previousPage(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    } else if (_taskIndex > 0) {
+      _switchToTask(_taskIndex - 1);
+    }
+  }
+
+  void _stepNext() {
+    if (_currentIndex < _imageIds.length - 1) {
+      _pageController.nextPage(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    } else if (widget.taskList != null &&
+        _taskIndex >= 0 &&
+        _taskIndex < widget.taskList!.length - 1) {
+      _switchToTask(_taskIndex + 1);
     }
   }
 
@@ -348,7 +390,28 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
         ? 0
         : _compareCandidateIdx.clamp(0, candidates.length - 1);
 
-    return Scaffold(
+    final wideScreen = MediaQuery.sizeOf(context).width >= 760;
+
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): _stepPrevious,
+        const SingleActivator(LogicalKeyboardKey.arrowRight): _stepNext,
+        const SingleActivator(LogicalKeyboardKey.keyC): () {
+          if (candidates.isNotEmpty) {
+            setState(() => _compareMode = !_compareMode);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.keyC, control: true):
+            _copyCurrentToClipboard,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black.withValues(alpha: 0.72),
@@ -405,6 +468,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
               if (val == 'outpaint') _openOutpaint();
               if (val == 'asset') _saveToAssetLibrary();
               if (val == 'copy') _copyCurrentToClipboard();
+              if (val == 'reveal') _revealCurrentInFileManager();
               if (val == 'upload') _uploadToImageHost();
               if (val == 'share') _shareCurrent();
             },
@@ -433,6 +497,15 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
                   title: Text('复制图片到剪贴板'),
                 ),
               ),
+              if (GallerySaverService.isDesktop)
+                const PopupMenuItem(
+                  value: 'reveal',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.folder_open_rounded),
+                    title: Text('在文件夹中显示'),
+                  ),
+                ),
               PopupMenuItem(
                 value: 'upload',
                 enabled: !_uploading,
@@ -532,40 +605,82 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
                 if (paths == null) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                return PhotoViewGallery.builder(
-                  pageController: _pageController,
-                  itemCount: paths.length,
-                  onPageChanged: (i) => setState(() {
-                    _currentIndex = i;
-                    _compareCandidateIdx = 0;
-                  }),
-                  builder: (context, index) {
-                    final path = paths[index];
-                    if (path == null) {
-                      return PhotoViewGalleryPageOptions.customChild(
-                        child: const Center(
-                          child: Icon(Icons.broken_image_outlined,
-                              color: Colors.white54, size: 48),
-                        ),
-                      );
-                    }
-                    if (path.toLowerCase().endsWith('.svg')) {
-                      return PhotoViewGalleryPageOptions.customChild(
-                        child: Center(
-                          child: Container(
-                            color: Colors.white,
-                            padding: const EdgeInsets.all(16),
-                            child: SvgPicture.file(File(path)),
+                return Stack(
+                  children: [
+                    PhotoViewGallery.builder(
+                      pageController: _pageController,
+                      itemCount: paths.length,
+                      onPageChanged: (i) => setState(() {
+                        _currentIndex = i;
+                        _compareCandidateIdx = 0;
+                      }),
+                      builder: (context, index) {
+                        final path = paths[index];
+                        if (path == null) {
+                          return PhotoViewGalleryPageOptions.customChild(
+                            child: const Center(
+                              child: Icon(Icons.broken_image_outlined,
+                                  color: Colors.white54, size: 48),
+                            ),
+                          );
+                        }
+                        if (path.toLowerCase().endsWith('.svg')) {
+                          return PhotoViewGalleryPageOptions.customChild(
+                            child: Center(
+                              child: Container(
+                                color: Colors.white,
+                                padding: const EdgeInsets.all(16),
+                                child: SvgPicture.file(File(path)),
+                              ),
+                            ),
+                          );
+                        }
+                        return PhotoViewGalleryPageOptions(
+                          imageProvider: FileImage(File(path)),
+                          minScale: PhotoViewComputedScale.contained,
+                          maxScale: PhotoViewComputedScale.covered * 4.0,
+                        );
+                      },
+                    ),
+                    if (wideScreen && paths.length > 1) ...[
+                      if (_currentIndex > 0)
+                        Positioned(
+                          left: 16,
+                          top: 0,
+                          bottom: 0,
+                          child: Center(
+                            child: IconButton.filled(
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    Colors.black.withValues(alpha: 0.55),
+                                foregroundColor: Colors.white,
+                              ),
+                              tooltip: '上一张 (←)',
+                              onPressed: _stepPrevious,
+                              icon: const Icon(Icons.chevron_left_rounded, size: 28),
+                            ),
                           ),
                         ),
-                      );
-                    }
-                    return PhotoViewGalleryPageOptions(
-                      imageProvider: FileImage(File(path)),
-                      minScale: PhotoViewComputedScale.contained,
-                      maxScale: PhotoViewComputedScale.covered * 4.0,
-                    );
-                  },
+                      if (_currentIndex < paths.length - 1)
+                        Positioned(
+                          right: 16,
+                          top: 0,
+                          bottom: 0,
+                          child: Center(
+                            child: IconButton.filled(
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    Colors.black.withValues(alpha: 0.55),
+                                foregroundColor: Colors.white,
+                              ),
+                              tooltip: '下一张 (→)',
+                              onPressed: _stepNext,
+                              icon: const Icon(Icons.chevron_right_rounded, size: 28),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ],
                 );
               },
             ),
@@ -613,6 +728,8 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
               ),
             )
           : null,
+        ),
+      ),
     );
   }
 }

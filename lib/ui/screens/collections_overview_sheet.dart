@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gal/gal.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../models/task_models.dart';
+import '../../services/gallery_saver_service.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../widgets/app_toast.dart';
@@ -30,6 +29,7 @@ class CollectionsOverviewSheet extends ConsumerWidget {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 920),
       builder: (_) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.78,
@@ -74,9 +74,18 @@ class _CollectionsOverviewContent extends ConsumerWidget {
     try {
       final zip =
           await ref.read(backupServiceProvider).exportSelectedTasksImagesZip(tasks);
-      await SharePlus.instance.share(
-        ShareParams(files: [XFile(zip.path)], text: 'AI Draw Playground 收藏夹「$title」'),
+      final savedPath = await GallerySaverService.exportFile(
+        zip,
+        shareText: 'AI Draw Playground 收藏夹「$title」',
       );
+      if (context.mounted && GallerySaverService.isDesktop && savedPath != null) {
+        AppToast.success(
+          context,
+          '收藏夹已导出',
+          actionLabel: '打开文件夹',
+          onAction: () => GallerySaverService.revealInFileManager(savedPath),
+        );
+      }
     } catch (e) {
       if (context.mounted) AppToast.error(context, '导出失败：$e');
     }
@@ -94,7 +103,7 @@ class _CollectionsOverviewContent extends ConsumerWidget {
         final path = await store.getFilePath(imgId);
         if (path != null && !path.toLowerCase().endsWith('.svg')) {
           try {
-            await Gal.putImage(path, album: 'AIDrawPlayground');
+            await GallerySaverService.saveImage(path, album: 'AIDrawPlayground');
             saved++;
           } catch (_) {}
         }
@@ -102,7 +111,10 @@ class _CollectionsOverviewContent extends ConsumerWidget {
     }
     if (context.mounted) {
       if (saved > 0) {
-        AppToast.success(context, '已保存 $saved 张图片到系统相册');
+        AppToast.success(
+          context,
+          '已保存 $saved 张图片到${GallerySaverService.saveDestinationLabel}',
+        );
       } else {
         AppToast.info(context, '该收藏夹中暂无可保存的图片');
       }

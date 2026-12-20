@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
@@ -14,6 +15,7 @@ import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
 import '../../models/reference_asset.dart';
 import '../../models/task_models.dart';
+import '../../services/gallery_saver_service.dart';
 import '../../services/image_clipboard_service.dart';
 import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
@@ -205,6 +207,28 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     super.dispose();
   }
 
+  Future<void> _pasteImageFromClipboard() async {
+    if (!ImageClipboardService.supportsPasteImage) return;
+    final bytes = await ImageClipboardService.readImageBytesFromClipboard();
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      AppToast.info(context, '剪贴板中未检测到图片或图片文件');
+      return;
+    }
+    ref.read(composerProvider.notifier).addInputImage(
+          InputImageDraft(
+            id: _uuid.v4(),
+            bytes: bytes,
+            mimeType: ImageUtils.detectMimeFromBytes(bytes),
+          ),
+        );
+    AppToast.success(
+      context,
+      '已从剪贴板粘贴参考图',
+      icon: Icons.content_paste_rounded,
+    );
+  }
+
   Future<void> _pickImages(ImageSource source) async {
     try {
       if (source == ImageSource.gallery) {
@@ -249,6 +273,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 820),
       builder: (ctx) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.65,
@@ -625,6 +650,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 820),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => Consumer(
           builder: (ctx, modalRef, _) {
@@ -1475,9 +1501,12 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
       ),
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          child: Column(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 980),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               // 批量提交进度条 + 停止按钮
@@ -1995,23 +2024,50 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ),
               ],
 
-              // 提示词输入区
-              TextField(
-                controller: _promptCtrl,
-                focusNode: _promptFocus,
-                minLines: 1,
-                maxLines: 5,
-                onChanged: (v) {
-                  ref.read(composerProvider.notifier).setPrompt(v);
-                  _onPromptCursorOrTextChanged();
+              // 提示词输入区（桌面端支持 Ctrl+Enter 发送、Ctrl+Shift+V 粘贴剪贴板图片、Esc 关闭补全浮层）
+              CallbackShortcuts(
+                bindings: <ShortcutActivator, VoidCallback>{
+                  const SingleActivator(LogicalKeyboardKey.enter, control: true):
+                      () {
+                    if (!_submitting) _submit();
+                  },
+                  if (ImageClipboardService.supportsPasteImage)
+                    const SingleActivator(
+                      LogicalKeyboardKey.keyV,
+                      control: true,
+                      shift: true,
+                    ): _pasteImageFromClipboard,
+                  const SingleActivator(LogicalKeyboardKey.escape): () {
+                    if (_activeAtQuery != null || _tagSuggestions.isNotEmpty) {
+                      setState(() {
+                        _activeAtQuery = null;
+                        _activeTagQuery = null;
+                        _tagSuggestions = const [];
+                      });
+                    }
+                  },
                 },
-                decoration: InputDecoration(
-                  hintText: settings.batchPromptEnabled
-                      ? '批量模式：输入多条提示词，空两行分隔…'
-                      : composer.inputImages.isNotEmpty
-                          ? '描述修改需求，输入 @ 可指定参考图（如 @图1）…'
-                          : '描述你想生成的画面…',
-                  isDense: true,
+                child: TextField(
+                  controller: _promptCtrl,
+                  focusNode: _promptFocus,
+                  minLines: 1,
+                  maxLines: 5,
+                  onChanged: (v) {
+                    ref.read(composerProvider.notifier).setPrompt(v);
+                    _onPromptCursorOrTextChanged();
+                  },
+                  decoration: InputDecoration(
+                    hintText: settings.batchPromptEnabled
+                        ? '批量模式：输入多条提示词，空两行分隔…'
+                        : composer.inputImages.isNotEmpty
+                            ? (GallerySaverService.isDesktop
+                                ? '描述修改需求，输入 @ 指定参考图（Ctrl+Enter 发送）…'
+                                : '描述修改需求，输入 @ 可指定参考图（如 @图1）…')
+                            : (GallerySaverService.isDesktop
+                                ? '描述你想生成的画面（Ctrl+Enter 发送）…'
+                                : '描述你想生成的画面…'),
+                    isDense: true,
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
@@ -2025,6 +2081,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                         : '添加参考图、链接、草图或历史提示词',
                     onSelected: (val) {
                       if (val == 'assets') ReferenceAssetsSheet.show(context);
+                      if (val == 'paste') _pasteImageFromClipboard();
                       if (val == 'gallery') _pickImages(ImageSource.gallery);
                       if (val == 'camera') _pickImages(ImageSource.camera);
                       if (val == 'url') _openAddImageUrlsDialog();
@@ -2042,12 +2099,27 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               : '角色与风格资产库'),
                         ),
                       ),
+                      if (ImageClipboardService.supportsPasteImage)
+                        PopupMenuItem(
+                          value: 'paste',
+                          child: ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.content_paste_rounded),
+                            title: Text(str.isEnglish
+                                ? 'Paste Image from Clipboard'
+                                : '从剪贴板粘贴图片 (Ctrl+Shift+V)'),
+                          ),
+                        ),
                       PopupMenuItem(
                         value: 'gallery',
                         child: ListTile(
                           dense: true,
                           leading: const Icon(Icons.photo_library_outlined),
-                          title: Text(str.isEnglish ? 'Pick from Gallery' : '从相册选择参考图'),
+                          title: Text(str.isEnglish
+                              ? 'Pick Image Files'
+                              : (GallerySaverService.isDesktop
+                                  ? '从本地选择参考图'
+                                  : '从相册选择参考图')),
                         ),
                       ),
                       PopupMenuItem(
@@ -2058,14 +2130,15 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                           title: Text(str.isEnglish ? 'Add from Image URLs' : '通过链接添加参考图'),
                         ),
                       ),
-                      PopupMenuItem(
-                        value: 'camera',
-                        child: ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.camera_alt_outlined),
-                          title: Text(str.isEnglish ? 'Take Photo' : '拍照作为参考图'),
+                      if (!GallerySaverService.isDesktop)
+                        PopupMenuItem(
+                          value: 'camera',
+                          child: ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.camera_alt_outlined),
+                            title: Text(str.isEnglish ? 'Take Photo' : '拍照作为参考图'),
+                          ),
                         ),
-                      ),
                       PopupMenuItem(
                         value: 'sketch',
                         child: ListTile(
@@ -2235,6 +2308,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ],
               ),
             ],
+          ),
+            ),
           ),
         ),
       ),

@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gal/gal.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/image_utils.dart';
 import '../models/reference_asset.dart';
 import '../models/task_models.dart';
+import '../services/gallery_saver_service.dart';
 import '../services/share_intent_service.dart';
 import 'services_provider.dart';
 
@@ -510,7 +510,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     try {
       final path = await ref.read(imageStoreProvider).getFilePath(imageId);
       if (path == null || path.toLowerCase().endsWith('.svg')) return false;
-      await Gal.putImage(path, album: lib.effectiveAlbumName);
+      await GallerySaverService.saveImage(path, album: lib.effectiveAlbumName);
       return true;
     } catch (_) {
       return false;

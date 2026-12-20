@@ -41,6 +41,14 @@ class MasonryGalleryView extends StatelessWidget {
     required this.onLongPressImage,
   });
 
+  /// 按视口宽度自适应瀑布流列数（兼顾手机、平板与宽屏 PC）
+  static int resolveColumnCount(double width) {
+    if (width >= 1440) return 5;
+    if (width >= 1080) return 4;
+    if (width >= 680) return 3;
+    return 2;
+  }
+
   static List<MasonryImageEntry> flattenEntries(
     List<TaskRecord> tasks,
     GalleryFilter filter,
@@ -108,7 +116,7 @@ class MasonryGalleryView extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final colCount = constraints.maxWidth >= 600 ? 3 : 2;
+        final colCount = resolveColumnCount(constraints.maxWidth);
         return MasonryGridView.count(
           crossAxisCount: colCount,
           mainAxisSpacing: 8,
@@ -161,6 +169,7 @@ class _MasonryTile extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         onLongPress: onLongPress,
+        onSecondaryTap: onLongPress,
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),

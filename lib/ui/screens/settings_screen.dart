@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
@@ -20,6 +19,7 @@ import '../../models/cloud_sync_config.dart';
 import '../../models/image_host_config.dart';
 import '../../providers_api/provider_registry.dart';
 import '../../services/background_keepalive_service.dart';
+import '../../services/gallery_saver_service.dart';
 import '../../state/agent_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
@@ -367,7 +367,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final release = await ref.read(appUpdateServiceProvider).checkForUpdate();
       if (!mounted) return;
       if (release == null) {
-        AppToast.success(context, '当前已是最新版本 (v1.5.4)');
+        AppToast.success(context, '当前已是最新版本 (v1.6.0)');
         return;
       }
       await showDialog(
@@ -378,7 +378,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             child: Text(
               release.releaseNotes.isNotEmpty
                   ? release.releaseNotes
-                  : 'GitHub Releases 已发布新版本 APK。',
+                  : 'GitHub Releases 已发布新版本，点击下方按钮下载更新。',
               style: Theme.of(ctx).textTheme.bodySmall?.copyWith(height: 1.5),
             ),
           ),
@@ -388,12 +388,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               onPressed: () {
                 Navigator.of(ctx).pop();
                 launchUrl(
-                  Uri.parse(release.apkDownloadUrl ?? release.htmlUrl),
+                  Uri.parse(release.preferredDownloadUrl ?? release.htmlUrl),
                   mode: LaunchMode.externalApplication,
                 );
               },
               icon: const Icon(Icons.download_rounded, size: 16),
-              label: Text(release.apkDownloadUrl != null ? '下载 APK' : '打开发布页'),
+              label: Text(release.preferredDownloadLabel),
             ),
           ],
         ),
@@ -697,12 +697,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             includeConfig: _exportConfig,
             includeTasks: _exportTasks,
           );
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(zip.path)],
-          text: 'AI Draw Playground 本地备份',
-        ),
+      final savedPath = await GallerySaverService.exportFile(
+        zip,
+        shareText: 'AI Draw Playground 本地备份',
       );
+      if (mounted && GallerySaverService.isDesktop && savedPath != null) {
+        AppToast.success(
+          context,
+          '本地备份已导出',
+          actionLabel: '打开文件夹',
+          onAction: () => GallerySaverService.revealInFileManager(savedPath),
+        );
+      }
     } catch (e) {
       if (mounted) {
         AppToast.error(context, '导出失败：$e');
@@ -845,8 +851,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const SizedBox(width: 12),
           ],
         ),
-        body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 6, 14, 32),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 880),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 32),
         children: [
           // 快速导入 Reference 预置服务商卡片（纯色极简）
           Card(
@@ -880,11 +889,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const SizedBox(height: 12),
 
-          // 1. Android 后台保活与通知
+          // 1. 后台保活与通知（桌面端自动隐藏 Android 专属保活项）
           _SectionCard(
-            title: str.androidKeepAliveSection,
+            title: GallerySaverService.isDesktop
+                ? '后台运行、通知与自动保存'
+                : str.androidKeepAliveSection,
             icon: Icons.shield_outlined,
             children: [
+              if (GallerySaverService.isDesktop)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    '当前运行在桌面端：窗口最小化时可稳定后台生图，并在完成后发送系统通知。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
               if (diag != null && diag.isAndroid) ...[
                 Wrap(
                   spacing: 8,
@@ -920,13 +941,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 const SizedBox(height: 8),
               ],
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('绘图时启用 Android 前台服务保活'),
-                subtitle: const Text('切到后台时自动启用前台服务并合并为单条顶部进度通知，防止息屏断联'),
-                value: _enableKeepAlive,
-                onChanged: (v) => setState(() => _enableKeepAlive = v),
-              ),
+              if (!GallerySaverService.isDesktop)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('绘图时启用 Android 前台服务保活'),
+                  subtitle: const Text('切到后台时自动启用前台服务并合并为单条顶部进度通知，防止息屏断联'),
+                  value: _enableKeepAlive,
+                  onChanged: (v) => setState(() => _enableKeepAlive = v),
+                ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('绘图时保持屏幕常亮'),
@@ -942,7 +964,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('生成完成自动保存到系统相册'),
+                title: Text(
+                  GallerySaverService.isDesktop
+                      ? '生成完成自动保存到图片文件夹'
+                      : '生成完成自动保存到系统相册',
+                ),
                 subtitle: const Text('保存到 Pictures/AIDrawPlayground'),
                 value: _autoSaveToGallery,
                 onChanged: (v) => setState(() => _autoSaveToGallery = v),
@@ -1877,7 +1903,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.5.4 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.6.0 · Flutter Android & Windows AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -1890,7 +1916,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.system_update_outlined),
                 title: Text(str.checkUpdate),
-                subtitle: const Text('检查 GitHub Releases 最新版 APK'),
+                subtitle: const Text('检查 GitHub Releases 最新版（Android / Windows）'),
                 trailing: _checkingUpdate
                     ? const SizedBox(
                         width: 18,
@@ -1921,13 +1947,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.5.4',
+                  applicationVersion: '1.6.0',
                 ),
               ),
             ],
           ),
         ],
-      ),
+            ),
+          ),
+        ),
       ),
     );
   }

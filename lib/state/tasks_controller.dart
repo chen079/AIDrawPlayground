@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gal/gal.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/image_utils.dart';
@@ -15,6 +14,7 @@ import '../models/reference_asset.dart';
 import '../models/task_models.dart';
 import '../providers_api/provider_registry.dart';
 import '../providers_api/provider_types.dart';
+import '../services/gallery_saver_service.dart';
 import 'reference_assets_controller.dart';
 import 'services_provider.dart';
 
@@ -838,7 +838,7 @@ class TasksNotifier extends Notifier<TasksState> {
 
       if (settings.autoSaveToGallery && filePath != null && !filePath.endsWith('.svg')) {
         try {
-          await Gal.putImage(filePath, album: 'AIDrawPlayground');
+          await GallerySaverService.saveImage(filePath, album: 'AIDrawPlayground');
         } catch (_) {}
       }
     }

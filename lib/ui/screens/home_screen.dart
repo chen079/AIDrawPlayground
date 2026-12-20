@@ -1,16 +1,17 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gal/gal.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../domain/app_strings.dart';
 import '../../domain/image_utils.dart';
 import '../../models/task_models.dart';
 import '../../services/app_update_service.dart';
+import '../../services/gallery_saver_service.dart';
 import '../../services/share_intent_service.dart';
 import '../../state/agent_controller.dart';
 import '../../state/reference_assets_controller.dart';
@@ -318,7 +319,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           child: Text(
             release.releaseNotes.isNotEmpty
                 ? release.releaseNotes
-                : 'GitHub Releases 已有新版 APK 可供下载更新。',
+                : 'GitHub Releases 已发布新版本，点击下方按钮下载更新。',
             style: Theme.of(ctx).textTheme.bodySmall?.copyWith(height: 1.5),
           ),
         ),
@@ -331,12 +332,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             onPressed: () {
               Navigator.of(ctx).pop();
               launchUrl(
-                Uri.parse(release.apkDownloadUrl ?? release.htmlUrl),
+                Uri.parse(release.preferredDownloadUrl ?? release.htmlUrl),
                 mode: LaunchMode.externalApplication,
               );
             },
             icon: const Icon(Icons.download_rounded, size: 16),
-            label: Text(release.apkDownloadUrl != null ? '下载 APK' : '查看发布页'),
+            label: Text(release.preferredDownloadLabel),
           ),
         ],
       ),
@@ -388,19 +389,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         .toList();
     final store = ref.read(imageStoreProvider);
     var saved = 0;
+    String? lastSavedPath;
     for (final t in tasks) {
       for (final imgId in t.outputImageIds) {
         final path = await store.getFilePath(imgId);
         if (path != null && !path.toLowerCase().endsWith('.svg')) {
           try {
-            await Gal.putImage(path, album: 'AIDrawPlayground');
+            lastSavedPath = await GallerySaverService.saveImage(
+              path,
+              album: 'AIDrawPlayground',
+            );
             saved++;
           } catch (_) {}
         }
       }
     }
     _exitSelectionMode();
-    if (mounted) AppToast.success(context, '已批量保存 $saved 张图片到系统相册');
+    if (mounted) {
+      AppToast.success(
+        context,
+        '已批量保存 $saved 张图片到${GallerySaverService.saveDestinationLabel}',
+        actionLabel: (GallerySaverService.isDesktop && lastSavedPath != null)
+            ? '打开文件夹'
+            : null,
+        onAction: (GallerySaverService.isDesktop && lastSavedPath != null)
+            ? () => GallerySaverService.revealInFileManager(lastSavedPath!)
+            : null,
+      );
+    }
   }
 
   Future<void> _batchExportZip() async {
@@ -412,10 +428,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     try {
       final zip =
           await ref.read(backupServiceProvider).exportSelectedTasksImagesZip(tasks);
-      await SharePlus.instance.share(
-        ShareParams(files: [XFile(zip.path)], text: 'AI Draw Playground 批量导出图片'),
+      final savedPath = await GallerySaverService.exportFile(
+        zip,
+        shareText: 'AI Draw Playground 批量导出图片',
       );
       _exitSelectionMode();
+      if (mounted && GallerySaverService.isDesktop && savedPath != null) {
+        AppToast.success(
+          context,
+          '批量图片已导出',
+          actionLabel: '打开文件夹',
+          onAction: () => GallerySaverService.revealInFileManager(savedPath),
+        );
+      }
     } catch (e) {
       if (mounted) AppToast.error(context, '导出失败：$e');
     }
@@ -719,7 +744,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final theme = Theme.of(context);
 
     return WithForegroundTask(
-      child: Scaffold(
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+            if (_tabIndex == 0) {
+              setState(() => _showSearch = true);
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.keyB, control: true): () {
+            if (_tabIndex == 0) {
+              ReferenceAssetsSheet.show(context);
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.escape): () {
+            if (_showSearch) {
+              setState(() => _showSearch = false);
+              _searchCtrl.clear();
+              ref.read(tasksProvider.notifier).setSearchQuery('');
+            } else if (_selectionMode) {
+              _exitSelectionMode();
+            }
+          },
+        },
+        child: Scaffold(
         appBar: AppBar(
           titleSpacing: 14,
           title: _showSearch
@@ -933,31 +980,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         ),
         body: Column(
           children: [
-            // 纯色分段导航条
+            // 纯色分段导航条（桌面宽屏居中收束宽度，手机全宽）
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
-              child: Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: theme.cardColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: theme.dividerColor),
-                ),
-                child: Row(
-                  children: [
-                    _SegmentButton(
-                      icon: Icons.photo_library_outlined,
-                      label: str.gallery,
-                      selected: _tabIndex == 0,
-                      onTap: () => setState(() => _tabIndex = 0),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width >= 720
+                        ? 420
+                        : double.infinity,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: theme.cardColor,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: theme.dividerColor),
                     ),
-                    _SegmentButton(
-                      icon: Icons.chat_bubble_outline_rounded,
-                      label: str.agent,
-                      selected: _tabIndex == 1,
-                      onTap: () => setState(() => _tabIndex = 1),
+                    child: Row(
+                      children: [
+                        _SegmentButton(
+                          icon: Icons.photo_library_outlined,
+                          label: str.gallery,
+                          selected: _tabIndex == 0,
+                          onTap: () => setState(() => _tabIndex = 0),
+                        ),
+                        _SegmentButton(
+                          icon: Icons.chat_bubble_outline_rounded,
+                          label: str.agent,
+                          selected: _tabIndex == 1,
+                          onTap: () => setState(() => _tabIndex = 1),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1246,135 +1302,174 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                             onLongPressImage: (entry) =>
                                 _showMasonryImageActions(entry, visibleTasks),
                           )
-                        : ListView.builder(
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(640),
-                        addAutomaticKeepAlives: false,
-                        padding: const EdgeInsets.only(bottom: 12),
-                        itemCount: visibleTasks.length,
-                        itemBuilder: (_, idx) {
-                          final task = visibleTasks[idx];
-                          final isSelected = _selectedTaskIds.contains(task.id);
-                          return TaskCard(
-                            key: ValueKey(task.id),
-                            task: task,
-                            selectionMode: _selectionMode,
-                            selected: isSelected,
-                            alwaysShowRetry: settings.alwaysShowRetryButton,
-                            onLongPress: () => _toggleSelectTask(task.id),
-                            onTapImage: () {
-                              final ids = task.outputImageIds.isNotEmpty
-                                  ? task.outputImageIds
-                                  : [
-                                      if (task.partialPreviewImageId != null)
-                                        task.partialPreviewImageId!
-                                    ];
-                              if (ids.isEmpty) return;
-                              final withImages = visibleTasks
-                                  .where((t) =>
-                                      t.outputImageIds.isNotEmpty ||
-                                      t.partialPreviewImageId != null)
-                                  .toList();
-                              final tIdx = withImages.indexWhere((t) => t.id == task.id);
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => LightboxScreen(
-                                    imageIds: ids,
-                                    title: task.prompt,
-                                    taskList: withImages,
-                                    initialTaskIndex: tIdx >= 0 ? tIdx : null,
-                                  ),
-                                ),
-                              );
-                            },
-                            onTapCard: () {
-                              if (_selectionMode) {
-                                _toggleSelectTask(task.id);
-                              } else {
-                                TaskDetailSheet.show(
-                                  context,
-                                  task.id,
-                                  navigationTaskIds: visibleTasks
-                                      .map((t) => t.id)
-                                      .toList(),
-                                );
-                              }
-                            },
-                            onToggleFavorite: () => ref
-                                .read(tasksProvider.notifier)
-                                .toggleFavorite(task.id),
-                            savedToLibrary: assetsState
-                                .hasAnyImageInLibraries(task.outputImageIds),
-                            onSaveToLibrary: task.outputImageIds.isNotEmpty
-                                ? () => ReferenceAssetsSheet
-                                    .showSaveTaskToLibrariesSheet(
-                                      context,
-                                      ref,
-                                      task,
-                                    )
-                                : null,
-                            onRetry: () =>
-                                ref.read(tasksProvider.notifier).retryTask(task),
-                            onUseAsReference: () async {
-                              if (task.outputImageIds.isEmpty) return;
-                              final firstId = task.outputImageIds.first;
-                              final bytes = await ref
-                                  .read(imageStoreProvider)
-                                  .readBytes(firstId);
-                              if (bytes != null) {
-                                ref.read(composerProvider.notifier).addInputImage(
-                                      InputImageDraft(
-                                        id: firstId,
-                                        bytes: bytes,
-                                        mimeType:
-                                            ImageUtils.detectMimeFromBytes(bytes),
+                        : LayoutBuilder(
+                            builder: (context, constraints) {
+                              Widget buildTaskCard(int idx) {
+                                final task = visibleTasks[idx];
+                                final isSelected =
+                                    _selectedTaskIds.contains(task.id);
+                                return TaskCard(
+                                  key: ValueKey(task.id),
+                                  task: task,
+                                  selectionMode: _selectionMode,
+                                  selected: isSelected,
+                                  alwaysShowRetry:
+                                      settings.alwaysShowRetryButton,
+                                  onLongPress: () => _toggleSelectTask(task.id),
+                                  onTapImage: () {
+                                    final ids = task.outputImageIds.isNotEmpty
+                                        ? task.outputImageIds
+                                        : [
+                                            if (task.partialPreviewImageId !=
+                                                null)
+                                              task.partialPreviewImageId!
+                                          ];
+                                    if (ids.isEmpty) return;
+                                    final withImages = visibleTasks
+                                        .where((t) =>
+                                            t.outputImageIds.isNotEmpty ||
+                                            t.partialPreviewImageId != null)
+                                        .toList();
+                                    final tIdx = withImages
+                                        .indexWhere((t) => t.id == task.id);
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => LightboxScreen(
+                                          imageIds: ids,
+                                          title: task.prompt,
+                                          taskList: withImages,
+                                          initialTaskIndex:
+                                              tIdx >= 0 ? tIdx : null,
+                                        ),
                                       ),
                                     );
-                                if (context.mounted) {
-                                  AppToast.success(
-                                    context,
-                                    '已添加到参考图列表',
-                                    icon: Icons.add_photo_alternate_outlined,
-                                  );
-                                }
+                                  },
+                                  onTapCard: () {
+                                    if (_selectionMode) {
+                                      _toggleSelectTask(task.id);
+                                    } else {
+                                      TaskDetailSheet.show(
+                                        context,
+                                        task.id,
+                                        navigationTaskIds: visibleTasks
+                                            .map((t) => t.id)
+                                            .toList(),
+                                      );
+                                    }
+                                  },
+                                  onToggleFavorite: () => ref
+                                      .read(tasksProvider.notifier)
+                                      .toggleFavorite(task.id),
+                                  savedToLibrary: assetsState
+                                      .hasAnyImageInLibraries(
+                                          task.outputImageIds),
+                                  onSaveToLibrary: task
+                                          .outputImageIds.isNotEmpty
+                                      ? () => ReferenceAssetsSheet
+                                          .showSaveTaskToLibrariesSheet(
+                                            context,
+                                            ref,
+                                            task,
+                                          )
+                                      : null,
+                                  onRetry: () => ref
+                                      .read(tasksProvider.notifier)
+                                      .retryTask(task),
+                                  onUseAsReference: () async {
+                                    if (task.outputImageIds.isEmpty) return;
+                                    final firstId = task.outputImageIds.first;
+                                    final bytes = await ref
+                                        .read(imageStoreProvider)
+                                        .readBytes(firstId);
+                                    if (bytes != null) {
+                                      ref
+                                          .read(composerProvider.notifier)
+                                          .addInputImage(
+                                            InputImageDraft(
+                                              id: firstId,
+                                              bytes: bytes,
+                                              mimeType: ImageUtils
+                                                  .detectMimeFromBytes(bytes),
+                                            ),
+                                          );
+                                      if (context.mounted) {
+                                        AppToast.success(
+                                          context,
+                                          '已添加到参考图列表',
+                                          icon:
+                                              Icons.add_photo_alternate_outlined,
+                                        );
+                                      }
+                                    }
+                                  },
+                                  onDelete: () async {
+                                    final ok = await ConfirmDialog.show(
+                                      context,
+                                      title: '删除任务',
+                                      content: '确定删除这条生成记录及其独享图片吗？删除后无法恢复。',
+                                      confirmLabel: '删除',
+                                      destructive: true,
+                                    );
+                                    if (!ok || !context.mounted) return;
+                                    await ref
+                                        .read(tasksProvider.notifier)
+                                        .deleteTask(task.id);
+                                    if (context.mounted) {
+                                      AppToast.success(context, '已删除任务');
+                                    }
+                                  },
+                                  onCancel: () async {
+                                    final ok = await ConfirmDialog.show(
+                                      context,
+                                      title: '停止生成',
+                                      content: '确定停止当前正在进行的绘图任务吗？',
+                                      confirmLabel: '停止',
+                                      destructive: true,
+                                    );
+                                    if (!ok || !context.mounted) return;
+                                    await ref
+                                        .read(tasksProvider.notifier)
+                                        .cancelTask(task.id);
+                                    if (context.mounted) {
+                                      AppToast.info(context, '已停止生成任务');
+                                    }
+                                  },
+                                );
                               }
-                            },
-                            onDelete: () async {
-                              final ok = await ConfirmDialog.show(
-                                context,
-                                title: '删除任务',
-                                content: '确定删除这条生成记录及其独享图片吗？删除后无法恢复。',
-                                confirmLabel: '删除',
-                                destructive: true,
+
+                              if (constraints.maxWidth >= 920) {
+                                final cols =
+                                    constraints.maxWidth >= 1480 ? 3 : 2;
+                                return MasonryGridView.count(
+                                  crossAxisCount: cols,
+                                  mainAxisSpacing: 2,
+                                  crossAxisSpacing: 2,
+                                  cacheExtent: 720,
+                                  addAutomaticKeepAlives: false,
+                                  padding:
+                                      const EdgeInsets.fromLTRB(6, 0, 6, 12),
+                                  itemCount: visibleTasks.length,
+                                  itemBuilder: (_, idx) => buildTaskCard(idx),
+                                );
+                              }
+
+                              return ListView.builder(
+                                scrollCacheExtent:
+                                    const ScrollCacheExtent.pixels(640),
+                                addAutomaticKeepAlives: false,
+                                padding: const EdgeInsets.only(bottom: 12),
+                                itemCount: visibleTasks.length,
+                                itemBuilder: (_, idx) => buildTaskCard(idx),
                               );
-                              if (!ok || !context.mounted) return;
-                              await ref.read(tasksProvider.notifier).deleteTask(task.id);
-                              if (context.mounted) {
-                                AppToast.success(context, '已删除任务');
-                              }
                             },
-                            onCancel: () async {
-                              final ok = await ConfirmDialog.show(
-                                context,
-                                title: '停止生成',
-                                content: '确定停止当前正在进行的绘图任务吗？',
-                                confirmLabel: '停止',
-                                destructive: true,
-                              );
-                              if (!ok || !context.mounted) return;
-                              await ref.read(tasksProvider.notifier).cancelTask(task.id);
-                              if (context.mounted) {
-                                AppToast.info(context, '已停止生成任务');
-                              }
-                            },
-                          );
-                        },
-                      ),
+                          ),
               ),
 
               const ComposerSheet(),
             ] else
               const Expanded(child: AgentTab()),
           ],
+        ),
         ),
       ),
     );
@@ -1431,7 +1526,7 @@ class _EmptyGalleryHero extends StatelessWidget {
               Text(
                 hasAnyTasks
                     ? '尝试切换筛选条件或清除搜索关键词。'
-                    : '内置 APIMart、摸鱼 AI、JuCodex、MaruCode、Sublyx、Google Gemini、OpenAI、fal.ai 等预置服务商，支持 Android 后台防断联与成图通知。',
+                    : '内置 APIMart、摸鱼 AI、JuCodex、MaruCode、Sublyx、Google Gemini、OpenAI、fal.ai 等预置服务商，支持 Android 与 Windows 跨端创作。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
