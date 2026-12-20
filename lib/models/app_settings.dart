@@ -39,6 +39,24 @@ enum RetryMode {
   }
 }
 
+enum ReferenceImageEditAction {
+  ask,
+  sketch,
+  mask;
+
+  static ReferenceImageEditAction fromString(String? value) {
+    switch (value) {
+      case 'sketch':
+        return ReferenceImageEditAction.sketch;
+      case 'mask':
+        return ReferenceImageEditAction.mask;
+      case 'ask':
+      default:
+        return ReferenceImageEditAction.ask;
+    }
+  }
+}
+
 enum AgentApiConfigMode {
   off,
   native,
@@ -68,12 +86,17 @@ class AppSettings {
   final bool keepScreenAwakeWhileDrawing;
   final bool clearInputAfterSubmit;
   final bool persistInputOnRestart;
+  final ReferenceImageEditAction referenceImageEditAction;
+  final bool reuseTaskApiProfileTemporarily;
+  final bool alwaysShowRetryButton;
   final bool allowPromptRewrite;
+  final bool imagePromptHints;
   final RetryMode retryMode;
   final bool saveTasksToActiveFavoriteCollection;
   final bool autoCheckUpdate;
   final bool batchPromptEnabled;
   final bool batchConcurrent;
+  final bool batchConcurrencyLimited;
   final int batchConcurrency;
   final bool autoSaveToGallery;
   final ImageHostConfig imageHost;
@@ -95,12 +118,17 @@ class AppSettings {
     this.keepScreenAwakeWhileDrawing = false,
     this.clearInputAfterSubmit = true,
     this.persistInputOnRestart = true,
+    this.referenceImageEditAction = ReferenceImageEditAction.ask,
+    this.reuseTaskApiProfileTemporarily = false,
+    this.alwaysShowRetryButton = false,
     this.allowPromptRewrite = true,
+    this.imagePromptHints = true,
     this.retryMode = RetryMode.newTask,
     this.saveTasksToActiveFavoriteCollection = true,
     this.autoCheckUpdate = true,
     this.batchPromptEnabled = false,
     this.batchConcurrent = true,
+    this.batchConcurrencyLimited = true,
     this.batchConcurrency = 2,
     this.autoSaveToGallery = false,
     this.imageHost = const ImageHostConfig(),
@@ -159,12 +187,17 @@ class AppSettings {
     bool? keepScreenAwakeWhileDrawing,
     bool? clearInputAfterSubmit,
     bool? persistInputOnRestart,
+    ReferenceImageEditAction? referenceImageEditAction,
+    bool? reuseTaskApiProfileTemporarily,
+    bool? alwaysShowRetryButton,
     bool? allowPromptRewrite,
+    bool? imagePromptHints,
     RetryMode? retryMode,
     bool? saveTasksToActiveFavoriteCollection,
     bool? autoCheckUpdate,
     bool? batchPromptEnabled,
     bool? batchConcurrent,
+    bool? batchConcurrencyLimited,
     int? batchConcurrency,
     bool? autoSaveToGallery,
     ImageHostConfig? imageHost,
@@ -190,13 +223,22 @@ class AppSettings {
           keepScreenAwakeWhileDrawing ?? this.keepScreenAwakeWhileDrawing,
       clearInputAfterSubmit: clearInputAfterSubmit ?? this.clearInputAfterSubmit,
       persistInputOnRestart: persistInputOnRestart ?? this.persistInputOnRestart,
+      referenceImageEditAction:
+          referenceImageEditAction ?? this.referenceImageEditAction,
+      reuseTaskApiProfileTemporarily:
+          reuseTaskApiProfileTemporarily ?? this.reuseTaskApiProfileTemporarily,
+      alwaysShowRetryButton:
+          alwaysShowRetryButton ?? this.alwaysShowRetryButton,
       allowPromptRewrite: allowPromptRewrite ?? this.allowPromptRewrite,
+      imagePromptHints: imagePromptHints ?? this.imagePromptHints,
       retryMode: retryMode ?? this.retryMode,
       saveTasksToActiveFavoriteCollection:
           saveTasksToActiveFavoriteCollection ?? this.saveTasksToActiveFavoriteCollection,
       autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
       batchPromptEnabled: batchPromptEnabled ?? this.batchPromptEnabled,
       batchConcurrent: batchConcurrent ?? this.batchConcurrent,
+      batchConcurrencyLimited:
+          batchConcurrencyLimited ?? this.batchConcurrencyLimited,
       batchConcurrency: (batchConcurrency ?? this.batchConcurrency).clamp(1, 6),
       autoSaveToGallery: autoSaveToGallery ?? this.autoSaveToGallery,
       imageHost: imageHost ?? this.imageHost,
@@ -253,13 +295,21 @@ class AppSettings {
       keepScreenAwakeWhileDrawing: json['keepScreenAwakeWhileDrawing'] as bool? ?? false,
       clearInputAfterSubmit: json['clearInputAfterSubmit'] as bool? ?? true,
       persistInputOnRestart: json['persistInputOnRestart'] as bool? ?? true,
+      referenceImageEditAction: ReferenceImageEditAction.fromString(
+          json['referenceImageEditAction'] as String?),
+      reuseTaskApiProfileTemporarily:
+          json['reuseTaskApiProfileTemporarily'] as bool? ?? false,
+      alwaysShowRetryButton: json['alwaysShowRetryButton'] as bool? ?? false,
       allowPromptRewrite: json['allowPromptRewrite'] as bool? ?? true,
+      imagePromptHints: json['imagePromptHints'] as bool? ?? true,
       retryMode: RetryMode.fromString(json['retryMode'] as String?),
       saveTasksToActiveFavoriteCollection:
           json['saveTasksToActiveFavoriteCollection'] as bool? ?? true,
       autoCheckUpdate: json['autoCheckUpdate'] as bool? ?? true,
       batchPromptEnabled: json['batchPromptEnabled'] as bool? ?? false,
       batchConcurrent: json['batchConcurrent'] as bool? ?? true,
+      batchConcurrencyLimited:
+          json['batchConcurrencyLimited'] as bool? ?? true,
       batchConcurrency: (json['batchConcurrency'] as num?)?.toInt().clamp(1, 6) ?? 2,
       autoSaveToGallery: json['autoSaveToGallery'] as bool? ?? false,
       imageHost: json['imageHost'] is Map
@@ -292,12 +342,17 @@ class AppSettings {
         'keepScreenAwakeWhileDrawing': keepScreenAwakeWhileDrawing,
         'clearInputAfterSubmit': clearInputAfterSubmit,
         'persistInputOnRestart': persistInputOnRestart,
+        'referenceImageEditAction': referenceImageEditAction.name,
+        'reuseTaskApiProfileTemporarily': reuseTaskApiProfileTemporarily,
+        'alwaysShowRetryButton': alwaysShowRetryButton,
         'allowPromptRewrite': allowPromptRewrite,
+        'imagePromptHints': imagePromptHints,
         'retryMode': retryMode.name,
         'saveTasksToActiveFavoriteCollection': saveTasksToActiveFavoriteCollection,
         'autoCheckUpdate': autoCheckUpdate,
         'batchPromptEnabled': batchPromptEnabled,
         'batchConcurrent': batchConcurrent,
+        'batchConcurrencyLimited': batchConcurrencyLimited,
         'batchConcurrency': batchConcurrency,
         'autoSaveToGallery': autoSaveToGallery,
         'imageHost': imageHost.toJson(),

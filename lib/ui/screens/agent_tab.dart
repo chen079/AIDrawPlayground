@@ -70,6 +70,10 @@ class _AgentTabState extends ConsumerState<AgentTab> {
 
   void _openConversationList() {
     final agentState = ref.read(agentProvider);
+    final privacy = ref.read(privacyModeProvider);
+    final visibleConvs = agentState.conversations
+        .where((c) => !privacy.isConversationHidden(c.id, c.createdAt))
+        .toList();
     showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
@@ -88,9 +92,9 @@ class _AgentTabState extends ConsumerState<AgentTab> {
             Flexible(
               child: ListView.builder(
                 shrinkWrap: true,
-                itemCount: agentState.conversations.length,
+                itemCount: visibleConvs.length,
                 itemBuilder: (_, idx) {
-                  final c = agentState.conversations[idx];
+                  final c = visibleConvs[idx];
                   final selected = c.id == agentState.activeConversationId;
                   return ListTile(
                     selected: selected,
@@ -164,7 +168,12 @@ class _AgentTabState extends ConsumerState<AgentTab> {
   Widget build(BuildContext context) {
     final agentState = ref.watch(agentProvider);
     final settings = ref.watch(settingsProvider);
-    final conv = agentState.activeConversation;
+    final privacy = ref.watch(privacyModeProvider);
+    final rawConv = agentState.activeConversation;
+    final conv = (rawConv != null &&
+            privacy.isConversationHidden(rawConv.id, rawConv.createdAt))
+        ? null
+        : rawConv;
     final theme = Theme.of(context);
 
     return Column(

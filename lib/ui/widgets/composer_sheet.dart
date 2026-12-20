@@ -3,11 +3,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../domain/app_strings.dart';
 import '../../domain/image_utils.dart';
 import '../../domain/model_catalog.dart';
+import '../../domain/model_support.dart';
 import '../../domain/prompt_mentions.dart';
 import '../../domain/size_utils.dart';
+import '../../models/api_profile.dart';
+import '../../models/app_settings.dart';
 import '../../models/task_models.dart';
+import '../../services/image_clipboard_service.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../screens/comment_editor_screen.dart';
@@ -15,6 +20,7 @@ import '../screens/mask_editor_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/sketch_board_screen.dart';
 import '../theme/app_theme.dart';
+import 'add_image_urls_dialog.dart';
 import 'app_toast.dart';
 
 /// 极简紧凑底部绘图输入栏：所有生成参数收纳在统一的参数设置按钮下拉面板内
@@ -198,6 +204,70 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     }
   }
 
+  Future<void> _openAddImageUrlsDialog() async {
+    final composer = ref.read(composerProvider);
+    final remaining = 16 - composer.inputImages.length;
+    if (remaining <= 0) {
+      AppToast.info(context, '最多支持添加 16 张参考图');
+      return;
+    }
+    final existingHashes = composer.inputImages
+        .map((e) => ImageUtils.sha256Hex(e.bytes))
+        .toSet();
+    await AddImageUrlsDialog.show(
+      context,
+      maxRemaining: remaining,
+      existingHashes: existingHashes,
+      onImageAdded: (draft) {
+        ref.read(composerProvider.notifier).addInputImage(draft);
+      },
+    );
+  }
+
+  Future<void> _openMaskEditor(InputImageDraft draft) async {
+    final mask = await Navigator.of(context).push<dynamic>(
+      MaterialPageRoute(
+        builder: (_) => MaskEditorScreen(baseImageBytes: draft.bytes),
+      ),
+    );
+    if (mask != null) {
+      ref.read(composerProvider.notifier).updateInputImage(
+            draft.copyWith(maskPngBytes: mask),
+          );
+    }
+  }
+
+  Future<void> _openSketchEditor(InputImageDraft draft) async {
+    final res = await Navigator.of(context).push<SketchExportResult>(
+      MaterialPageRoute(
+        builder: (_) => SketchBoardScreen(baseImageBytes: draft.bytes),
+      ),
+    );
+    if (res != null) {
+      ref.read(composerProvider.notifier).updateInputImage(
+            draft.copyWith(
+              bytes: res.compositePng,
+              markupPngBytes: res.transparentMarkupPng,
+            ),
+          );
+    }
+  }
+
+  Future<void> _handleReferenceTap(InputImageDraft draft, int index) async {
+    final action = ref.read(settingsProvider).referenceImageEditAction;
+    switch (action) {
+      case ReferenceImageEditAction.sketch:
+        await _openSketchEditor(draft);
+        return;
+      case ReferenceImageEditAction.mask:
+        await _openMaskEditor(draft);
+        return;
+      case ReferenceImageEditAction.ask:
+        await _showReferenceActions(draft, index);
+        return;
+    }
+  }
+
   Future<void> _showReferenceActions(InputImageDraft draft, int index) async {
     await showModalBottomSheet(
       context: context,
@@ -220,16 +290,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               subtitle: const Text('涂抹需要 AI 局部重绘的区域'),
               onTap: () async {
                 Navigator.of(ctx).pop();
-                final mask = await Navigator.of(context).push<dynamic>(
-                  MaterialPageRoute(
-                    builder: (_) => MaskEditorScreen(baseImageBytes: draft.bytes),
-                  ),
-                );
-                if (mask != null) {
-                  ref.read(composerProvider.notifier).updateInputImage(
-                        draft.copyWith(maskPngBytes: mask),
-                      );
-                }
+                await _openMaskEditor(draft);
               },
             ),
             ListTile(
@@ -238,19 +299,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               subtitle: const Text('在参考图上涂鸦或圈选修改说明'),
               onTap: () async {
                 Navigator.of(ctx).pop();
-                final res = await Navigator.of(context).push<SketchExportResult>(
-                  MaterialPageRoute(
-                    builder: (_) => SketchBoardScreen(baseImageBytes: draft.bytes),
-                  ),
-                );
-                if (res != null) {
-                  ref.read(composerProvider.notifier).updateInputImage(
-                        draft.copyWith(
-                          bytes: res.compositePng,
-                          markupPngBytes: res.transparentMarkupPng,
-                        ),
-                      );
-                }
+                await _openSketchEditor(draft);
               },
             ),
             ListTile(
@@ -275,6 +324,24 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                   ref.read(composerProvider.notifier).updateInputImage(
                         draft.copyWith(comments: comments),
                       );
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('复制参考图到剪贴板'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final ok = await ImageClipboardService.copyImageBytes(
+                  draft.bytes,
+                  mimeType: draft.mimeType,
+                );
+                if (mounted) {
+                  if (ok) {
+                    AppToast.success(context, '参考图已复制到剪贴板');
+                  } else {
+                    AppToast.info(context, '当前平台暂不支持直接复制图片到剪贴板');
+                  }
                 }
               },
             ),
@@ -355,10 +422,21 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
         builder: (ctx, setModalState) => Consumer(
           builder: (ctx, modalRef, _) {
             final settings = modalRef.watch(settingsProvider);
-            final profile = settings.activeProfile;
+            final composerSnapshot = modalRef.watch(composerProvider);
+            final profile = (composerSnapshot.tempProfileId != null
+                    ? settings.profileById(composerSnapshot.tempProfileId)
+                    : null) ??
+                settings.activeProfile;
+            final activeModel = composerSnapshot.tempModel ?? profile.activeModel;
             final customDef = settings.customProviderById(profile.provider);
-            final caps =
-                ModelCatalog.capabilitiesFor(profile, profile.activeModel, customDef);
+            final caps = ModelCatalog.capabilitiesFor(
+              profile,
+              activeModel,
+              customDef,
+              draftParams,
+              composerSnapshot.inputImages.length,
+              composerSnapshot.inputImages.any((e) => e.maskPngBytes != null),
+            );
             final params = draftParams;
             final theme = Theme.of(ctx);
 
@@ -795,6 +873,59 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                     ),
                   ],
 
+                  // 4. 批量提示词执行控制（开启批量模式时在参数面板快捷调节）
+                  if (settings.batchPromptEnabled) ...[
+                    const SizedBox(height: 14),
+                    _SettingLabel('批量提示词执行策略'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('排队逐条执行'),
+                          selected: !settings.batchConcurrent,
+                          onSelected: (_) => modalRef
+                              .read(settingsProvider.notifier)
+                              .updateSettings(settings.copyWith(batchConcurrent: false)),
+                        ),
+                        ChoiceChip(
+                          label: const Text('并发执行'),
+                          selected: settings.batchConcurrent,
+                          onSelected: (_) => modalRef
+                              .read(settingsProvider.notifier)
+                              .updateSettings(settings.copyWith(batchConcurrent: true)),
+                        ),
+                        if (settings.batchConcurrent) ...[
+                          FilterChip(
+                            label: Text(
+                              settings.batchConcurrencyLimited
+                                  ? '限并发 (${settings.batchConcurrency})'
+                                  : '不限并发',
+                            ),
+                            selected: settings.batchConcurrencyLimited,
+                            onSelected: (v) => modalRef
+                                .read(settingsProvider.notifier)
+                                .updateSettings(
+                                  settings.copyWith(batchConcurrencyLimited: v),
+                                ),
+                          ),
+                          if (settings.batchConcurrencyLimited)
+                            for (final c in const [2, 3, 4, 6])
+                              ChoiceChip(
+                                label: Text('$c 并发'),
+                                selected: settings.batchConcurrency == c,
+                                onSelected: (_) => modalRef
+                                    .read(settingsProvider.notifier)
+                                    .updateSettings(
+                                      settings.copyWith(batchConcurrency: c),
+                                    ),
+                              ),
+                        ],
+                      ],
+                    ),
+                  ],
+
                   const SizedBox(height: 18),
                   Row(
                     children: [
@@ -893,70 +1024,182 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
 
   Future<void> _pickModelSubSheet(BuildContext parentContext) async {
     final settings = ref.read(settingsProvider);
+    final isEnglish = AppStrings.of(parentContext, settings.language).isEnglish;
+    var query = '';
     await showModalBottomSheet(
       context: parentContext,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: DraggableScrollableSheet(
-          expand: false,
-          initialChildSize: 0.65,
-          maxChildSize: 0.9,
-          builder: (_, sc) => ListView(
-            controller: sc,
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-            children: [
-              Text(
-                '切换模型与配置',
-                style: Theme.of(ctx)
-                    .textTheme
-                    .titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              for (final p in settings.profiles.where((e) => e.showInModelList)) ...[
-                Padding(
-                  padding: const EdgeInsets.only(top: 10, bottom: 4),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: AppTheme.providerColor(p.provider),
-                          shape: BoxShape.circle,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final kw = query.trim().toLowerCase();
+          final visibleProfiles = settings.profiles.where((e) => e.showInModelList).toList();
+          final theme = Theme.of(ctx);
+
+          return SafeArea(
+            child: DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: 0.72,
+              maxChildSize: 0.92,
+              builder: (_, sc) => Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          isEnglish ? 'Select Model & Profile' : '切换模型与配置',
+                          style: theme.textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
                         ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: TextField(
+                      autofocus: false,
+                      onChanged: (v) => setModalState(() => query = v),
+                      decoration: InputDecoration(
+                        hintText: isEnglish
+                            ? 'Search model, profile or provider...'
+                            : '搜索模型、配置名或服务商…',
+                        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                        isDense: true,
+                        suffixIcon: query.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear_rounded, size: 16),
+                                onPressed: () => setModalState(() => query = ''),
+                              )
+                            : null,
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${p.name} · ${p.provider}',
-                        style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: ListView(
+                      controller: sc,
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+                      children: [
+                        for (final p in visibleProfiles) ...() {
+                          final providerLabel = BuiltInProviders.displayName(
+                            p.provider,
+                            isEnglish: isEnglish,
+                          );
+                          final groupMatched = kw.isEmpty ||
+                              p.name.toLowerCase().contains(kw) ||
+                              p.provider.toLowerCase().contains(kw) ||
+                              providerLabel.toLowerCase().contains(kw);
+                          final matchedModels = groupMatched
+                              ? p.modelList
+                              : p.modelList
+                                  .where((m) => m.toLowerCase().contains(kw))
+                                  .toList();
+                          if (matchedModels.isEmpty) return const <Widget>[];
+                          final customDef = settings.customProviderById(p.provider);
+                          final partitioned = ModelSupport.partitionModels(
+                            provider: p.provider,
+                            models: matchedModels,
+                            role: ModelSupportRole.image,
+                            customProvider: customDef,
+                            isEnglish: isEnglish,
+                          );
+
+                          return <Widget>[
+                            Padding(
+                              padding: const EdgeInsets.only(top: 10, bottom: 4),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.providerColor(p.provider),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '${p.name} · $providerLabel',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelMedium?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: theme.colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                      ),
-                    ],
+                            for (final m in partitioned.supported)
+                              ListTile(
+                                dense: true,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                selected: p.id == settings.activeProfileId &&
+                                    p.activeModel == m,
+                                leading: const Icon(Icons.auto_awesome_outlined, size: 17),
+                                title: Text(m),
+                                trailing: p.id == settings.activeProfileId &&
+                                        p.activeModel == m
+                                    ? const Icon(Icons.check_rounded, size: 18)
+                                    : null,
+                                onTap: () {
+                                  ref.read(composerProvider.notifier).clearTempProfile();
+                                  ref
+                                      .read(settingsProvider.notifier)
+                                      .selectProfile(p.id, model: m);
+                                  Navigator.of(ctx).pop();
+                                },
+                              ),
+                            for (final item in partitioned.unsupported)
+                              ListTile(
+                                dense: true,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                leading: Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 16,
+                                  color: theme.colorScheme.onSurfaceVariant
+                                      .withValues(alpha: 0.6),
+                                ),
+                                title: Text(
+                                  item.model,
+                                  style: TextStyle(
+                                    color: theme.colorScheme.onSurfaceVariant
+                                        .withValues(alpha: 0.65),
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  item.reason,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: theme.colorScheme.onSurfaceVariant
+                                        .withValues(alpha: 0.65),
+                                  ),
+                                ),
+                                onTap: () {
+                                  AppToast.info(ctx, item.reason);
+                                },
+                              ),
+                          ];
+                        }(),
+                      ],
+                    ),
                   ),
-                ),
-                for (final m in p.modelList)
-                  ListTile(
-                    dense: true,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                    selected: p.id == settings.activeProfileId && p.activeModel == m,
-                    leading: const Icon(Icons.auto_awesome_outlined, size: 17),
-                    title: Text(m),
-                    trailing: p.id == settings.activeProfileId && p.activeModel == m
-                        ? const Icon(Icons.check_rounded, size: 18)
-                        : null,
-                    onTap: () {
-                      ref.read(settingsProvider.notifier).selectProfile(p.id, model: m);
-                      Navigator.of(ctx).pop();
-                    },
-                  ),
-              ],
-            ],
-          ),
-        ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -965,9 +1208,22 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   Widget build(BuildContext context) {
     final composer = ref.watch(composerProvider);
     final settings = ref.watch(settingsProvider);
-    final profile = settings.activeProfile;
+    final batchProgress = ref.watch(tasksProvider.select((s) => s.batchProgress));
+    final str = AppStrings.of(context, settings.language);
+    final profile = (composer.tempProfileId != null
+            ? settings.profileById(composer.tempProfileId)
+            : null) ??
+        settings.activeProfile;
+    final activeModel = composer.tempModel ?? profile.activeModel;
     final customDef = settings.customProviderById(profile.provider);
-    final caps = ModelCatalog.capabilitiesFor(profile, profile.activeModel, customDef);
+    final caps = ModelCatalog.capabilitiesFor(
+      profile,
+      activeModel,
+      customDef,
+      composer.params,
+      composer.inputImages.length,
+      composer.inputImages.any((e) => e.maskPngBytes != null),
+    );
     final theme = Theme.of(context);
 
     _promptCtrl.imageCount = composer.inputImages.length;
@@ -989,14 +1245,14 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
         ? '${composer.params.aspectRatio ?? 'auto'}${composer.params.resolution != null ? ' ${composer.params.resolution}' : ''}'
         : composer.params.size;
     final summaryParts = [
-      profile.activeModel,
+      activeModel,
       sizeSummary,
-      if (composer.params.n > 1) '${composer.params.n}张',
+      if (composer.params.n > 1) '${composer.params.n}${str.isEnglish ? 'x' : '张'}',
       if (composer.params.quality != 'auto') composer.params.quality,
       if (caps.supportsModeration && composer.params.moderation != 'auto')
-        '审核:${composer.params.moderation}',
+        '${str.isEnglish ? 'Mod' : '审核'}:${composer.params.moderation}',
       if (caps.supportsSafetyTolerance && composer.params.safetyTolerance != null)
-        '安全:${composer.params.safetyTolerance}',
+        '${str.isEnglish ? 'Safe' : '安全'}:${composer.params.safetyTolerance}',
     ];
 
     return Container(
@@ -1011,6 +1267,103 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // 批量提交进度条 + 停止按钮
+              if (batchProgress != null) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          value: batchProgress.total > 0
+                              ? batchProgress.finished / batchProgress.total
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          str.isEnglish
+                              ? 'Batch: ${batchProgress.finished}/${batchProgress.total} done (${batchProgress.started} started)'
+                              : '批量执行中：已完成 ${batchProgress.finished}/${batchProgress.total}（已提交 ${batchProgress.started}）',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () {
+                          ref.read(tasksProvider.notifier).stopBatch();
+                          AppToast.info(
+                            context,
+                            str.isEnglish ? 'Stopped remaining batch tasks' : '已停止剩余批量任务',
+                          );
+                        },
+                        child: Text(
+                          str.isEnglish ? 'Stop' : '停止剩余',
+                          style: TextStyle(
+                            color: theme.colorScheme.error,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // 临时复用 API 配置提示条
+              if (composer.hasTempProfile) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.replay_circle_filled_outlined, size: 15),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          str.isEnglish
+                              ? 'Temp profile: ${composer.tempProfileName ?? ''} · $activeModel'
+                              : '本次临时使用：${composer.tempProfileName ?? ''} · $activeModel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
+                      InkWell(
+                        onTap: () =>
+                            ref.read(composerProvider.notifier).clearTempProfile(),
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(Icons.close_rounded, size: 15),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               // 参考图横向条
               if (composer.inputImages.isNotEmpty) ...[
                 SizedBox(
@@ -1022,7 +1375,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                     itemBuilder: (_, idx) {
                       final item = composer.inputImages[idx];
                       return GestureDetector(
-                        onTap: () => _showReferenceActions(item, idx),
+                        onTap: () => _handleReferenceTap(item, idx),
+                        onLongPress: () => _showReferenceActions(item, idx),
                         child: Stack(
                           children: [
                             ClipRRect(
@@ -1187,44 +1541,55 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               Row(
                 children: [
                   PopupMenuButton<String>(
-                    tooltip: '添加参考图、草图或历史提示词',
+                    tooltip: str.isEnglish
+                        ? 'Add reference image, URL, sketch or history'
+                        : '添加参考图、链接、草图或历史提示词',
                     onSelected: (val) {
                       if (val == 'gallery') _pickImages(ImageSource.gallery);
                       if (val == 'camera') _pickImages(ImageSource.camera);
+                      if (val == 'url') _openAddImageUrlsDialog();
                       if (val == 'sketch') _openBlankSketch();
                       if (val == 'history') _openPromptHistorySheet();
                     },
-                    itemBuilder: (_) => const [
+                    itemBuilder: (_) => [
                       PopupMenuItem(
                         value: 'gallery',
                         child: ListTile(
                           dense: true,
-                          leading: Icon(Icons.photo_library_outlined),
-                          title: Text('从相册选择参考图'),
+                          leading: const Icon(Icons.photo_library_outlined),
+                          title: Text(str.isEnglish ? 'Pick from Gallery' : '从相册选择参考图'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'url',
+                        child: ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.link_rounded),
+                          title: Text(str.isEnglish ? 'Add from Image URLs' : '通过链接添加参考图'),
                         ),
                       ),
                       PopupMenuItem(
                         value: 'camera',
                         child: ListTile(
                           dense: true,
-                          leading: Icon(Icons.camera_alt_outlined),
-                          title: Text('拍照作为参考图'),
+                          leading: const Icon(Icons.camera_alt_outlined),
+                          title: Text(str.isEnglish ? 'Take Photo' : '拍照作为参考图'),
                         ),
                       ),
                       PopupMenuItem(
                         value: 'sketch',
                         child: ListTile(
                           dense: true,
-                          leading: Icon(Icons.draw_outlined),
-                          title: Text('打开空白画板'),
+                          leading: const Icon(Icons.draw_outlined),
+                          title: Text(str.isEnglish ? 'Blank Sketch Board' : '打开空白画板'),
                         ),
                       ),
                       PopupMenuItem(
                         value: 'history',
                         child: ListTile(
                           dense: true,
-                          leading: Icon(Icons.history_rounded),
-                          title: Text('历史提示词'),
+                          leading: const Icon(Icons.history_rounded),
+                          title: Text(str.isEnglish ? 'Prompt History' : '历史提示词'),
                         ),
                       ),
                     ],
@@ -1298,7 +1663,9 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                             )
                           : const Icon(Icons.arrow_upward_rounded, size: 18),
                       label: Text(
-                        composer.inputImages.isNotEmpty ? '编辑' : '生成',
+                        composer.inputImages.isNotEmpty
+                            ? (str.isEnglish ? 'Edit' : '编辑')
+                            : str.generate,
                         maxLines: 1,
                         softWrap: false,
                         style: const TextStyle(fontWeight: FontWeight.w700),

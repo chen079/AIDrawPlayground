@@ -1,5 +1,7 @@
 package com.chen079.ai_draw_playground
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -8,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -22,6 +25,7 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     private val lockChannelName = "com.chen079.ai_draw_playground/network_lock"
     private val shareChannelName = "com.chen079.ai_draw_playground/share_intent"
+    private val clipboardChannelName = "com.chen079.ai_draw_playground/clipboard"
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -73,6 +77,44 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, clipboardChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "copyImage" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        result.success(copyImageFileToClipboard(path))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun copyImageFileToClipboard(sourcePath: String): Boolean {
+        return try {
+            val src = File(sourcePath)
+            if (!src.exists() || !src.isFile) return false
+            val dir = File(cacheDir, "clipboard_images").apply {
+                if (!exists()) mkdirs()
+            }
+            val ext = src.extension.ifBlank { "png" }
+            val dest = File(dir, "clip_${System.currentTimeMillis()}.$ext")
+            src.copyTo(dest, overwrite = true)
+            val uri = FileProvider.getUriForFile(
+                this,
+                "${applicationContext.packageName}.clipboard_provider",
+                dest
+            )
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newUri(contentResolver, "Image", uri))
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 

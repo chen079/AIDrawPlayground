@@ -74,6 +74,26 @@ class LocalDatabase {
     );
   }
 
+  Future<int> getDatabaseSizeBytes() async {
+    final db = await database;
+    final file = File(db.path);
+    if (await file.exists()) {
+      return file.length();
+    }
+    return 0;
+  }
+
+  Future<void> clearTasksAndConversations() async {
+    final db = await database;
+    await db.delete('tasks');
+    await db.delete('favorite_collections');
+    await db.delete('agent_conversations');
+  }
+
+  Future<void> resetSettingsToDefaults() async {
+    await saveSettings(AppSettings.defaults());
+  }
+
   Future<void> close() async {
     await _db?.close();
     _db = null;

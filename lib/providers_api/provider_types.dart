@@ -35,11 +35,17 @@ class GenerateImageResult {
   final List<GeneratedImageData> images;
   final Map<String, dynamic>? actualParams;
   final List<ImageSearchSource> searchSources;
+  final List<String> rawImageUrls;
+  final List<RemoteImageOutput> remoteOutputs;
+  final String? rawResponsePayload;
 
   const GenerateImageResult({
     required this.images,
     this.actualParams,
     this.searchSources = const [],
+    this.rawImageUrls = const [],
+    this.remoteOutputs = const [],
+    this.rawResponsePayload,
   });
 }
 
@@ -55,6 +61,8 @@ class GenerateImageRequest {
   final String? maskImageUrl;
   final Uint8List? markupPngBytes;
   final bool preferHostedUrls;
+  final bool allowPromptRewrite;
+  final bool imagePromptHints;
   final CancelToken cancelToken;
   final void Function(Uint8List bytes, String mimeType)? onPartialImage;
   final void Function(AsyncJobInfo job)? onAsyncJobEnqueued;
@@ -70,6 +78,8 @@ class GenerateImageRequest {
     this.maskImageUrl,
     this.markupPngBytes,
     this.preferHostedUrls = true,
+    this.allowPromptRewrite = true,
+    this.imagePromptHints = true,
     required this.cancelToken,
     this.onPartialImage,
     this.onAsyncJobEnqueued,
@@ -232,6 +242,62 @@ class ProviderHttpHelper {
       revisedPrompt: revisedPrompt,
       actualParams: actualParams,
     );
+  }
+
+  /// 安全编码原始响应体（避免把超大 Base64 整段存入 SQLite）
+  static String? safeCompactPayload(dynamic payload, {int maxChars = 16000}) {
+    if (payload == null) return null;
+    try {
+      dynamic scrub(dynamic v) {
+        if (v is String && v.length > 512 && !v.startsWith('http')) {
+          return '${v.substring(0, 120)}... [truncated ${v.length} chars]';
+        }
+        if (v is List) return v.map(scrub).toList();
+        if (v is Map) {
+          return v.map((k, val) => MapEntry('$k', scrub(val)));
+        }
+        return v;
+      }
+
+      final text = const JsonEncoder.withIndent('  ').convert(scrub(payload));
+      return text.length > maxChars ? '${text.substring(0, maxChars)}\n... [truncated]' : text;
+    } catch (_) {
+      final s = '$payload';
+      return s.length > maxChars ? '${s.substring(0, maxChars)}...' : s;
+    }
+  }
+
+  /// 从 HTTP(S) 链接下载单张图片字节（用于 URL 添加参考图与远端结果重试下载）
+  static Future<({Uint8List bytes, String mimeType})> downloadImageFromUrl(
+    String url, {
+    int timeoutSeconds = 60,
+    CancelToken? cancelToken,
+  }) async {
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw ProviderApiException('请输入有效的 HTTP/HTTPS 图片链接');
+    }
+    final dio = createDio(timeoutSeconds);
+    final resp = await dio.get<List<int>>(
+      trimmed,
+      cancelToken: cancelToken,
+      options: Options(responseType: ResponseType.bytes),
+    );
+    final status = resp.statusCode ?? 0;
+    if (status < 200 || status >= 300 || resp.data == null || resp.data!.isEmpty) {
+      throw ProviderApiException('下载图片失败 (HTTP $status)');
+    }
+    final bytes = Uint8List.fromList(resp.data!);
+    final headerMime = resp.headers.value('content-type')?.split(';').first.trim().toLowerCase();
+    final detected = ImageUtils.detectMimeFromBytes(bytes, fallback: '');
+    final mime = (headerMime != null && headerMime.startsWith('image/'))
+        ? headerMime
+        : (detected.isNotEmpty ? detected : 'image/png');
+    if (headerMime != null && headerMime.startsWith('text/html') && detected.isEmpty) {
+      throw ProviderApiException('该链接返回的是网页而非图片文件');
+    }
+    return (bytes: bytes, mimeType: mime);
   }
 
   /// 点路径读取，支持数组索引（如 `data.0.task_id`）

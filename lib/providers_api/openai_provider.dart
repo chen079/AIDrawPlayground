@@ -11,6 +11,18 @@ import 'provider_types.dart';
 import 'sse_parser.dart';
 
 class OpenAIImageProvider {
+  /// 构造 OpenAI SVG 嵌套参数（`svg.model` 与 `svg.reasoning.effort`）
+  static Map<String, dynamic>? buildSvgOptions(ApiProfile profile, {bool tool = false}) {
+    final rawModel = profile.svgModel?.trim() ?? '';
+    final model = rawModel.isNotEmpty ? rawModel : (tool ? null : ModelCatalog.defaultSvgModel);
+    final effort = profile.svgReasoningEffort?.trim() ?? '';
+    if (model == null && effort.isEmpty) return null;
+    return {
+      'model': ?model,
+      if (effort.isNotEmpty) 'reasoning': {'effort': effort},
+    };
+  }
+
   static Future<GenerateImageResult> generate(GenerateImageRequest req) async {
     if (ModelCatalog.usesResponsesApi(req.profile, req.model)) {
       return _callResponsesApi(req);
@@ -67,8 +79,19 @@ class OpenAIImageProvider {
         form.fields.add(MapEntry('frame_count', '${params.frameCount}'));
         form.fields.add(MapEntry('frame_duration_ms', '${params.frameDurationMs}'));
       }
-      if (params.outputFormat == 'svg' && (req.profile.svgModel?.trim().isNotEmpty ?? false)) {
-        form.fields.add(MapEntry('svg[model]', req.profile.svgModel!.trim()));
+      if (params.outputFormat == 'svg') {
+        final svgOpts = buildSvgOptions(req.profile, tool: false);
+        if (svgOpts != null) {
+          if (svgOpts['model'] is String) {
+            form.fields.add(MapEntry('svg[model]', svgOpts['model'] as String));
+          }
+          final reasoning = svgOpts['reasoning'];
+          if (reasoning is Map && reasoning['effort'] is String) {
+            form.fields.add(
+              MapEntry('svg[reasoning][effort]', reasoning['effort'] as String),
+            );
+          }
+        }
       }
 
       final imageField = req.inputImages.length > 1 ? 'image[]' : 'image';
@@ -147,8 +170,8 @@ class OpenAIImageProvider {
         if (stream) 'partial_images': req.profile.streamPartialImages,
         if (params.outputFormat == 'gif') 'frame_count': params.frameCount,
         if (params.outputFormat == 'gif') 'frame_duration_ms': params.frameDurationMs,
-        if (params.outputFormat == 'svg' && (req.profile.svgModel?.trim().isNotEmpty ?? false))
-          'svg': {'model': req.profile.svgModel!.trim()},
+        if (params.outputFormat == 'svg')
+          'svg': ?buildSvgOptions(req.profile, tool: false),
       };
 
       response = await dio.post(
@@ -301,31 +324,64 @@ class OpenAIImageProvider {
 
     final topActual = _pickActualParams(map);
     final images = <GeneratedImageData>[];
+    final rawImageUrls = <String>[];
+    final remoteOutputs = <RemoteImageOutput>[];
+    var reqIndex = 0;
+
     for (final rawItem in dataList) {
       if (rawItem is! Map) continue;
       final item = Map<String, dynamic>.from(rawItem);
-      final value = (item['b64_json'] as String?) ?? (item['url'] as String?);
+      final urlVal = item['url'] as String?;
+      final b64Val = item['b64_json'] as String?;
+      final value = (b64Val != null && b64Val.trim().isNotEmpty) ? b64Val : urlVal;
       if (value == null || value.trim().isEmpty) continue;
+      if (urlVal != null && (urlVal.startsWith('http://') || urlVal.startsWith('https://'))) {
+        rawImageUrls.add(urlVal.trim());
+      }
       final itemActual = {...?topActual, ...?_pickActualParams(item)};
-      final img = await ProviderHttpHelper.resolveImageValue(
-        dio: dio,
-        value: value,
-        fallbackMime: mime,
-        cancelToken: cancelToken,
-        revisedPrompt: item['revised_prompt'] as String?,
-        actualParams: itemActual.isEmpty ? null : itemActual,
-      );
-      images.add(img);
+      final idx = reqIndex++;
+      try {
+        final img = await ProviderHttpHelper.resolveImageValue(
+          dio: dio,
+          value: value,
+          fallbackMime: mime,
+          cancelToken: cancelToken,
+          revisedPrompt: item['revised_prompt'] as String?,
+          actualParams: itemActual.isEmpty ? null : itemActual,
+        );
+        images.add(img);
+      } catch (e) {
+        if (urlVal != null &&
+            (urlVal.startsWith('http://') || urlVal.startsWith('https://'))) {
+          remoteOutputs.add(
+            RemoteImageOutput(
+              requestIndex: idx,
+              url: urlVal.trim(),
+              downloadError: e.toString(),
+              revisedPrompt: item['revised_prompt'] as String?,
+              actualParams: itemActual.isEmpty ? null : itemActual,
+            ),
+          );
+        } else {
+          rethrow;
+        }
+      }
     }
 
-    if (images.isEmpty) {
+    if (images.isEmpty && remoteOutputs.isEmpty) {
       throw ProviderApiException(
         '接口返回列表为空或不包含图片链接/Base64。',
-        rawPayload: jsonEncode(payload),
+        rawPayload: ProviderHttpHelper.safeCompactPayload(payload),
       );
     }
 
-    return GenerateImageResult(images: images, actualParams: topActual);
+    return GenerateImageResult(
+      images: images,
+      actualParams: topActual,
+      rawImageUrls: rawImageUrls,
+      remoteOutputs: remoteOutputs,
+      rawResponsePayload: ProviderHttpHelper.safeCompactPayload(payload),
+    );
   }
 
   static Future<GenerateImageResult> _callResponsesApi(GenerateImageRequest req) async {
@@ -361,6 +417,8 @@ class OpenAIImageProvider {
       if (params.background != 'auto') 'background': params.background,
       if (params.outputFormat == 'gif') 'frame_count': params.frameCount,
       if (params.outputFormat == 'gif') 'frame_duration_ms': params.frameDurationMs,
+      if (params.outputFormat == 'svg')
+        'svg': ?buildSvgOptions(req.profile, tool: true),
       if (stream && params.outputFormat != 'gif')
         'partial_images': req.profile.streamPartialImages,
       if (req.resolvedMaskUri != null)
@@ -375,7 +433,7 @@ class OpenAIImageProvider {
         {'role': 'user', 'content': content},
       ],
       'tools': [tool],
-      'tool_choice': 'required',
+      'tool_choice': req.profile.codexCli ? 'auto' : 'required',
       if (req.profile.reasoningEffort != null && req.profile.reasoningEffort!.isNotEmpty)
         'reasoning': {'effort': req.profile.reasoningEffort},
       if (stream) 'stream': true,
@@ -466,33 +524,69 @@ class OpenAIImageProvider {
     CancelToken cancelToken,
   ) async {
     final images = <GeneratedImageData>[];
+    final rawImageUrls = <String>[];
+    final remoteOutputs = <RemoteImageOutput>[];
+    var reqIdx = 0;
+
     for (final raw in output) {
       if (raw is! Map) continue;
       final item = Map<String, dynamic>.from(raw);
       if (item['type'] != 'image_generation_call') continue;
       final res = item['result'];
       String? value;
+      String? urlVal;
       if (res is String && res.trim().isNotEmpty) {
         value = res;
+        if (res.startsWith('http://') || res.startsWith('https://')) urlVal = res.trim();
       } else if (res is Map) {
         value = (res['b64_json'] ?? res['base64'] ?? res['url'] ?? res['image']) as String?;
+        if (res['url'] is String && (res['url'] as String).startsWith('http')) {
+          urlVal = (res['url'] as String).trim();
+        }
       }
       if (value == null || value.trim().isEmpty) continue;
-      images.add(
-        await ProviderHttpHelper.resolveImageValue(
-          dio: dio,
-          value: value,
-          fallbackMime: mime,
-          cancelToken: cancelToken,
-          revisedPrompt: item['revised_prompt'] as String?,
-          actualParams: _pickActualParams(item),
-        ),
+      if (urlVal != null) rawImageUrls.add(urlVal);
+      final idx = reqIdx++;
+      try {
+        images.add(
+          await ProviderHttpHelper.resolveImageValue(
+            dio: dio,
+            value: value,
+            fallbackMime: mime,
+            cancelToken: cancelToken,
+            revisedPrompt: item['revised_prompt'] as String?,
+            actualParams: _pickActualParams(item),
+          ),
+        );
+      } catch (e) {
+        if (urlVal != null) {
+          remoteOutputs.add(
+            RemoteImageOutput(
+              requestIndex: idx,
+              url: urlVal,
+              downloadError: e.toString(),
+              revisedPrompt: item['revised_prompt'] as String?,
+              actualParams: _pickActualParams(item),
+            ),
+          );
+        } else {
+          rethrow;
+        }
+      }
+    }
+    if (images.isEmpty && remoteOutputs.isEmpty) {
+      throw ProviderApiException(
+        'Responses 接口未返回图片结果',
+        rawPayload: ProviderHttpHelper.safeCompactPayload(output),
       );
     }
-    if (images.isEmpty) {
-      throw ProviderApiException('Responses 接口未返回图片结果', rawPayload: jsonEncode(output));
-    }
-    return GenerateImageResult(images: images, actualParams: images.first.actualParams);
+    return GenerateImageResult(
+      images: images,
+      actualParams: images.isNotEmpty ? images.first.actualParams : null,
+      rawImageUrls: rawImageUrls,
+      remoteOutputs: remoteOutputs,
+      rawResponsePayload: ProviderHttpHelper.safeCompactPayload(output),
+    );
   }
 
   static Map<String, dynamic>? _pickActualParams(Map<String, dynamic>? src) {

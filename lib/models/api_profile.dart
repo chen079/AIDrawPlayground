@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../domain/capability_rules.dart';
 
 /// 内置图像服务商标识，参考 CookSleep/gpt_image_playground 的服务商体系
 class BuiltInProviders {
@@ -154,6 +155,7 @@ class CustomProviderSubmitMapping {
   final String contentType; // 'json' | 'multipart'
   final Map<String, String>? query;
   final Map<String, dynamic>? body;
+  final Map<String, List<String>>? disabledParameterValues;
   final Map<String, List<dynamic>>? omitValues;
   final List<CustomProviderFileMapping> files;
   final String? taskIdPath;
@@ -165,6 +167,7 @@ class CustomProviderSubmitMapping {
     this.contentType = 'json',
     this.query,
     this.body,
+    this.disabledParameterValues,
     this.omitValues,
     this.files = const [],
     this.taskIdPath,
@@ -180,6 +183,7 @@ class CustomProviderSubmitMapping {
       body: json['body'] is Map<String, dynamic>
           ? Map<String, dynamic>.from(json['body'] as Map)
           : null,
+      disabledParameterValues: _parseDisabledValues(json['disabledParameterValues']),
       omitValues: (json['omitValues'] as Map?)?.map(
         (k, v) => MapEntry('$k', v is List ? List<dynamic>.from(v) : <dynamic>[]),
       ),
@@ -202,11 +206,32 @@ class CustomProviderSubmitMapping {
         'contentType': contentType,
         if (query != null && query!.isNotEmpty) 'query': query,
         if (body != null) 'body': body,
+        if (disabledParameterValues != null && disabledParameterValues!.isNotEmpty)
+          'disabledParameterValues': disabledParameterValues,
         if (omitValues != null && omitValues!.isNotEmpty) 'omitValues': omitValues,
         if (files.isNotEmpty) 'files': files.map((e) => e.toJson()).toList(),
         if (taskIdPath != null && taskIdPath!.isNotEmpty) 'taskIdPath': taskIdPath,
         if (result != null) 'result': result!.toJson(),
       };
+}
+
+Map<String, List<String>>? _parseDisabledValues(dynamic raw) {
+  if (raw is! Map) return null;
+  final out = <String, List<String>>{};
+  raw.forEach((k, v) {
+    if (v is List) {
+      out['$k'] = v.map((e) => '$e').toList();
+    }
+  });
+  return out.isEmpty ? null : out;
+}
+
+List<ImageCapabilityRule> _parseCapabilityRules(dynamic raw) {
+  if (raw is! List) return const [];
+  return raw
+      .whereType<Map>()
+      .map((e) => ImageCapabilityRule.fromJson(Map<String, dynamic>.from(e)))
+      .toList();
 }
 
 class CustomProviderPollMapping {
@@ -323,6 +348,8 @@ class CustomProviderImageSize {
 
 class CustomProviderModelOverride {
   final List<String> models;
+  final List<ImageCapabilityRule> capabilityRules;
+  final Map<String, List<String>>? disabledParameterValues;
   final CustomProviderImageSize? imageSize;
   final CustomProviderSubmitMapping submit;
   final CustomProviderSubmitMapping? editSubmit;
@@ -330,6 +357,8 @@ class CustomProviderModelOverride {
 
   const CustomProviderModelOverride({
     required this.models,
+    this.capabilityRules = const [],
+    this.disabledParameterValues,
     this.imageSize,
     required this.submit,
     this.editSubmit,
@@ -354,6 +383,8 @@ class CustomProviderModelOverride {
   factory CustomProviderModelOverride.fromJson(Map<String, dynamic> json) {
     return CustomProviderModelOverride(
       models: (json['models'] as List?)?.whereType<String>().toList() ?? const [],
+      capabilityRules: _parseCapabilityRules(json['capabilityRules']),
+      disabledParameterValues: _parseDisabledValues(json['disabledParameterValues']),
       imageSize: json['imageSize'] is Map
           ? CustomProviderImageSize.fromJson(
               Map<String, dynamic>.from(json['imageSize'] as Map),
@@ -379,6 +410,10 @@ class CustomProviderModelOverride {
 
   Map<String, dynamic> toJson() => {
         'models': models,
+        if (capabilityRules.isNotEmpty)
+          'capabilityRules': capabilityRules.map((e) => e.toJson()).toList(),
+        if (disabledParameterValues != null && disabledParameterValues!.isNotEmpty)
+          'disabledParameterValues': disabledParameterValues,
         if (imageSize != null) 'imageSize': imageSize!.toJson(),
         'submit': submit.toJson(),
         if (editSubmit != null) 'editSubmit': editSubmit!.toJson(),
@@ -386,11 +421,13 @@ class CustomProviderModelOverride {
       };
 }
 
-/// 自定义 HTTP 图像服务商配置，完整兼容 gpt_image_playground 的 schema（含 modelOverrides）
+/// 自定义 HTTP 图像服务商配置，完整兼容 gpt_image_playground 的 schema（含 modelOverrides 与 capabilityRules）
 class CustomProviderDefinition {
   final String id;
   final String name;
   final CustomProviderModelListMapping? modelList;
+  final List<ImageCapabilityRule> capabilityRules;
+  final Map<String, List<String>>? disabledParameterValues;
   final CustomProviderImageSize? imageSize;
   final CustomProviderSubmitMapping submit;
   final CustomProviderSubmitMapping? editSubmit;
@@ -401,6 +438,8 @@ class CustomProviderDefinition {
     required this.id,
     required this.name,
     this.modelList,
+    this.capabilityRules = const [],
+    this.disabledParameterValues,
     this.imageSize,
     required this.submit,
     this.editSubmit,
@@ -414,14 +453,37 @@ class CustomProviderDefinition {
     CustomProviderSubmitMapping? editSubmit,
     CustomProviderPollMapping? poll,
     CustomProviderImageSize? imageSize,
+    List<ImageCapabilityRule> capabilityRules,
+    Map<String, List<String>> disabledParameterValues,
   }) resolveForModel(String model) {
+    Map<String, List<String>> mergeDisabled(
+      Map<String, List<String>>? base,
+      Map<String, List<String>>? extra,
+    ) {
+      final out = <String, List<String>>{};
+      base?.forEach((k, v) => out[k] = List<String>.from(v));
+      extra?.forEach((k, v) {
+        final merged = {...?out[k], ...v};
+        out[k] = merged.toList();
+      });
+      return out;
+    }
+
     for (final ov in modelOverrides) {
       if (ov.matchesModel(model)) {
+        final effSubmit = ov.submit;
         return (
-          submit: ov.submit,
+          submit: effSubmit,
           editSubmit: ov.editSubmit ?? editSubmit,
           poll: ov.poll ?? poll,
           imageSize: ov.imageSize ?? imageSize,
+          capabilityRules: ov.capabilityRules.isNotEmpty
+              ? ov.capabilityRules
+              : capabilityRules,
+          disabledParameterValues: mergeDisabled(
+            ov.disabledParameterValues ?? disabledParameterValues,
+            effSubmit.disabledParameterValues,
+          ),
         );
       }
     }
@@ -430,6 +492,11 @@ class CustomProviderDefinition {
       editSubmit: editSubmit,
       poll: poll,
       imageSize: imageSize,
+      capabilityRules: capabilityRules,
+      disabledParameterValues: mergeDisabled(
+        disabledParameterValues,
+        submit.disabledParameterValues,
+      ),
     );
   }
 
@@ -441,6 +508,8 @@ class CustomProviderDefinition {
           ? CustomProviderModelListMapping.fromJson(
               Map<String, dynamic>.from(json['modelList'] as Map))
           : null,
+      capabilityRules: _parseCapabilityRules(json['capabilityRules']),
+      disabledParameterValues: _parseDisabledValues(json['disabledParameterValues']),
       imageSize: json['imageSize'] is Map
           ? CustomProviderImageSize.fromJson(
               Map<String, dynamic>.from(json['imageSize'] as Map))
@@ -473,6 +542,10 @@ class CustomProviderDefinition {
         'name': name,
         'template': 'http-image',
         if (modelList != null) 'modelList': modelList!.toJson(),
+        if (capabilityRules.isNotEmpty)
+          'capabilityRules': capabilityRules.map((e) => e.toJson()).toList(),
+        if (disabledParameterValues != null && disabledParameterValues!.isNotEmpty)
+          'disabledParameterValues': disabledParameterValues,
         if (imageSize != null) 'imageSize': imageSize!.toJson(),
         'submit': submit.toJson(),
         if (editSubmit != null) 'editSubmit': editSubmit!.toJson(),
@@ -579,6 +652,8 @@ class CustomProviderDefinition {
 class ApiProfile {
   final String id;
   final String name;
+  /// 配置 Markdown 使用说明 / 备注
+  final String? description;
   final String provider;
   final String baseUrl;
   final String apiKey;
@@ -591,6 +666,8 @@ class ApiProfile {
   final int timeout; // 秒，默认 600
   final ApiMode apiMode;
   final String? reasoningEffort;
+  /// Codex CLI / 中转兼容模式：Responses 使用 tool_choice=auto，Images 必要时注入尺寸与防改写引导
+  final bool codexCli;
   final bool responseFormatB64Json;
   final bool streamImages;
   final int streamPartialImages;
@@ -602,6 +679,7 @@ class ApiProfile {
   const ApiProfile({
     required this.id,
     required this.name,
+    this.description,
     required this.provider,
     required this.baseUrl,
     required this.apiKey,
@@ -612,6 +690,7 @@ class ApiProfile {
     this.timeout = 600,
     this.apiMode = ApiMode.images,
     this.reasoningEffort,
+    this.codexCli = false,
     this.responseFormatB64Json = false,
     this.streamImages = false,
     this.streamPartialImages = 1,
@@ -638,6 +717,8 @@ class ApiProfile {
   ApiProfile copyWith({
     String? id,
     String? name,
+    String? description,
+    bool clearDescription = false,
     String? provider,
     String? baseUrl,
     String? apiKey,
@@ -648,6 +729,7 @@ class ApiProfile {
     int? timeout,
     ApiMode? apiMode,
     String? reasoningEffort,
+    bool? codexCli,
     bool? responseFormatB64Json,
     bool? streamImages,
     int? streamPartialImages,
@@ -658,6 +740,7 @@ class ApiProfile {
     return ApiProfile(
       id: id ?? this.id,
       name: name ?? this.name,
+      description: clearDescription ? null : (description ?? this.description),
       provider: provider ?? this.provider,
       baseUrl: baseUrl ?? this.baseUrl,
       apiKey: apiKey ?? this.apiKey,
@@ -668,6 +751,7 @@ class ApiProfile {
       timeout: timeout ?? this.timeout,
       apiMode: apiMode ?? this.apiMode,
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+      codexCli: codexCli ?? this.codexCli,
       responseFormatB64Json: responseFormatB64Json ?? this.responseFormatB64Json,
       streamImages: streamImages ?? this.streamImages,
       streamPartialImages: streamPartialImages ?? this.streamPartialImages,
@@ -698,6 +782,9 @@ class ApiProfile {
     return ApiProfile(
       id: (json['id'] as String? ?? 'default-openai'),
       name: (json['name'] as String? ?? '默认'),
+      description: (json['description'] as String?)?.trim().isNotEmpty == true
+          ? (json['description'] as String).trim()
+          : null,
       provider: (json['provider'] as String? ?? BuiltInProviders.openai),
       baseUrl: (json['baseUrl'] as String? ?? ''),
       apiKey: (json['apiKey'] as String? ?? ''),
@@ -708,6 +795,7 @@ class ApiProfile {
       timeout: (json['timeout'] as num?)?.toInt().clamp(30, 3600) ?? 600,
       apiMode: ApiMode.fromString(json['apiMode'] as String?),
       reasoningEffort: json['reasoningEffort'] as String?,
+      codexCli: json['codexCli'] as bool? ?? false,
       responseFormatB64Json: json['responseFormatB64Json'] as bool? ?? false,
       streamImages: json['streamImages'] as bool? ?? false,
       streamPartialImages: (json['streamPartialImages'] as num?)?.toInt().clamp(1, 3) ?? 1,
@@ -721,6 +809,7 @@ class ApiProfile {
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
+        if (description != null && description!.isNotEmpty) 'description': description,
         'provider': provider,
         'baseUrl': baseUrl,
         'apiKey': apiKey,
@@ -731,6 +820,7 @@ class ApiProfile {
         'timeout': timeout,
         'apiMode': apiMode.name,
         if (reasoningEffort != null) 'reasoningEffort': reasoningEffort,
+        'codexCli': codexCli,
         'responseFormatB64Json': responseFormatB64Json,
         'streamImages': streamImages,
         'streamPartialImages': streamPartialImages,

@@ -400,6 +400,49 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
+  void _togglePrivacyMode() {
+    final privacy = ref.read(privacyModeProvider);
+    if (privacy.enabled) {
+      ref.read(privacyModeProvider.notifier).exit();
+      AppToast.info(context, '已退出隐私模式，历史记录已恢复');
+    } else {
+      _exitSelectionMode();
+      final taskIds = ref.read(tasksProvider).tasks.map((t) => t.id);
+      final convIds = ref
+          .read(agentProvider)
+          .conversations
+          .where((c) => c.messages.isNotEmpty)
+          .map((c) => c.id);
+      ref.read(privacyModeProvider.notifier).enter(
+            existingTaskIds: taskIds,
+            existingConversationIds: convIds,
+          );
+      AppToast.info(
+        context,
+        '已进入隐私模式，原有历史记录与收藏夹已隐藏',
+        icon: Icons.visibility_off_outlined,
+      );
+    }
+  }
+
+  Future<void> _clearVisibleFailedTasks(List<TaskRecord> visibleFailed) async {
+    if (visibleFailed.isEmpty) return;
+    final ok = await ConfirmDialog.show(
+      context,
+      title: '清理失败任务',
+      content: '确定清理当前筛选中的 ${visibleFailed.length} 条失败记录吗？此操作无法撤销。',
+      confirmLabel: '清理 (${visibleFailed.length})',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    final count = await ref
+        .read(tasksProvider.notifier)
+        .clearFailedTasks(visibleFailed.map((e) => e.id).toList());
+    if (mounted) {
+      AppToast.success(context, '已清理 $count 条失败任务');
+    }
+  }
+
   void _openSettings({bool openPresets = false}) {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -412,8 +455,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Widget build(BuildContext context) {
     final tasksState = ref.watch(tasksProvider);
     final settings = ref.watch(settingsProvider);
+    final privacy = ref.watch(privacyModeProvider);
     final str = AppStrings.of(context, settings.language);
-    final runningCount = tasksState.runningCount;
+    final visibleAllTasks = tasksState.tasks
+        .where((t) => !privacy.isTaskHidden(t))
+        .toList();
+    final visibleTasks = tasksState.filteredTasks
+        .where((t) => !privacy.isTaskHidden(t))
+        .toList();
+    final runningCount =
+        visibleAllTasks.where((t) => t.status == TaskStatus.running).length;
+    final visibleFailed =
+        visibleTasks.where((t) => t.status == TaskStatus.error).toList();
     final theme = Theme.of(context);
 
     return WithForegroundTask(
@@ -496,11 +549,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           actions: [
             if (_tabIndex == 0 && _selectionMode) ...[
               IconButton(
-                tooltip: '全选',
+                tooltip: str.isEnglish ? 'Select all' : '全选',
                 icon: const Icon(Icons.select_all_rounded),
                 onPressed: () {
-                  final allIds =
-                      tasksState.filteredTasks.map((t) => t.id).toSet();
+                  final allIds = visibleTasks.map((t) => t.id).toSet();
                   setState(() {
                     if (_selectedTaskIds.length == allIds.length) {
                       _selectedTaskIds.clear();
@@ -514,35 +566,63 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 },
               ),
               IconButton(
-                tooltip: '加入收藏夹',
+                tooltip: str.isEnglish ? 'Invert selection' : '反选',
+                icon: const Icon(Icons.flip_to_back_rounded),
+                onPressed: () {
+                  final allIds = visibleTasks.map((t) => t.id).toSet();
+                  final inverted = allIds.difference(_selectedTaskIds);
+                  setState(() {
+                    _selectedTaskIds
+                      ..clear()
+                      ..addAll(inverted);
+                    if (_selectedTaskIds.isEmpty) _selectionMode = false;
+                  });
+                },
+              ),
+              IconButton(
+                tooltip: str.isEnglish ? 'Add to collection' : '加入收藏夹',
                 icon: const Icon(Icons.folder_copy_outlined),
                 onPressed: _batchAddToCollection,
               ),
               IconButton(
-                tooltip: '保存到相册',
+                tooltip: str.isEnglish ? 'Save to gallery' : '保存到相册',
                 icon: const Icon(Icons.download_rounded),
                 onPressed: _batchSaveToGallery,
               ),
               IconButton(
-                tooltip: '打包导出 ZIP',
+                tooltip: str.isEnglish ? 'Export ZIP' : '打包导出 ZIP',
                 icon: const Icon(Icons.archive_outlined),
                 onPressed: _batchExportZip,
               ),
               IconButton(
-                tooltip: '批量删除',
+                tooltip: str.isEnglish ? 'Delete selected' : '批量删除',
                 icon: Icon(Icons.delete_outline_rounded,
                     color: theme.colorScheme.error),
                 onPressed: _batchDeleteSelected,
               ),
               IconButton(
-                tooltip: '退出多选',
+                tooltip: str.isEnglish ? 'Exit selection' : '退出多选',
                 icon: const Icon(Icons.close_rounded),
                 onPressed: _exitSelectionMode,
               ),
             ] else ...[
+              IconButton(
+                tooltip: privacy.enabled
+                    ? (str.isEnglish ? 'Exit Privacy Mode' : '退出隐私模式')
+                    : (str.isEnglish ? 'Privacy Mode' : '隐私模式'),
+                icon: Icon(
+                  privacy.enabled
+                      ? Icons.visibility_off_rounded
+                      : Icons.visibility_off_outlined,
+                  color: privacy.enabled ? theme.colorScheme.primary : null,
+                ),
+                onPressed: _togglePrivacyMode,
+              ),
               if (_tabIndex == 0)
                 IconButton(
-                  tooltip: _showSearch ? '关闭搜索' : '搜索',
+                  tooltip: _showSearch
+                      ? (str.isEnglish ? 'Close search' : '关闭搜索')
+                      : (str.isEnglish ? 'Search' : '搜索'),
                   icon: Icon(_showSearch ? Icons.close_rounded : Icons.search_rounded),
                   onPressed: () {
                     setState(() => _showSearch = !_showSearch);
@@ -553,7 +633,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   },
                 ),
               IconButton(
-                tooltip: '设置',
+                tooltip: str.settings,
                 icon: const Icon(Icons.settings_outlined),
                 onPressed: () => _openSettings(),
               ),
@@ -592,6 +672,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ),
             ),
 
+            if (privacy.enabled)
+              Container(
+                margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: theme.dividerColor),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.visibility_off_outlined, size: 15),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        str.isEnglish
+                            ? 'Privacy Mode active — previous history hidden'
+                            : '隐私模式已开启 — 已隐藏原有历史、收藏与对话',
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 26),
+                      ),
+                      onPressed: _togglePrivacyMode,
+                      child: Text(str.isEnglish ? 'Exit' : '退出'),
+                    ),
+                  ],
+                ),
+              ),
+
             if (_tabIndex == 0) ...[
               SizedBox(
                 height: 36,
@@ -600,7 +714,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   children: [
                     _FilterPill(
-                      label: '${str.all} (${tasksState.tasks.length})',
+                      label: '${str.all} (${visibleAllTasks.length})',
                       selected: tasksState.filterMode == 'all',
                       onTap: () =>
                           ref.read(tasksProvider.notifier).setFilterMode('all'),
@@ -616,26 +730,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       ),
                       const SizedBox(width: 6),
                     ],
-                    _FilterPill(
-                      label: str.favorites,
-                      selected: tasksState.filterMode == 'favorites',
-                      onTap: () => ref
-                          .read(tasksProvider.notifier)
-                          .setFilterMode('favorites'),
-                    ),
-                    const SizedBox(width: 6),
-                    for (final col in tasksState.collections) ...[
-                      GestureDetector(
-                        onLongPress: () => _manageCollectionSheet(col),
-                        child: _FilterPill(
-                          label: col.name,
-                          selected: tasksState.filterMode == 'col:${col.id}',
-                          onTap: () => ref
-                              .read(tasksProvider.notifier)
-                              .setFilterMode('col:${col.id}'),
-                        ),
+                    if (!privacy.enabled) ...[
+                      _FilterPill(
+                        label: str.favorites,
+                        selected: tasksState.filterMode == 'favorites',
+                        onTap: () => ref
+                            .read(tasksProvider.notifier)
+                            .setFilterMode('favorites'),
                       ),
                       const SizedBox(width: 6),
+                      for (final col in tasksState.collections) ...[
+                        GestureDetector(
+                          onLongPress: () => _manageCollectionSheet(col),
+                          child: _FilterPill(
+                            label: col.name,
+                            selected: tasksState.filterMode == 'col:${col.id}',
+                            onTap: () => ref
+                                .read(tasksProvider.notifier)
+                                .setFilterMode('col:${col.id}'),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                     ],
                     _FilterPill(
                       label: str.failed,
@@ -643,35 +759,60 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       onTap: () =>
                           ref.read(tasksProvider.notifier).setFilterMode('failed'),
                     ),
-                    const SizedBox(width: 6),
-                    ActionChip(
-                      avatar: const Icon(Icons.create_new_folder_outlined, size: 15),
-                      label: Text(str.collection, style: const TextStyle(fontSize: 12)),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: _createCollectionDialog,
-                    ),
+                    if (tasksState.filterMode == 'failed' &&
+                        visibleFailed.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.delete_sweep_outlined,
+                          size: 15,
+                          color: theme.colorScheme.error,
+                        ),
+                        label: Text(
+                          str.isEnglish
+                              ? 'Clear Failed (${visibleFailed.length})'
+                              : '清理失败 (${visibleFailed.length})',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _clearVisibleFailedTasks(visibleFailed),
+                      ),
+                    ],
+                    if (!privacy.enabled) ...[
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        avatar: const Icon(Icons.create_new_folder_outlined, size: 15),
+                        label: Text(str.collection, style: const TextStyle(fontSize: 12)),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _createCollectionDialog,
+                      ),
+                    ],
                   ],
                 ),
               ),
               const SizedBox(height: 6),
 
               Expanded(
-                child: tasksState.filteredTasks.isEmpty
+                child: visibleTasks.isEmpty
                     ? _EmptyGalleryHero(
-                        hasAnyTasks: tasksState.tasks.isNotEmpty,
+                        hasAnyTasks: visibleAllTasks.isNotEmpty,
                         onOpenPresets: () => _openSettings(openPresets: true),
                       )
                     : ListView.builder(
                         padding: const EdgeInsets.only(bottom: 12),
-                        itemCount: tasksState.filteredTasks.length,
+                        itemCount: visibleTasks.length,
                         itemBuilder: (_, idx) {
-                          final task = tasksState.filteredTasks[idx];
+                          final task = visibleTasks[idx];
                           final isSelected = _selectedTaskIds.contains(task.id);
                           return TaskCard(
                             key: ValueKey(task.id),
                             task: task,
                             selectionMode: _selectionMode,
                             selected: isSelected,
+                            alwaysShowRetry: settings.alwaysShowRetryButton,
                             onLongPress: () => _toggleSelectTask(task.id),
                             onTapImage: () {
                               final ids = task.outputImageIds.isNotEmpty
@@ -681,7 +822,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                         task.partialPreviewImageId!
                                     ];
                               if (ids.isEmpty) return;
-                              final withImages = tasksState.filteredTasks
+                              final withImages = visibleTasks
                                   .where((t) =>
                                       t.outputImageIds.isNotEmpty ||
                                       t.partialPreviewImageId != null)
@@ -705,7 +846,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                 TaskDetailSheet.show(
                                   context,
                                   task.id,
-                                  navigationTaskIds: tasksState.filteredTasks
+                                  navigationTaskIds: visibleTasks
                                       .map((t) => t.id)
                                       .toList(),
                                 );

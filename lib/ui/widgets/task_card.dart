@@ -20,6 +20,7 @@ class TaskCard extends ConsumerStatefulWidget {
   final VoidCallback? onLongPress;
   final bool selectionMode;
   final bool selected;
+  final bool alwaysShowRetry;
 
   const TaskCard({
     super.key,
@@ -34,6 +35,7 @@ class TaskCard extends ConsumerStatefulWidget {
     this.onLongPress,
     this.selectionMode = false,
     this.selected = false,
+    this.alwaysShowRetry = false,
   });
 
   @override
@@ -386,11 +388,12 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                                   tooltip: '收藏',
                                   onTap: widget.onToggleFavorite,
                                 ),
-                                _ActionIcon(
-                                  icon: Icons.replay_rounded,
-                                  tooltip: '重试生成',
-                                  onTap: widget.onRetry,
-                                ),
+                                if (isError || widget.alwaysShowRetry)
+                                  _ActionIcon(
+                                    icon: Icons.replay_rounded,
+                                    tooltip: '重试生成',
+                                    onTap: widget.onRetry,
+                                  ),
                                 if (task.outputImageIds.isNotEmpty)
                                   _ActionIcon(
                                     icon: Icons.edit_note_rounded,
@@ -407,29 +410,6 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                           ),
                         ),
                       ),
-                      if (widget.selectionMode)
-                        Positioned(
-                          top: 6,
-                          right: 6,
-                          child: Container(
-                            width: 24,
-                            height: 24,
-                            decoration: BoxDecoration(
-                              color: widget.selected
-                                  ? theme.colorScheme.primary
-                                  : Colors.black.withValues(alpha: 0.55),
-                              shape: BoxShape.circle,
-                              border: Border.all(color: Colors.white, width: 1.6),
-                            ),
-                            child: widget.selected
-                                ? Icon(
-                                    Icons.check_rounded,
-                                    size: 15,
-                                    color: theme.colorScheme.onPrimary,
-                                  )
-                                : null,
-                          ),
-                        ),
                     ],
                   ),
                 ),

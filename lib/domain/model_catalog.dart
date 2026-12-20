@@ -1,4 +1,6 @@
 import '../models/api_profile.dart';
+import '../models/task_models.dart';
+import 'capability_rules.dart';
 
 enum ImageModelFamily {
   gptImage,
@@ -35,6 +37,7 @@ class ModelCapabilities {
   final bool supportsThinkingLevel;
   final List<String> aspectRatios;
   final List<String> resolutions;
+  final ResolvedCapabilityConstraints constraints;
 
   const ModelCapabilities({
     required this.family,
@@ -59,10 +62,13 @@ class ModelCapabilities {
       'auto', '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'
     ],
     this.resolutions = const ['1K', '2K', '4K'],
+    this.constraints = const ResolvedCapabilityConstraints(),
   });
 }
 
 class ModelCatalog {
+  /// OpenAI Images API 在 output_format=svg 且未单独指定 svgModel 时的默认文本模型
+  static const String defaultSvgModel = 'gpt-6.2-sol';
   static String normalizeModelId(String model) =>
       model.trim().toLowerCase().replaceFirst(RegExp(r'^models/'), '');
 
@@ -149,42 +155,71 @@ class ModelCatalog {
     ApiProfile profile, [
     String? overrideModel,
     CustomProviderDefinition? customProvider,
+    TaskParams? currentParams,
+    int inputImageCount = 0,
+    bool hasMask = false,
   ]) {
     final model = overrideModel ?? profile.activeModel;
     final family = detectFamily(profile, model);
-    final customImageSize = customProvider?.resolveForModel(model).imageSize;
+    final resolvedCustom = customProvider?.resolveForModel(model);
+    final customImageSize = resolvedCustom?.imageSize;
+    final constraints = resolvedCustom != null &&
+            (resolvedCustom.capabilityRules.isNotEmpty ||
+                resolvedCustom.disabledParameterValues.isNotEmpty)
+        ? CapabilityRulesEngine.evaluate(
+            params: currentParams ?? const TaskParams(),
+            inputImageCount: inputImageCount,
+            hasMask: hasMask,
+            rules: resolvedCustom.capabilityRules,
+            disabledParameterValues: resolvedCustom.disabledParameterValues,
+          )
+        : const ResolvedCapabilityConstraints();
 
     ModelCapabilities applyCustomImageSize(ModelCapabilities base) {
-      if (customImageSize == null) return base;
-      if (customImageSize.mode == 'aspect-ratio') {
-        return ModelCapabilities(
-          family: base.family,
-          sizeMode: ImageSizeMode.aspectRatio,
-          maxInputImages: base.maxInputImages,
-          supportsQuality: base.supportsQuality,
-          qualityOptions: base.qualityOptions,
-          supportsOutputFormat: base.supportsOutputFormat,
-          outputFormats: base.outputFormats,
-          supportsBackground: base.supportsBackground,
-          supportsComplexity: base.supportsComplexity,
-          supportsModeration: base.supportsModeration,
-          supportsSafetyTolerance: base.supportsSafetyTolerance,
-          supportsCompression: base.supportsCompression,
-          supportsMask: base.supportsMask,
-          supportsMarkup: base.supportsMarkup,
-          supportsWatermark: base.supportsWatermark,
-          supportsGoogleSearch: base.supportsGoogleSearch,
-          supportsImageSearch: base.supportsImageSearch,
-          supportsThinkingLevel: base.supportsThinkingLevel,
-          aspectRatios: customImageSize.ratios.isNotEmpty
-              ? customImageSize.ratios
-              : base.aspectRatios,
-          resolutions: customImageSize.resolutions.isNotEmpty
-              ? customImageSize.resolutions
-              : base.resolutions,
-        );
+      var sizeMode = base.sizeMode;
+      var aspectRatios = base.aspectRatios;
+      var resolutions = base.resolutions;
+      if (customImageSize != null && customImageSize.mode == 'aspect-ratio') {
+        sizeMode = ImageSizeMode.aspectRatio;
+        if (customImageSize.ratios.isNotEmpty) {
+          aspectRatios = customImageSize.ratios;
+        }
+        if (customImageSize.resolutions.isNotEmpty) {
+          resolutions = customImageSize.resolutions;
+        }
       }
-      return base;
+      final maxInputRange = constraints.numericRanges['input_image_count'];
+      final effMaxInput = maxInputRange?.max != null
+          ? maxInputRange!.max!.toInt().clamp(0, base.maxInputImages)
+          : base.maxInputImages;
+      final qualityOpts = constraints.filterOptions('quality', base.qualityOptions);
+      final formatOpts = constraints.filterOptions('output_format', base.outputFormats);
+      final ratioOpts = constraints.filterOptions('aspect_ratio', aspectRatios);
+      final resOpts = constraints.filterOptions('resolution', resolutions);
+
+      return ModelCapabilities(
+        family: base.family,
+        sizeMode: sizeMode,
+        maxInputImages: constraints.isParamDisabled('input_image_count') ? 0 : effMaxInput,
+        supportsQuality: base.supportsQuality && !constraints.isParamDisabled('quality') && qualityOpts.isNotEmpty,
+        qualityOptions: qualityOpts.isNotEmpty ? qualityOpts : base.qualityOptions,
+        supportsOutputFormat: base.supportsOutputFormat && !constraints.isParamDisabled('output_format') && formatOpts.isNotEmpty,
+        outputFormats: formatOpts.isNotEmpty ? formatOpts : base.outputFormats,
+        supportsBackground: base.supportsBackground && !constraints.isParamDisabled('background'),
+        supportsComplexity: base.supportsComplexity && !constraints.isParamDisabled('complexity'),
+        supportsModeration: base.supportsModeration && !constraints.isParamDisabled('moderation'),
+        supportsSafetyTolerance: base.supportsSafetyTolerance && !constraints.isParamDisabled('safety_tolerance'),
+        supportsCompression: base.supportsCompression && !constraints.isParamDisabled('output_compression'),
+        supportsMask: base.supportsMask && !constraints.isParamDisabled('mask'),
+        supportsMarkup: base.supportsMarkup,
+        supportsWatermark: base.supportsWatermark && !constraints.isParamDisabled('watermark'),
+        supportsGoogleSearch: base.supportsGoogleSearch && !constraints.isParamDisabled('google_search'),
+        supportsImageSearch: base.supportsImageSearch && !constraints.isParamDisabled('image_search'),
+        supportsThinkingLevel: base.supportsThinkingLevel && !constraints.isParamDisabled('thinking_level'),
+        aspectRatios: ratioOpts.isNotEmpty ? ratioOpts : aspectRatios,
+        resolutions: resOpts.isNotEmpty ? resOpts : resolutions,
+        constraints: constraints,
+      );
     }
 
     switch (family) {
@@ -213,19 +248,20 @@ class ModelCatalog {
         ));
 
       case ImageModelFamily.grok:
-        return applyCustomImageSize(const ModelCapabilities(
+        final isFalGrok = profile.provider == BuiltInProviders.fal;
+        return applyCustomImageSize(ModelCapabilities(
           family: ImageModelFamily.grok,
           sizeMode: ImageSizeMode.aspectRatio,
           maxInputImages: 5,
           supportsQuality: true,
-          qualityOptions: ['auto', 'low', 'medium'],
+          qualityOptions: const ['auto', 'low', 'medium'],
           supportsOutputFormat: false,
-          outputFormats: ['jpeg'],
-          aspectRatios: [
+          outputFormats: const ['jpeg'],
+          aspectRatios: const [
             'auto', '1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9',
-            '21:9', '1:2', '2:1', '9:19.5', '19.5:9'
+            '21:9', '1:2', '2:1', '9:19.5', '19.5:9', '9:20', '20:9'
           ],
-          resolutions: ['1K', '2K'],
+          resolutions: isFalGrok ? const ['1K', '1.5K', '2K'] : const ['1K', '2K'],
         ));
 
       case ImageModelFamily.seedream:

@@ -82,6 +82,11 @@ class ConfigLinkParser {
         'imageGenerationModel': profile.imageGenerationModel!,
       if (profile.svgModel != null && profile.svgModel!.isNotEmpty)
         'svgModel': profile.svgModel!,
+      if (profile.svgReasoningEffort != null && profile.svgReasoningEffort!.isNotEmpty)
+        'svgReasoningEffort': profile.svgReasoningEffort!,
+      if (profile.codexCli) 'codexCli': 'true',
+      if (profile.description != null && profile.description!.isNotEmpty)
+        'description': profile.description!,
       if (profile.transparentBackgroundMethod == 'local')
         'transparentBackgroundMethod': 'local',
     };
@@ -178,6 +183,10 @@ class ConfigLinkParser {
       svgModel: q['svgModel']?.trim().isNotEmpty == true ? q['svgModel']!.trim() : null,
       svgReasoningEffort: q['svgReasoningEffort']?.trim().isNotEmpty == true
           ? q['svgReasoningEffort']!.trim()
+          : null,
+      codexCli: q['codexCli'] != null ? q['codexCli'] == 'true' : null,
+      description: q['description']?.trim().isNotEmpty == true
+          ? q['description']!.trim()
           : null,
       showInModelList:
           q['showInModelList'] != null ? q['showInModelList'] == 'true' : null,
@@ -284,6 +293,10 @@ class ConfigLinkParser {
     add('接口模式', a.apiMode.name, b.apiMode.name);
     add('超时', '${a.timeout}s', '${b.timeout}s');
     add('流式预览', '${a.streamImages}', '${b.streamImages}');
+    add('Codex 兼容', '${a.codexCli}', '${b.codexCli}');
+    if ((a.description ?? '') != (b.description ?? '')) {
+      add('配置说明', a.description ?? '-', b.description ?? '-');
+    }
     if (b.apiKey.isNotEmpty && a.apiKey != b.apiKey) {
       diffs.add(const ConfigImportDiffItem(field: 'API Key', before: '旧密钥', after: '新密钥'));
     }

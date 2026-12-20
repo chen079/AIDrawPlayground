@@ -28,41 +28,54 @@ class BackupService {
 
   BackupService({required this.db, required this.imageStore});
 
-  /// 导出完整 ZIP 备份（含配置、任务、收藏夹、Agent 会话和本地图片）
-  Future<File> exportFullBackupZip({bool includeApiKeys = false}) async {
-    final settings = await db.loadSettings();
-    final tasks = await db.loadTasks();
-    final collections = await db.loadFavoriteCollections();
-    final conversations = await db.loadAgentConversations();
-
-    final exportedSettings = includeApiKeys
-        ? settings
-        : settings.copyWith(
-            profiles: settings.profiles
-                .map((p) => p.copyWith(apiKey: ''))
-                .toList(),
-          );
-
-    final manifest = {
+  /// 导出 ZIP 备份（支持选择是否包含配置、任务与图片、API Key）
+  Future<File> exportFullBackupZip({
+    bool includeApiKeys = false,
+    bool includeConfig = true,
+    bool includeTasks = true,
+  }) async {
+    if (!includeConfig && !includeTasks) {
+      throw const FormatException('请至少选择一项要导出的数据');
+    }
+    final manifest = <String, dynamic>{
       'schema': 'ai_draw_playground_backup_v1',
       'exportedAt': DateTime.now().toIso8601String(),
-      'settings': exportedSettings.toJson(),
-      'tasks': tasks.map((t) => t.toJson()).toList(),
-      'favoriteCollections': collections.map((c) => c.toJson()).toList(),
-      'agentConversations': conversations.map((c) => c.toJson()).toList(),
     };
+
+    if (includeConfig) {
+      final settings = await db.loadSettings();
+      final exportedSettings = includeApiKeys
+          ? settings
+          : settings.copyWith(
+              profiles: settings.profiles
+                  .map((p) => p.copyWith(apiKey: ''))
+                  .toList(),
+            );
+      manifest['settings'] = exportedSettings.toJson();
+    }
+
+    if (includeTasks) {
+      final tasks = await db.loadTasks();
+      final collections = await db.loadFavoriteCollections();
+      final conversations = await db.loadAgentConversations();
+      manifest['tasks'] = tasks.map((t) => t.toJson()).toList();
+      manifest['favoriteCollections'] = collections.map((c) => c.toJson()).toList();
+      manifest['agentConversations'] = conversations.map((c) => c.toJson()).toList();
+    }
 
     final archive = Archive();
     final manifestBytes = utf8.encode(const JsonEncoder.withIndent('  ').convert(manifest));
     archive.addFile(ArchiveFile('manifest.json', manifestBytes.length, manifestBytes));
 
-    final dir = await imageStore.imagesDir;
-    if (await dir.exists()) {
-      await for (final entity in dir.list()) {
-        if (entity is File) {
-          final bytes = await entity.readAsBytes();
-          final name = 'images/${p.basename(entity.path)}';
-          archive.addFile(ArchiveFile(name, bytes.length, bytes));
+    if (includeTasks) {
+      final dir = await imageStore.imagesDir;
+      if (await dir.exists()) {
+        await for (final entity in dir.list()) {
+          if (entity is File) {
+            final bytes = await entity.readAsBytes();
+            final name = 'images/${p.basename(entity.path)}';
+            archive.addFile(ArchiveFile(name, bytes.length, bytes));
+          }
         }
       }
     }
@@ -102,8 +115,15 @@ class BackupService {
     return outFile;
   }
 
-  /// 导入 ZIP 或 JSON 备份文件
-  Future<BackupImportSummary> importBackupFile(File file) async {
+  /// 导入 ZIP 或 JSON 备份文件（支持选择是否导入配置或任务与图片）
+  Future<BackupImportSummary> importBackupFile(
+    File file, {
+    bool importConfig = true,
+    bool importTasks = true,
+  }) async {
+    if (!importConfig && !importTasks) {
+      throw const FormatException('请至少选择一项要导入的数据');
+    }
     final bytes = await file.readAsBytes();
     Map<String, dynamic> manifest;
     var importedImages = 0;
@@ -117,7 +137,7 @@ class BackupService {
         if (!entry.isFile) continue;
         if (entry.name == 'manifest.json') {
           manifestFile = entry;
-        } else if (entry.name.startsWith('images/')) {
+        } else if (importTasks && entry.name.startsWith('images/')) {
           final filename = p.basename(entry.name);
           final out = File(p.join(dir.path, filename));
           if (!await out.exists()) {
@@ -137,7 +157,7 @@ class BackupService {
     }
 
     var importedProfiles = 0;
-    if (manifest['settings'] is Map) {
+    if (importConfig && manifest['settings'] is Map) {
       final importedSettings = AppSettings.fromJson(
         Map<String, dynamic>.from(manifest['settings'] as Map),
       );
@@ -161,7 +181,7 @@ class BackupService {
     }
 
     var importedTasks = 0;
-    if (manifest['tasks'] is List) {
+    if (importTasks && manifest['tasks'] is List) {
       for (final raw in manifest['tasks'] as List) {
         if (raw is Map) {
           final task = TaskRecord.fromJson(Map<String, dynamic>.from(raw));
@@ -173,7 +193,7 @@ class BackupService {
       }
     }
 
-    if (manifest['favoriteCollections'] is List) {
+    if (importTasks && manifest['favoriteCollections'] is List) {
       for (final raw in manifest['favoriteCollections'] as List) {
         if (raw is Map) {
           final col = FavoriteCollection.fromJson(Map<String, dynamic>.from(raw));
@@ -184,7 +204,7 @@ class BackupService {
       }
     }
 
-    if (manifest['agentConversations'] is List) {
+    if (importTasks && manifest['agentConversations'] is List) {
       for (final raw in manifest['agentConversations'] as List) {
         if (raw is Map) {
           final conv = AgentConversation.fromJson(Map<String, dynamic>.from(raw));

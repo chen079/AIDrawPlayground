@@ -147,25 +147,41 @@ class ComposerState {
   final TaskParams params;
   final List<InputImageDraft> inputImages;
   final bool expanded;
+  /// 开启「临时复用任务 API 配置」时记录的临时目标配置与模型（仅对下一次提交生效）
+  final String? tempProfileId;
+  final String? tempProfileName;
+  final String? tempModel;
 
   const ComposerState({
     this.prompt = '',
     this.params = const TaskParams(),
     this.inputImages = const [],
     this.expanded = false,
+    this.tempProfileId,
+    this.tempProfileName,
+    this.tempModel,
   });
+
+  bool get hasTempProfile => tempProfileId != null && tempProfileId!.isNotEmpty;
 
   ComposerState copyWith({
     String? prompt,
     TaskParams? params,
     List<InputImageDraft>? inputImages,
     bool? expanded,
+    String? tempProfileId,
+    String? tempProfileName,
+    String? tempModel,
+    bool clearTempProfile = false,
   }) {
     return ComposerState(
       prompt: prompt ?? this.prompt,
       params: params ?? this.params,
       inputImages: inputImages ?? this.inputImages,
       expanded: expanded ?? this.expanded,
+      tempProfileId: clearTempProfile ? null : (tempProfileId ?? this.tempProfileId),
+      tempProfileName: clearTempProfile ? null : (tempProfileName ?? this.tempProfileName),
+      tempModel: clearTempProfile ? null : (tempModel ?? this.tempModel),
     );
   }
 }
@@ -232,22 +248,41 @@ class ComposerNotifier extends Notifier<ComposerState> {
     state = state.copyWith(inputImages: const []);
   }
 
-  /// 复用历史任务的提示词、参数及参考图列表（保留遮罩与标注）
+  /// 复用历史任务的提示词、参数及参考图列表（保留遮罩与标注，可选临时覆盖配置）
   void loadFromTask({
     required String prompt,
     required TaskParams params,
     required List<InputImageDraft> inputImages,
+    String? tempProfileId,
+    String? tempProfileName,
+    String? tempModel,
   }) {
     state = state.copyWith(
       prompt: prompt,
       params: params,
       inputImages: inputImages.take(16).toList(),
       expanded: true,
+      tempProfileId: tempProfileId,
+      tempProfileName: tempProfileName,
+      tempModel: tempModel,
+      clearTempProfile: tempProfileId == null,
     );
   }
 
+  void clearTempProfile() {
+    state = state.copyWith(clearTempProfile: true);
+  }
+
+  void restoreSnapshot(ComposerState snapshot) {
+    state = snapshot;
+  }
+
   void clearAfterSubmit() {
-    state = state.copyWith(prompt: '', inputImages: const []);
+    state = state.copyWith(
+      prompt: '',
+      inputImages: const [],
+      clearTempProfile: true,
+    );
     try {
       ref.read(localDatabaseProvider).deleteKv(_draftPromptKey);
     } catch (_) {}
@@ -256,4 +291,71 @@ class ComposerNotifier extends Notifier<ComposerState> {
 
 final composerProvider = NotifierProvider<ComposerNotifier, ComposerState>(
   ComposerNotifier.new,
+);
+
+/// 隐私模式状态（参考 reference `privacyMode.ts`）：进入时隐藏全部已有历史、收藏夹和草稿，退出时完整还原
+class PrivacyModeState {
+  final bool enabled;
+  final int startedAt;
+  final Set<String> hiddenTaskIds;
+  final Set<String> hiddenConversationIds;
+  final ComposerState? inputSnapshot;
+
+  const PrivacyModeState({
+    this.enabled = false,
+    this.startedAt = 0,
+    this.hiddenTaskIds = const {},
+    this.hiddenConversationIds = const {},
+    this.inputSnapshot,
+  });
+
+  bool isTaskHidden(TaskRecord task) {
+    if (!enabled) return false;
+    return task.createdAt < startedAt ||
+        hiddenTaskIds.contains(task.id) ||
+        (task.agentConversationId != null &&
+            hiddenConversationIds.contains(task.agentConversationId));
+  }
+
+  bool isConversationHidden(String id, int createdAt) {
+    if (!enabled) return false;
+    return createdAt < startedAt || hiddenConversationIds.contains(id);
+  }
+}
+
+class PrivacyModeNotifier extends Notifier<PrivacyModeState> {
+  @override
+  PrivacyModeState build() => const PrivacyModeState();
+
+  void enter({
+    required Iterable<String> existingTaskIds,
+    required Iterable<String> existingConversationIds,
+  }) {
+    if (state.enabled) return;
+    final snapshot = ref.read(composerProvider);
+    state = PrivacyModeState(
+      enabled: true,
+      startedAt: DateTime.now().millisecondsSinceEpoch,
+      hiddenTaskIds: existingTaskIds.toSet(),
+      hiddenConversationIds: existingConversationIds.toSet(),
+      inputSnapshot: snapshot,
+    );
+    ref.read(composerProvider.notifier).restoreSnapshot(
+          ComposerState(params: snapshot.params),
+        );
+  }
+
+  void exit() {
+    if (!state.enabled) return;
+    final snapshot = state.inputSnapshot;
+    state = const PrivacyModeState();
+    if (snapshot != null) {
+      ref.read(composerProvider.notifier).restoreSnapshot(snapshot);
+    }
+  }
+}
+
+final privacyModeProvider =
+    NotifierProvider<PrivacyModeNotifier, PrivacyModeState>(
+  PrivacyModeNotifier.new,
 );

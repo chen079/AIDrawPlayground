@@ -225,6 +225,42 @@ class ImageSearchSource {
       };
 }
 
+class RemoteImageOutput {
+  final int requestIndex;
+  final String url;
+  final String? downloadError;
+  final String? revisedPrompt;
+  final Map<String, dynamic>? actualParams;
+
+  const RemoteImageOutput({
+    required this.requestIndex,
+    required this.url,
+    this.downloadError,
+    this.revisedPrompt,
+    this.actualParams,
+  });
+
+  factory RemoteImageOutput.fromJson(Map<String, dynamic> json) {
+    return RemoteImageOutput(
+      requestIndex: (json['requestIndex'] as num?)?.toInt() ?? 0,
+      url: json['url'] as String? ?? '',
+      downloadError: json['downloadError'] as String?,
+      revisedPrompt: json['revisedPrompt'] as String?,
+      actualParams: json['actualParams'] is Map
+          ? Map<String, dynamic>.from(json['actualParams'] as Map)
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'requestIndex': requestIndex,
+        'url': url,
+        if (downloadError != null) 'downloadError': downloadError,
+        if (revisedPrompt != null) 'revisedPrompt': revisedPrompt,
+        if (actualParams != null) 'actualParams': actualParams,
+      };
+}
+
 class ImageDimensions {
   final int width;
   final int height;
@@ -259,6 +295,14 @@ class TaskRecord {
   final String? maskImageId;
   final String? markupImageId;
   final List<String> outputImageIds;
+  /// 本地透明去背前的原始图片 ID 列表（与 outputImageIds 对应）
+  final List<String> transparentOriginalImages;
+  /// 流式生成期间收到的中间图 ID 列表（失败时保留供排查/保存）
+  final List<String> streamPartialImageIds;
+  /// API 返回的原始图片 HTTP URL（便于排查或直接复制）
+  final List<String> rawImageUrls;
+  /// 已生成但本地下载失败的远端结果，支持单独重试下载
+  final List<RemoteImageOutput> remoteOutputs;
   final Map<String, ImageDimensions> imageDimensions;
   final String? partialPreviewImageId;
   final List<String?> revisedPrompts;
@@ -266,6 +310,7 @@ class TaskRecord {
   final List<ImageSearchSource> searchSources;
   final String? error;
   final String? rawErrorPayload;
+  final String? rawResponsePayload;
   final bool favorite;
   final List<String> favoriteCollectionIds;
   final AsyncJobInfo? asyncJob;
@@ -290,6 +335,10 @@ class TaskRecord {
     this.maskImageId,
     this.markupImageId,
     this.outputImageIds = const [],
+    this.transparentOriginalImages = const [],
+    this.streamPartialImageIds = const [],
+    this.rawImageUrls = const [],
+    this.remoteOutputs = const [],
     this.imageDimensions = const {},
     this.partialPreviewImageId,
     this.revisedPrompts = const [],
@@ -297,6 +346,7 @@ class TaskRecord {
     this.searchSources = const [],
     this.error,
     this.rawErrorPayload,
+    this.rawResponsePayload,
     this.favorite = false,
     this.favoriteCollectionIds = const [],
     this.asyncJob,
@@ -325,6 +375,10 @@ class TaskRecord {
     String? maskImageId,
     String? markupImageId,
     List<String>? outputImageIds,
+    List<String>? transparentOriginalImages,
+    List<String>? streamPartialImageIds,
+    List<String>? rawImageUrls,
+    List<RemoteImageOutput>? remoteOutputs,
     Map<String, ImageDimensions>? imageDimensions,
     String? partialPreviewImageId,
     bool clearPartialPreview = false,
@@ -334,6 +388,7 @@ class TaskRecord {
     String? error,
     bool clearError = false,
     String? rawErrorPayload,
+    String? rawResponsePayload,
     bool? favorite,
     List<String>? favoriteCollectionIds,
     AsyncJobInfo? asyncJob,
@@ -357,6 +412,12 @@ class TaskRecord {
       maskImageId: maskImageId ?? this.maskImageId,
       markupImageId: markupImageId ?? this.markupImageId,
       outputImageIds: outputImageIds ?? this.outputImageIds,
+      transparentOriginalImages:
+          transparentOriginalImages ?? this.transparentOriginalImages,
+      streamPartialImageIds:
+          streamPartialImageIds ?? this.streamPartialImageIds,
+      rawImageUrls: rawImageUrls ?? this.rawImageUrls,
+      remoteOutputs: remoteOutputs ?? this.remoteOutputs,
       imageDimensions: imageDimensions ?? this.imageDimensions,
       partialPreviewImageId: clearPartialPreview
           ? null
@@ -366,6 +427,8 @@ class TaskRecord {
       searchSources: searchSources ?? this.searchSources,
       error: clearError ? null : (error ?? this.error),
       rawErrorPayload: clearError ? null : (rawErrorPayload ?? this.rawErrorPayload),
+      rawResponsePayload:
+          clearError ? null : (rawResponsePayload ?? this.rawResponsePayload),
       favorite: favorite ?? this.favorite,
       favoriteCollectionIds: favoriteCollectionIds ?? this.favoriteCollectionIds,
       asyncJob: clearAsyncJob ? null : (asyncJob ?? this.asyncJob),
@@ -403,6 +466,16 @@ class TaskRecord {
       maskImageId: json['maskImageId'] as String?,
       markupImageId: json['markupImageId'] as String?,
       outputImageIds: (json['outputImageIds'] as List?)?.whereType<String>().toList() ?? const [],
+      transparentOriginalImages:
+          (json['transparentOriginalImages'] as List?)?.whereType<String>().toList() ?? const [],
+      streamPartialImageIds:
+          (json['streamPartialImageIds'] as List?)?.whereType<String>().toList() ?? const [],
+      rawImageUrls: (json['rawImageUrls'] as List?)?.whereType<String>().toList() ?? const [],
+      remoteOutputs: (json['remoteOutputs'] as List?)
+              ?.whereType<Map>()
+              .map((e) => RemoteImageOutput.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          const [],
       imageDimensions: dimsMap,
       partialPreviewImageId: json['partialPreviewImageId'] as String?,
       revisedPrompts: (json['revisedPrompts'] as List?)
@@ -419,6 +492,7 @@ class TaskRecord {
           const [],
       error: json['error'] as String?,
       rawErrorPayload: json['rawErrorPayload'] as String?,
+      rawResponsePayload: json['rawResponsePayload'] as String?,
       favorite: json['favorite'] as bool? ?? false,
       favoriteCollectionIds:
           (json['favoriteCollectionIds'] as List?)?.whereType<String>().toList() ?? const [],
@@ -448,6 +522,13 @@ class TaskRecord {
         if (maskImageId != null) 'maskImageId': maskImageId,
         if (markupImageId != null) 'markupImageId': markupImageId,
         'outputImageIds': outputImageIds,
+        if (transparentOriginalImages.isNotEmpty)
+          'transparentOriginalImages': transparentOriginalImages,
+        if (streamPartialImageIds.isNotEmpty)
+          'streamPartialImageIds': streamPartialImageIds,
+        if (rawImageUrls.isNotEmpty) 'rawImageUrls': rawImageUrls,
+        if (remoteOutputs.isNotEmpty)
+          'remoteOutputs': remoteOutputs.map((e) => e.toJson()).toList(),
         'imageDimensions': imageDimensions.map((k, v) => MapEntry(k, v.toJson())),
         if (partialPreviewImageId != null) 'partialPreviewImageId': partialPreviewImageId,
         'revisedPrompts': revisedPrompts,
@@ -455,6 +536,7 @@ class TaskRecord {
         'searchSources': searchSources.map((e) => e.toJson()).toList(),
         if (error != null) 'error': error,
         if (rawErrorPayload != null) 'rawErrorPayload': rawErrorPayload,
+        if (rawResponsePayload != null) 'rawResponsePayload': rawResponsePayload,
         'favorite': favorite,
         'favoriteCollectionIds': favoriteCollectionIds,
         if (asyncJob != null) 'asyncJob': asyncJob!.toJson(),

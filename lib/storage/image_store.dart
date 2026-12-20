@@ -115,13 +115,34 @@ class ImageStore {
   }
 
   Future<int> calculateTotalBytes() async {
+    final stats = await getStorageStats();
+    return stats.bytes;
+  }
+
+  Future<({int count, int bytes})> getStorageStats() async {
     final dir = await imagesDir;
+    var count = 0;
     var total = 0;
     await for (final entity in dir.list()) {
       if (entity is File) {
+        count++;
         total += await entity.length();
       }
     }
-    return total;
+    return (count: count, bytes: total);
+  }
+
+  Future<void> clearAllImages() async {
+    final dir = await imagesDir;
+    if (await dir.exists()) {
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    }
+    _pathCache.clear();
   }
 }

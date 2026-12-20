@@ -16,12 +16,33 @@ import '../providers_api/provider_registry.dart';
 import '../providers_api/provider_types.dart';
 import 'services_provider.dart';
 
+class BatchProgress {
+  final int total;
+  final int started;
+  final int finished;
+
+  const BatchProgress({
+    required this.total,
+    required this.started,
+    required this.finished,
+  });
+
+  BatchProgress copyWith({int? total, int? started, int? finished}) {
+    return BatchProgress(
+      total: total ?? this.total,
+      started: started ?? this.started,
+      finished: finished ?? this.finished,
+    );
+  }
+}
+
 class TasksState {
   final List<TaskRecord> tasks;
   final List<FavoriteCollection> collections;
   final String searchQuery;
   final String filterMode; // 'all' | 'running' | 'favorites' | 'failed' | 'col:<id>'
   final bool initialized;
+  final BatchProgress? batchProgress;
 
   const TasksState({
     this.tasks = const [],
@@ -29,6 +50,7 @@ class TasksState {
     this.searchQuery = '',
     this.filterMode = 'all',
     this.initialized = false,
+    this.batchProgress,
   });
 
   int get runningCount =>
@@ -73,6 +95,8 @@ class TasksState {
     String? searchQuery,
     String? filterMode,
     bool? initialized,
+    BatchProgress? batchProgress,
+    bool clearBatchProgress = false,
   }) {
     return TasksState(
       tasks: tasks ?? this.tasks,
@@ -80,6 +104,7 @@ class TasksState {
       searchQuery: searchQuery ?? this.searchQuery,
       filterMode: filterMode ?? this.filterMode,
       initialized: initialized ?? this.initialized,
+      batchProgress: clearBatchProgress ? null : (batchProgress ?? this.batchProgress),
     );
   }
 }
@@ -87,6 +112,7 @@ class TasksState {
 class TasksNotifier extends Notifier<TasksState> {
   static const _uuid = Uuid();
   final Map<String, CancelToken> _activeCancels = {};
+  bool _batchCancelled = false;
 
   bool _isAppInForeground = true;
   int _bgCompletedCount = 0;
@@ -235,11 +261,20 @@ class TasksNotifier extends Notifier<TasksState> {
     }
   }
 
+  void stopBatch() {
+    _batchCancelled = true;
+    state = state.copyWith(clearBatchProgress: true);
+  }
+
   /// 提交单条或批量提示词绘图任务，返回创建的任务 ID 列表
   Future<List<String>> submitFromComposer() async {
     final composer = ref.read(composerProvider);
     final settings = ref.read(settingsProvider);
-    final profile = settings.activeProfile;
+    final profile = (composer.tempProfileId != null
+            ? settings.profileById(composer.tempProfileId)
+            : null) ??
+        settings.activeProfile;
+    final overrideModel = composer.tempModel;
     final rawPrompt = composer.prompt.trim();
 
     if (rawPrompt.isEmpty) {
@@ -258,6 +293,8 @@ class TasksNotifier extends Notifier<TasksState> {
 
     if (settings.clearInputAfterSubmit) {
       ref.read(composerProvider.notifier).clearAfterSubmit();
+    } else if (composer.hasTempProfile) {
+      ref.read(composerProvider.notifier).clearTempProfile();
     }
 
     final taskIds = <String>[];
@@ -266,30 +303,55 @@ class TasksNotifier extends Notifier<TasksState> {
         prompt: prompts.first,
         params: params,
         profile: profile,
+        overrideModel: overrideModel,
         inputDrafts: inputDrafts,
       );
       taskIds.add(id);
       return taskIds;
     }
 
-    // 批量提交：支持并发上限控制或顺序排队执行
-    final maxConc = settings.batchConcurrent ? settings.batchConcurrency : 1;
+    // 批量提交：支持排队逐条 / 并发上限 / 全部并发，并实时跟踪进度与支持停止剩余批次
+    _batchCancelled = false;
+    final maxConc = !settings.batchConcurrent
+        ? 1
+        : (settings.batchConcurrencyLimited
+            ? settings.batchConcurrency.clamp(1, prompts.length)
+            : prompts.length);
+    state = state.copyWith(
+      batchProgress: BatchProgress(total: prompts.length, started: 0, finished: 0),
+    );
     var index = 0;
     Future<void> worker() async {
-      while (index < prompts.length) {
+      while (index < prompts.length && !_batchCancelled) {
         final current = prompts[index++];
+        state = state.copyWith(
+          batchProgress: state.batchProgress?.copyWith(
+            started: (state.batchProgress?.started ?? 0) + 1,
+          ),
+        );
         final id = await submitSingleTask(
           prompt: current,
           params: params,
           profile: profile,
+          overrideModel: overrideModel,
           inputDrafts: inputDrafts,
           awaitCompletion: true,
         );
         taskIds.add(id);
+        state = state.copyWith(
+          batchProgress: state.batchProgress?.copyWith(
+            finished: (state.batchProgress?.finished ?? 0) + 1,
+          ),
+        );
       }
     }
 
-    unawaited(Future.wait(List.generate(maxConc.clamp(1, prompts.length), (_) => worker())));
+    unawaited(
+      Future.wait(List.generate(maxConc.clamp(1, prompts.length), (_) => worker()))
+          .whenComplete(() {
+        state = state.copyWith(clearBatchProgress: true);
+      }),
+    );
     return taskIds;
   }
 
@@ -461,12 +523,20 @@ class TasksNotifier extends Notifier<TasksState> {
           maskImageUrl: maskImageUrl,
           markupPngBytes: markupPngBytes,
           preferHostedUrls: settings.imageHost.preferUrlOverBase64,
+          allowPromptRewrite: settings.allowPromptRewrite,
+          imagePromptHints: settings.imagePromptHints,
           cancelToken: cancelToken,
           onPartialImage: (bytes, mime) async {
             final partialId = await imageStore.saveBytes(bytes, mimeType: mime);
             await _updateTask(
               task.id,
-              (cur) => cur.copyWith(partialPreviewImageId: partialId),
+              (cur) => cur.copyWith(
+                partialPreviewImageId: partialId,
+                streamPartialImageIds: [
+                  ...cur.streamPartialImageIds.where((e) => e != partialId),
+                  partialId,
+                ],
+              ),
             );
           },
           onAsyncJobEnqueued: (job) async {
@@ -536,6 +606,7 @@ class TasksNotifier extends Notifier<TasksState> {
     final elapsedMs = (now - startedAt).clamp(0, 86400000);
 
     final outputIds = <String>[];
+    final transparentOriginals = <String>[];
     final dimsMap = <String, ImageDimensions>{};
     final revised = <String?>[];
     String? firstPath;
@@ -556,6 +627,9 @@ class TasksNotifier extends Notifier<TasksState> {
       var bytes = img.bytes;
       var mime = img.mimeType;
       if (useLocalCutout && !mime.contains('svg') && !mime.contains('gif')) {
+        // 保存本地去背前的原图，便于详情页随时对照或下载原图
+        final origId = await imageStore.saveBytes(bytes, mimeType: mime);
+        transparentOriginals.add(origId);
         bytes = TransparentImageProcessor.removeBackgroundToPng(bytes);
         mime = 'image/png';
       }
@@ -576,6 +650,7 @@ class TasksNotifier extends Notifier<TasksState> {
       }
     }
 
+    final oldPartials = currentTask?.streamPartialImageIds ?? const <String>[];
     TaskRecord? updatedTask;
     await _updateTask(taskId, (cur) {
       updatedTask = cur.copyWith(
@@ -583,6 +658,11 @@ class TasksNotifier extends Notifier<TasksState> {
         finishedAt: now,
         elapsedMs: elapsedMs,
         outputImageIds: outputIds,
+        transparentOriginalImages: transparentOriginals,
+        streamPartialImageIds: const [],
+        rawImageUrls: result.rawImageUrls,
+        remoteOutputs: result.remoteOutputs,
+        rawResponsePayload: result.rawResponsePayload,
         imageDimensions: dimsMap,
         revisedPrompts: revised,
         actualParams: result.actualParams,
@@ -593,6 +673,11 @@ class TasksNotifier extends Notifier<TasksState> {
       );
       return updatedTask!;
     });
+
+    if (oldPartials.isNotEmpty) {
+      final stillUsed = _collectAllReferencedIds(state.tasks);
+      await imageStore.deleteIfUnreferenced(oldPartials, stillUsed);
+    }
 
     if (updatedTask != null && !_isAppInForeground) {
       _bgCompletedCount++;
@@ -787,6 +872,76 @@ class TasksNotifier extends Notifier<TasksState> {
     await ref.read(imageStoreProvider).deleteIfUnreferenced([imageId], stillUsed);
   }
 
+  /// 单独重试下载任务中下载失败的远端图片
+  Future<void> retryRemoteOutputDownload(String taskId, int requestIndex) async {
+    final target = state.tasks.where((t) => t.id == taskId).firstOrNull;
+    if (target == null) return;
+    final remote = target.remoteOutputs
+        .where((r) => r.requestIndex == requestIndex)
+        .firstOrNull;
+    if (remote == null) return;
+
+    final imageStore = ref.read(imageStoreProvider);
+    final downloaded = await ProviderHttpHelper.downloadImageFromUrl(remote.url);
+    final id = await imageStore.saveBytes(
+      downloaded.bytes,
+      mimeType: downloaded.mimeType,
+    );
+    final dims = ImageUtils.decodeDimensions(
+      downloaded.bytes,
+      mimeType: downloaded.mimeType,
+    );
+    final nextDims = Map<String, ImageDimensions>.from(target.imageDimensions);
+    if (dims != null) {
+      nextDims[id] = ImageDimensions(dims.width, dims.height);
+    }
+    final nextRemotes = target.remoteOutputs
+        .where((r) => r.requestIndex != requestIndex)
+        .toList();
+    await _updateTask(
+      taskId,
+      (cur) => cur.copyWith(
+        outputImageIds: [...cur.outputImageIds, id],
+        imageDimensions: nextDims,
+        revisedPrompts: [...cur.revisedPrompts, remote.revisedPrompt],
+        remoteOutputs: nextRemotes,
+      ),
+    );
+  }
+
+  /// 一键清理指定的失败任务列表
+  Future<int> clearFailedTasks(List<String> failedTaskIds) async {
+    var count = 0;
+    for (final id in failedTaskIds) {
+      await deleteTask(id);
+      count++;
+    }
+    return count;
+  }
+
+  /// 按勾选项清空本机数据（配置 / 任务与图片）
+  Future<void> clearLocalData({
+    required bool clearConfig,
+    required bool clearTasks,
+  }) async {
+    final db = ref.read(localDatabaseProvider);
+    if (clearTasks) {
+      for (final token in _activeCancels.values) {
+        if (!token.isCancelled) token.cancel('已清空本机数据');
+      }
+      _activeCancels.clear();
+      _batchCancelled = true;
+      await db.clearTasksAndConversations();
+      await ref.read(imageStoreProvider).clearAllImages();
+      state = const TasksState(initialized: true);
+      await _syncKeepAlive();
+    }
+    if (clearConfig) {
+      await db.resetSettingsToDefaults();
+      await ref.read(settingsProvider.notifier).load();
+    }
+  }
+
   Future<void> deleteTasksBatch(List<String> taskIds) async {
     for (final id in taskIds) {
       await deleteTask(id);
@@ -805,6 +960,8 @@ class TasksNotifier extends Notifier<TasksState> {
     if (target != null) {
       final candidates = <String>{
         ...target.outputImageIds,
+        ...target.transparentOriginalImages,
+        ...target.streamPartialImageIds,
         ...target.inputImageIds,
         if (target.maskImageId != null) target.maskImageId!,
         if (target.markupImageId != null) target.markupImageId!,
@@ -820,6 +977,8 @@ class TasksNotifier extends Notifier<TasksState> {
     final stillUsed = <String>{};
     for (final t in tasks) {
       stillUsed.addAll(t.outputImageIds);
+      stillUsed.addAll(t.transparentOriginalImages);
+      stillUsed.addAll(t.streamPartialImageIds);
       stillUsed.addAll(t.inputImageIds);
       if (t.maskImageId != null) stillUsed.add(t.maskImageId!);
       if (t.markupImageId != null) stillUsed.add(t.markupImageId!);

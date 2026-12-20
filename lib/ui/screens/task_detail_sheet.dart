@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../domain/image_utils.dart';
 import '../../domain/size_utils.dart';
 import '../../models/task_models.dart';
+import '../../services/image_clipboard_service.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../widgets/app_toast.dart';
@@ -215,6 +216,27 @@ class _TaskDetailContent extends ConsumerWidget {
             if (task.outputImageIds.isNotEmpty)
               IconButton(
                 visualDensity: VisualDensity.compact,
+                tooltip: '复制图片到剪贴板',
+                onPressed: () async {
+                  final path = await ref
+                      .read(imageStoreProvider)
+                      .getFilePath(task.outputImageIds.first);
+                  final ok = path != null &&
+                      await ImageClipboardService.copyImageFile(path);
+                  if (context.mounted) {
+                    if (ok) {
+                      AppToast.success(context, '图片已复制到剪贴板',
+                          icon: Icons.copy_rounded);
+                    } else {
+                      AppToast.info(context, '当前平台暂不支持直接复制图片到剪贴板');
+                    }
+                  }
+                },
+                icon: const Icon(Icons.copy_rounded, size: 20),
+              ),
+            if (task.outputImageIds.isNotEmpty)
+              IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: '全部保存到相册',
                 onPressed: () => _saveAll(context, ref, task),
                 icon: const Icon(Icons.download_rounded),
@@ -343,6 +365,210 @@ class _TaskDetailContent extends ConsumerWidget {
               );
             },
           ),
+
+        // 本地去背前原图对照/下载
+        if (task.transparentOriginalImages.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const _SectionHeader(title: '本地去背前原图'),
+          SizedBox(
+            height: 76,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: task.transparentOriginalImages.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final origId = task.transparentOriginalImages[idx];
+                return GestureDetector(
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => LightboxScreen(
+                        imageIds: task.transparentOriginalImages,
+                        initialIndex: idx,
+                        title: '${task.prompt} (原图)',
+                      ),
+                    ),
+                  ),
+                  child: Stack(
+                    children: [
+                      StoredImageView(
+                        imageId: origId,
+                        width: 76,
+                        height: 76,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      Positioned(
+                        bottom: 3,
+                        left: 3,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Text(
+                            '原图',
+                            style: TextStyle(color: Colors.white, fontSize: 9),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+
+        // 流式生成失败时保留的中间步骤图
+        if (task.status == TaskStatus.error &&
+            task.streamPartialImageIds.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _SectionHeader(
+            title: '流式中间步骤图 (${task.streamPartialImageIds.length})',
+          ),
+          SizedBox(
+            height: 76,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: task.streamPartialImageIds.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) => GestureDetector(
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => LightboxScreen(
+                      imageIds: task.streamPartialImageIds,
+                      initialIndex: idx,
+                      title: '流式中间图',
+                    ),
+                  ),
+                ),
+                child: StoredImageView(
+                  imageId: task.streamPartialImageIds[idx],
+                  width: 76,
+                  height: 76,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ),
+        ],
+
+        // 下载失败的远端结果（支持单独重试下载或复制直链）
+        if (task.remoteOutputs.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const _SectionHeader(title: '未下载成功的远端图片'),
+          for (final remote in task.remoteOutputs)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: theme.dividerColor),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    remote.url,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                  ),
+                  if (remote.downloadError != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      remote.downloadError!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: remote.url));
+                          AppToast.success(context, '已复制结果链接');
+                        },
+                        icon: const Icon(Icons.link_rounded, size: 15),
+                        label: const Text('复制链接'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () async {
+                          try {
+                            await ref
+                                .read(tasksProvider.notifier)
+                                .retryRemoteOutputDownload(
+                                  task.id,
+                                  remote.requestIndex,
+                                );
+                            if (context.mounted) {
+                              AppToast.success(context, '远端图片下载成功');
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              AppToast.error(context, '下载失败：$e');
+                            }
+                          }
+                        },
+                        icon: const Icon(Icons.refresh_rounded, size: 15),
+                        label: const Text('重试下载'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+
+        // 原始链接与接口原始响应排障工具条
+        if (task.rawImageUrls.isNotEmpty ||
+            (task.rawResponsePayload?.isNotEmpty ?? false) ||
+            (task.rawErrorPayload?.isNotEmpty ?? false)) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (task.rawImageUrls.isNotEmpty)
+                ActionChip(
+                  avatar: const Icon(Icons.link_rounded, size: 15),
+                  label: Text('原始图片链接 (${task.rawImageUrls.length})'),
+                  onPressed: () => _showRawTextDialog(
+                    context,
+                    title: '原始图片链接 (${task.rawImageUrls.length})',
+                    content: task.rawImageUrls.join('\n'),
+                  ),
+                ),
+              if ((task.rawResponsePayload?.isNotEmpty ?? false) ||
+                  (task.rawErrorPayload?.isNotEmpty ?? false))
+                ActionChip(
+                  avatar: const Icon(Icons.code_rounded, size: 15),
+                  label: const Text('查看接口原始响应'),
+                  onPressed: () => _showRawTextDialog(
+                    context,
+                    title: '接口原始响应 JSON',
+                    content: task.rawResponsePayload?.isNotEmpty == true
+                        ? task.rawResponsePayload!
+                        : task.rawErrorPayload!,
+                  ),
+                ),
+            ],
+          ),
+        ],
 
         if (task.status == TaskStatus.error && task.error != null) ...[
           const SizedBox(height: 12),
@@ -582,26 +808,39 @@ class _TaskDetailContent extends ConsumerWidget {
                   );
                 }
 
-                // 若原任务的 API 配置与模型仍然存在，一并恢复选中状态
+                // 根据「临时复用任务 API 配置」开关决定临时覆盖还是切换全局默认配置
                 final settings = ref.read(settingsProvider);
-                if (task.apiProfileId != null) {
-                  final targetProfile = settings.profileById(task.apiProfileId);
+                final targetProfile = task.apiProfileId != null
+                    ? settings.profileById(task.apiProfileId)
+                    : null;
+                final matchedModel = (targetProfile != null &&
+                        task.apiModel != null &&
+                        targetProfile.modelList.contains(task.apiModel))
+                    ? task.apiModel
+                    : null;
+
+                if (settings.reuseTaskApiProfileTemporarily && targetProfile != null) {
+                  ref.read(composerProvider.notifier).loadFromTask(
+                        prompt: task.prompt,
+                        params: task.params,
+                        inputImages: drafts,
+                        tempProfileId: targetProfile.id,
+                        tempProfileName: targetProfile.name,
+                        tempModel: matchedModel ?? targetProfile.activeModel,
+                      );
+                } else {
                   if (targetProfile != null) {
                     await ref.read(settingsProvider.notifier).selectProfile(
                           targetProfile.id,
-                          model: (task.apiModel != null &&
-                                  targetProfile.modelList.contains(task.apiModel))
-                              ? task.apiModel
-                              : null,
+                          model: matchedModel,
                         );
                   }
+                  ref.read(composerProvider.notifier).loadFromTask(
+                        prompt: task.prompt,
+                        params: task.params,
+                        inputImages: drafts,
+                      );
                 }
-
-                ref.read(composerProvider.notifier).loadFromTask(
-                      prompt: task.prompt,
-                      params: task.params,
-                      inputImages: drafts,
-                    );
                 if (context.mounted) {
                   AppToast.success(
                     context,
@@ -775,4 +1014,53 @@ class _ParamBadge extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _showRawTextDialog(
+  BuildContext context, {
+  required String title,
+  required String content,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16),
+            ),
+          ),
+          TextButton.icon(
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: content));
+              AppToast.success(ctx, '已复制全部内容', icon: Icons.copy_rounded);
+            },
+            icon: const Icon(Icons.copy_rounded, size: 15),
+            label: const Text('复制'),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 440,
+        height: 360,
+        child: SingleChildScrollView(
+          child: SelectableText(
+            content,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5, height: 1.45),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
 }

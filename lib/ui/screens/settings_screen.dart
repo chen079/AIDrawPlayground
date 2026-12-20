@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,6 +11,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../domain/app_strings.dart';
 import '../../domain/config_link_parser.dart';
+import '../../domain/model_support.dart';
 import '../../domain/reference_presets.dart';
 import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
@@ -49,11 +51,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late String _language;
   late bool _clearInputAfterSubmit;
   late bool _persistInputOnRestart;
+  late ReferenceImageEditAction _referenceImageEditAction;
+  late bool _reuseTaskApiProfileTemporarily;
+  late bool _alwaysShowRetryButton;
   late bool _allowPromptRewrite;
+  late bool _imagePromptHints;
   late RetryMode _retryMode;
   late bool _saveTasksToActiveFavoriteCollection;
   late bool _autoCheckUpdate;
   late bool _batchPromptEnabled;
+  late bool _batchConcurrent;
+  late bool _batchConcurrencyLimited;
   late int _batchConcurrency;
   late AgentApiConfigMode _agentApiConfigMode;
   String? _agentTextProfileId;
@@ -62,16 +70,56 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late String _activeProfileId;
   bool _checkingUpdate = false;
 
+  // 本地存储统计与选择性数据操作
+  ({int imageCount, int imageBytes, int dbBytes})? _storageStats;
+  bool _loadingStorage = false;
+  bool _exportConfig = true;
+  bool _exportTasks = true;
+  bool _importConfig = true;
+  bool _importTasks = true;
+  bool _clearConfig = false;
+  bool _clearTasks = true;
+
   @override
   void initState() {
     super.initState();
     _syncDraftFromSettings(ref.read(settingsProvider));
     _refreshDiagnostics();
+    _refreshStorageStats();
     if (widget.autoOpenPresets) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openPresetsSheet();
       });
     }
+  }
+
+  Future<void> _refreshStorageStats() async {
+    setState(() => _loadingStorage = true);
+    try {
+      final imgStats = await ref.read(imageStoreProvider).getStorageStats();
+      final dbBytes = await ref.read(localDatabaseProvider).getDatabaseSizeBytes();
+      if (mounted) {
+        setState(() {
+          _storageStats = (
+            imageCount: imgStats.count,
+            imageBytes: imgStats.bytes,
+            dbBytes: dbBytes,
+          );
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingStorage = false);
+    }
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / 1024 / 1024).toStringAsFixed(2)} MB';
+    }
+    return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
 
   void _syncDraftFromSettings(AppSettings s) {
@@ -83,11 +131,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _language = s.language;
     _clearInputAfterSubmit = s.clearInputAfterSubmit;
     _persistInputOnRestart = s.persistInputOnRestart;
+    _referenceImageEditAction = s.referenceImageEditAction;
+    _reuseTaskApiProfileTemporarily = s.reuseTaskApiProfileTemporarily;
+    _alwaysShowRetryButton = s.alwaysShowRetryButton;
     _allowPromptRewrite = s.allowPromptRewrite;
+    _imagePromptHints = s.imagePromptHints;
     _retryMode = s.retryMode;
     _saveTasksToActiveFavoriteCollection = s.saveTasksToActiveFavoriteCollection;
     _autoCheckUpdate = s.autoCheckUpdate;
     _batchPromptEnabled = s.batchPromptEnabled;
+    _batchConcurrent = s.batchConcurrent;
+    _batchConcurrencyLimited = s.batchConcurrencyLimited;
     _batchConcurrency = s.batchConcurrency;
     _agentApiConfigMode = s.agentApiConfigMode;
     _agentTextProfileId = s.agentTextProfileId;
@@ -116,11 +170,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _language != s.language ||
         _clearInputAfterSubmit != s.clearInputAfterSubmit ||
         _persistInputOnRestart != s.persistInputOnRestart ||
+        _referenceImageEditAction != s.referenceImageEditAction ||
+        _reuseTaskApiProfileTemporarily != s.reuseTaskApiProfileTemporarily ||
+        _alwaysShowRetryButton != s.alwaysShowRetryButton ||
         _allowPromptRewrite != s.allowPromptRewrite ||
+        _imagePromptHints != s.imagePromptHints ||
         _retryMode != s.retryMode ||
         _saveTasksToActiveFavoriteCollection != s.saveTasksToActiveFavoriteCollection ||
         _autoCheckUpdate != s.autoCheckUpdate ||
         _batchPromptEnabled != s.batchPromptEnabled ||
+        _batchConcurrent != s.batchConcurrent ||
+        _batchConcurrencyLimited != s.batchConcurrencyLimited ||
         _batchConcurrency != s.batchConcurrency ||
         _agentApiConfigMode != s.agentApiConfigMode ||
         resolvedAgentText != s.agentTextProfileId ||
@@ -159,11 +219,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             language: _language,
             clearInputAfterSubmit: _clearInputAfterSubmit,
             persistInputOnRestart: _persistInputOnRestart,
+            referenceImageEditAction: _referenceImageEditAction,
+            reuseTaskApiProfileTemporarily: _reuseTaskApiProfileTemporarily,
+            alwaysShowRetryButton: _alwaysShowRetryButton,
             allowPromptRewrite: _allowPromptRewrite,
+            imagePromptHints: _imagePromptHints,
             retryMode: _retryMode,
             saveTasksToActiveFavoriteCollection: _saveTasksToActiveFavoriteCollection,
             autoCheckUpdate: _autoCheckUpdate,
             batchPromptEnabled: _batchPromptEnabled,
+            batchConcurrent: _batchConcurrent,
+            batchConcurrencyLimited: _batchConcurrencyLimited,
             batchConcurrency: _batchConcurrency,
             agentApiConfigMode: _agentApiConfigMode,
             agentTextProfileId: resolvedAgentText,
@@ -175,7 +241,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         );
     await _refreshDiagnostics();
     if (!mounted) return;
-    AppToast.success(context, '设置已保存');
+    AppToast.success(context, AppStrings.of(context, _language).settingsSaved);
     if (popAfter) {
       Navigator.of(context).pop();
     }
@@ -289,7 +355,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final release = await ref.read(appUpdateServiceProvider).checkForUpdate();
       if (!mounted) return;
       if (release == null) {
-        AppToast.success(context, '当前已是最新版本 (v1.3.0)');
+        AppToast.success(context, '当前已是最新版本 (v1.4.0)');
         return;
       }
       await showDialog(
@@ -610,8 +676,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _exportBackup() async {
+    if (!_exportConfig && !_exportTasks) {
+      AppToast.info(context, '请至少勾选一项要导出的数据');
+      return;
+    }
     try {
-      final zip = await ref.read(backupServiceProvider).exportFullBackupZip();
+      final zip = await ref.read(backupServiceProvider).exportFullBackupZip(
+            includeConfig: _exportConfig,
+            includeTasks: _exportTasks,
+          );
       await SharePlus.instance.share(
         ShareParams(
           files: [XFile(zip.path)],
@@ -626,6 +699,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _importBackup() async {
+    if (!_importConfig && !_importTasks) {
+      AppToast.info(context, '请至少勾选一项要导入的数据');
+      return;
+    }
     try {
       final picked = await FilePicker.pickFile(
         type: FileType.custom,
@@ -637,19 +714,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final confirmed = await ConfirmDialog.show(
         context,
         title: '导入本地备份',
-        content: '确定导入「$fileName」吗？将合并其中的配置、历史任务与图片资源。',
+        content: '确定导入「$fileName」吗？将按勾选项合并其中的数据。',
         confirmLabel: '开始导入',
       );
       if (!confirmed) return;
-      final summary = await ref
-          .read(backupServiceProvider)
-          .importBackupFile(File(picked.path!));
+      final summary = await ref.read(backupServiceProvider).importBackupFile(
+            File(picked.path!),
+            importConfig: _importConfig,
+            importTasks: _importTasks,
+          );
       await ref.read(settingsProvider.notifier).load();
       if (mounted) {
         setState(() => _syncDraftFromSettings(ref.read(settingsProvider)));
       }
       await ref.read(tasksProvider.notifier).loadAndRecover();
       await ref.read(agentProvider.notifier).load();
+      await _refreshStorageStats();
       if (mounted) {
         AppToast.success(
           context,
@@ -660,6 +740,39 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (mounted) {
         AppToast.error(context, '导入失败：$e');
       }
+    }
+  }
+
+  Future<void> _clearLocalData() async {
+    if (!_clearConfig && !_clearTasks) {
+      AppToast.info(context, '请至少勾选一项要清空的数据');
+      return;
+    }
+    final parts = [
+      if (_clearConfig) 'API 配置与偏好设置',
+      if (_clearTasks) '全部任务记录、收藏夹、Agent 对话及本地图片',
+    ];
+    final ok = await ConfirmDialog.show(
+      context,
+      title: '清空本机数据',
+      content: '确定永久清空本机的${parts.join('与')}吗？此操作无法撤销。',
+      confirmLabel: '确认清空',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    await ref.read(tasksProvider.notifier).clearLocalData(
+          clearConfig: _clearConfig,
+          clearTasks: _clearTasks,
+        );
+    if (_clearTasks) {
+      await ref.read(agentProvider.notifier).load();
+    }
+    if (_clearConfig && mounted) {
+      setState(() => _syncDraftFromSettings(ref.read(settingsProvider)));
+    }
+    await _refreshStorageStats();
+    if (mounted) {
+      AppToast.success(context, '已清空所选本机数据');
     }
   }
 
@@ -739,9 +852,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 child: Icon(Icons.layers_outlined,
                     color: theme.colorScheme.onPrimary, size: 20),
               ),
-              title: const Text(
-                '一键导入预置服务商',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              title: Text(
+                str.presetsImportTitle,
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               subtitle: const Text(
                 'APIMart · 摸鱼 AI · JuCodex · MaruCode · Sublyx · Gemini · fal.ai',
@@ -757,7 +870,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 1. Android 后台保活与通知
           _SectionCard(
-            title: 'Android 原生后台保活与通知',
+            title: str.androidKeepAliveSection,
             icon: Icons.shield_outlined,
             children: [
               if (diag != null && diag.isAndroid) ...[
@@ -828,7 +941,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 2. 我的 API 配置列表
           _SectionCard(
-            title: '我的 API 配置',
+            title: str.myProfilesSection,
             icon: Icons.api_rounded,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -879,10 +992,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                       ),
                       title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text(
-                        '${BuiltInProviders.displayName(p.provider)} · ${p.activeModel}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${BuiltInProviders.displayName(p.provider, isEnglish: str.isEnglish)} · ${p.activeModel}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (p.description != null && p.description!.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: MarkdownBody(
+                                data: p.description!,
+                                shrinkWrap: true,
+                                styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
+                                  p: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                                onTapLink: (_, href, _) {
+                                  if (href != null) {
+                                    launchUrl(
+                                      Uri.parse(href),
+                                      mode: LaunchMode.externalApplication,
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
+                        ],
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -961,7 +1102,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 3. 自定义 HTTP 服务商
           _SectionCard(
-            title: '自定义 HTTP 服务商（支持 modelOverrides）',
+            title: str.customProvidersSection,
             icon: Icons.extension_outlined,
             trailing: TextButton.icon(
               style: TextButton.styleFrom(
@@ -1039,9 +1180,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 child: const Icon(Icons.cloud_upload_outlined, size: 20),
               ),
-              title: const Text(
-                '图床直链上传 (Lsky Pro 等)',
-                style: TextStyle(fontWeight: FontWeight.w600),
+              title: Text(
+                str.imageHostTitle,
+                style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: Text(
                 settings.imageHost.isConfigured
@@ -1098,17 +1239,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 4. 绘图与外观偏好
           _SectionCard(
-            title: '绘图偏好与外观',
+            title: str.preferencesSection,
             icon: Icons.palette_outlined,
             children: [
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('界面语言'),
+                title: Text(str.interfaceLanguage),
                 trailing: DropdownButton<String>(
                   value: _language,
                   underline: const SizedBox.shrink(),
                   items: const [
-                    DropdownMenuItem(value: 'auto', child: Text('跟随系统')),
+                    DropdownMenuItem(value: 'auto', child: Text('跟随系统 / Auto')),
                     DropdownMenuItem(value: 'zh', child: Text('简体中文')),
                     DropdownMenuItem(value: 'en', child: Text('English')),
                   ],
@@ -1119,14 +1260,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('界面主题'),
+                title: Text(str.interfaceTheme),
                 trailing: DropdownButton<ThemeMode>(
                   value: _themeMode,
                   underline: const SizedBox.shrink(),
-                  items: const [
-                    DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
-                    DropdownMenuItem(value: ThemeMode.light, child: Text('浅色')),
-                    DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
+                  items: [
+                    DropdownMenuItem(
+                      value: ThemeMode.dark,
+                      child: Text(str.isEnglish ? 'Dark' : '深色'),
+                    ),
+                    DropdownMenuItem(
+                      value: ThemeMode.light,
+                      child: Text(str.isEnglish ? 'Light' : '浅色'),
+                    ),
+                    DropdownMenuItem(
+                      value: ThemeMode.system,
+                      child: Text(str.isEnglish ? 'System' : '跟随系统'),
+                    ),
                   ],
                   onChanged: (v) {
                     if (v != null) setState(() => _themeMode = v);
@@ -1135,14 +1285,48 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('重试任务策略'),
+                title: Text(str.refImageEditAction),
+                trailing: DropdownButton<ReferenceImageEditAction>(
+                  value: _referenceImageEditAction,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    DropdownMenuItem(
+                      value: ReferenceImageEditAction.ask,
+                      child: Text(str.isEnglish ? 'Ask each time' : '每次询问'),
+                    ),
+                    DropdownMenuItem(
+                      value: ReferenceImageEditAction.sketch,
+                      child: Text(str.isEnglish ? 'Sketch Board' : '直接进画板'),
+                    ),
+                    DropdownMenuItem(
+                      value: ReferenceImageEditAction.mask,
+                      child: Text(str.isEnglish ? 'Mask Editor' : '直接进遮罩'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _referenceImageEditAction = v);
+                  },
+                ),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(str.retryStrategy),
                 trailing: DropdownButton<RetryMode>(
                   value: _retryMode,
                   underline: const SizedBox.shrink(),
-                  items: const [
-                    DropdownMenuItem(value: RetryMode.newTask, child: Text('新建任务')),
-                    DropdownMenuItem(value: RetryMode.overwriteFailed, child: Text('覆盖失败')),
-                    DropdownMenuItem(value: RetryMode.overwriteAll, child: Text('覆盖原任务')),
+                  items: [
+                    DropdownMenuItem(
+                      value: RetryMode.newTask,
+                      child: Text(str.isEnglish ? 'New task' : '新建任务'),
+                    ),
+                    DropdownMenuItem(
+                      value: RetryMode.overwriteFailed,
+                      child: Text(str.isEnglish ? 'Overwrite failed' : '覆盖失败'),
+                    ),
+                    DropdownMenuItem(
+                      value: RetryMode.overwriteAll,
+                      child: Text(str.isEnglish ? 'Overwrite any' : '覆盖原任务'),
+                    ),
                   ],
                   onChanged: (v) {
                     if (v != null) setState(() => _retryMode = v);
@@ -1151,53 +1335,112 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('提交后自动清空输入框'),
+                title: Text(str.clearAfterSubmit),
                 value: _clearInputAfterSubmit,
                 onChanged: (v) => setState(() => _clearInputAfterSubmit = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('重启应用保留未发送输入草稿'),
+                title: Text(str.persistDraft),
                 value: _persistInputOnRestart,
                 onChanged: (v) => setState(() => _persistInputOnRestart = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('允许模型改写提示词'),
-                subtitle: const Text('关闭时自动附加防改写约束指令'),
+                title: Text(str.tempReuseProfile),
+                subtitle: Text(
+                  str.isEnglish
+                      ? 'Reusing a task only overrides the next submission without changing global default'
+                      : '复用历史任务时仅临时生效，提交后自动还原默认配置',
+                ),
+                value: _reuseTaskApiProfileTemporarily,
+                onChanged: (v) =>
+                    setState(() => _reuseTaskApiProfileTemporarily = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(str.alwaysShowRetry),
+                value: _alwaysShowRetryButton,
+                onChanged: (v) => setState(() => _alwaysShowRetryButton = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(str.allowPromptRewrite),
+                subtitle: Text(
+                  str.isEnglish
+                      ? 'When off, prepends anti-rewrite instructions'
+                      : '关闭时自动附加防改写约束指令',
+                ),
                 value: _allowPromptRewrite,
                 onChanged: (v) => setState(() => _allowPromptRewrite = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('收藏夹页新建任务自动归类'),
+                title: Text(str.geminiPromptHints),
+                subtitle: Text(
+                  str.isEnglish
+                      ? 'Prepends image generation hint for native Gemini requests'
+                      : '原生 Gemini 图像请求自动附带生图指令前缀，提升出图稳定性',
+                ),
+                value: _imagePromptHints,
+                onChanged: (v) => setState(() => _imagePromptHints = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(str.autoAddToCollection),
                 value: _saveTasksToActiveFavoriteCollection,
                 onChanged: (v) =>
                     setState(() => _saveTasksToActiveFavoriteCollection = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('启用多提示词批量提交'),
-                subtitle: const Text('提示词之间空两行即可批量并发或排队生图'),
+                title: Text(str.batchPromptMode),
+                subtitle: Text(
+                  str.isEnglish
+                      ? 'Separate multiple prompts with two blank lines'
+                      : '提示词之间空两行即可批量并发或排队生图',
+                ),
                 value: _batchPromptEnabled,
                 onChanged: (v) => setState(() => _batchPromptEnabled = v),
               ),
-              if (_batchPromptEnabled)
-                ListTile(
+              if (_batchPromptEnabled) ...[
+                SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('批量并发数量'),
-                  trailing: DropdownButton<int>(
-                    value: _batchConcurrency,
-                    underline: const SizedBox.shrink(),
-                    items: [
-                      for (final n in [1, 2, 3, 4, 6])
-                        DropdownMenuItem(value: n, child: Text('$n 并发')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _batchConcurrency = v);
-                    },
+                  title: Text(str.batchConcurrent),
+                  subtitle: Text(
+                    _batchConcurrent
+                        ? (str.isEnglish ? 'Run multiple prompts in parallel' : '当前：按并发数同时执行')
+                        : (str.isEnglish ? 'Run one prompt at a time in queue' : '当前：排队逐条顺序执行'),
                   ),
+                  value: _batchConcurrent,
+                  onChanged: (v) => setState(() => _batchConcurrent = v),
                 ),
+                if (_batchConcurrent) ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(str.batchLimitConcurrency),
+                    value: _batchConcurrencyLimited,
+                    onChanged: (v) =>
+                        setState(() => _batchConcurrencyLimited = v),
+                  ),
+                  if (_batchConcurrencyLimited)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(str.isEnglish ? 'Max Concurrency' : '批量最大并发数'),
+                      trailing: DropdownButton<int>(
+                        value: _batchConcurrency,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          for (final n in [1, 2, 3, 4, 6])
+                            DropdownMenuItem(value: n, child: Text('$n')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _batchConcurrency = v);
+                        },
+                      ),
+                    ),
+                ],
+              ],
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Agent 协作模式'),
@@ -1289,61 +1532,141 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const SizedBox(height: 12),
 
-          // 5. 本地数据与备份
+          // 5. 本地存储统计与选择性数据管理
           _SectionCard(
-            title: '本地数据与备份',
-            icon: Icons.backup_outlined,
+            title: str.localDataSection,
+            icon: Icons.storage_outlined,
+            trailing: IconButton(
+              tooltip: str.isEnglish ? 'Refresh usage' : '刷新统计',
+              visualDensity: VisualDensity.compact,
+              icon: _loadingStorage
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh_rounded, size: 18),
+              onPressed: _loadingStorage ? null : _refreshStorageStats,
+            ),
             children: [
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final textScale =
-                      MediaQuery.textScalerOf(context).scale(14.0) / 14.0;
-                  final effectiveWidth =
-                      constraints.maxWidth / textScale.clamp(1.0, 2.0);
-                  final compactPadding = const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 10,
-                  );
+              // 存储占用统计条
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: theme.dividerColor),
+                ),
+                child: _storageStats == null
+                    ? Text(
+                        str.isEnglish ? 'Calculating storage...' : '正在统计本地空间占用…',
+                        style: theme.textTheme.bodySmall,
+                      )
+                    : Wrap(
+                        spacing: 14,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            '${str.isEnglish ? 'Images' : '本地图片'}: ${_storageStats!.imageCount} (${_formatBytes(_storageStats!.imageBytes)})',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          Text(
+                            '${str.isEnglish ? 'Database' : '数据库'}: ${_formatBytes(_storageStats!.dbBytes)}',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          Text(
+                            '${str.isEnglish ? 'Total' : '总计'}: ${_formatBytes(_storageStats!.imageBytes + _storageStats!.dbBytes)}',
+                            style: theme.textTheme.bodySmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ],
+                      ),
+              ),
+              const SizedBox(height: 10),
 
-                  final exportBtn = OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(padding: compactPadding),
-                    onPressed: _exportBackup,
-                    icon: const Icon(Icons.upload_file_rounded, size: 17),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('导出备份', maxLines: 1, softWrap: false),
-                    ),
-                  );
+              // 选择性导出备份
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilterChip(
+                    label: Text(str.includeConfig, style: const TextStyle(fontSize: 12)),
+                    selected: _exportConfig,
+                    onSelected: (v) => setState(() => _exportConfig = v),
+                  ),
+                  FilterChip(
+                    label: Text(str.includeTasks, style: const TextStyle(fontSize: 12)),
+                    selected: _exportTasks,
+                    onSelected: (v) => setState(() => _exportTasks = v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: (_exportConfig || _exportTasks) ? _exportBackup : null,
+                  icon: const Icon(Icons.upload_file_rounded, size: 17),
+                  label: Text(str.exportBackup, maxLines: 1, softWrap: false),
+                ),
+              ),
+              const Divider(height: 20),
 
-                  final importBtn = OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(padding: compactPadding),
-                    onPressed: _importBackup,
-                    icon: const Icon(Icons.download_for_offline_outlined, size: 17),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('导入备份', maxLines: 1, softWrap: false),
-                    ),
-                  );
+              // 选择性导入备份
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilterChip(
+                    label: Text(str.includeConfig, style: const TextStyle(fontSize: 12)),
+                    selected: _importConfig,
+                    onSelected: (v) => setState(() => _importConfig = v),
+                  ),
+                  FilterChip(
+                    label: Text(str.includeTasks, style: const TextStyle(fontSize: 12)),
+                    selected: _importTasks,
+                    onSelected: (v) => setState(() => _importTasks = v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: (_importConfig || _importTasks) ? _importBackup : null,
+                  icon: const Icon(Icons.download_for_offline_outlined, size: 17),
+                  label: Text(str.importBackup, maxLines: 1, softWrap: false),
+                ),
+              ),
+              const Divider(height: 20),
 
-                  if (effectiveWidth < 240) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        exportBtn,
-                        const SizedBox(height: 8),
-                        importBtn,
-                      ],
-                    );
-                  }
-
-                  return Row(
-                    children: [
-                      Expanded(child: exportBtn),
-                      const SizedBox(width: 10),
-                      Expanded(child: importBtn),
-                    ],
-                  );
-                },
+              // 选择性清空本机数据
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilterChip(
+                    label: Text(str.includeConfig, style: const TextStyle(fontSize: 12)),
+                    selected: _clearConfig,
+                    onSelected: (v) => setState(() => _clearConfig = v),
+                  ),
+                  FilterChip(
+                    label: Text(str.includeTasks, style: const TextStyle(fontSize: 12)),
+                    selected: _clearTasks,
+                    onSelected: (v) => setState(() => _clearTasks = v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: theme.colorScheme.error,
+                    side: BorderSide(color: theme.colorScheme.error.withValues(alpha: 0.5)),
+                  ),
+                  onPressed: (_clearConfig || _clearTasks) ? _clearLocalData : null,
+                  icon: const Icon(Icons.delete_forever_outlined, size: 17),
+                  label: Text(str.clearLocalData, maxLines: 1, softWrap: false),
+                ),
               ),
             ],
           ),
@@ -1351,7 +1674,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 6. 致谢与关于
           _SectionCard(
-            title: '关于与致谢',
+            title: str.aboutSection,
             icon: Icons.favorite_outline_rounded,
             children: [
               Row(
@@ -1382,7 +1705,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.3.0 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.4.0 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -1426,7 +1749,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.3.0',
+                  applicationVersion: '1.4.0',
                 ),
               ),
             ],
@@ -1521,6 +1844,7 @@ class _ProfileEditorScreen extends ConsumerStatefulWidget {
 
 class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
   late TextEditingController _nameCtrl;
+  late TextEditingController _descCtrl;
   late TextEditingController _baseUrlCtrl;
   late TextEditingController _apiKeyCtrl;
   late TextEditingController _modelCtrl;
@@ -1532,6 +1856,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
   String? _reasoningEffort;
   String? _svgReasoningEffort;
   late String _transparentMethod;
+  late bool _codexCli;
   late bool _streamImages;
   late int _streamPartialImages;
   late bool _b64Json;
@@ -1544,6 +1869,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
     super.initState();
     final p = widget.initial;
     _nameCtrl = TextEditingController(text: p.name);
+    _descCtrl = TextEditingController(text: p.description ?? '');
     _baseUrlCtrl = TextEditingController(text: p.baseUrl);
     _apiKeyCtrl = TextEditingController(text: p.apiKey);
     _modelCtrl = TextEditingController(text: p.model);
@@ -1555,6 +1881,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
     _reasoningEffort = p.reasoningEffort;
     _svgReasoningEffort = p.svgReasoningEffort;
     _transparentMethod = p.transparentBackgroundMethod;
+    _codexCli = p.codexCli;
     _streamImages = p.streamImages;
     _streamPartialImages = p.streamPartialImages;
     _b64Json = p.responseFormatB64Json;
@@ -1564,6 +1891,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
   @override
   void dispose() {
     _nameCtrl.dispose();
+    _descCtrl.dispose();
     _baseUrlCtrl.dispose();
     _apiKeyCtrl.dispose();
     _modelCtrl.dispose();
@@ -1576,8 +1904,11 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
   ApiProfile _buildDraft() {
     final imgGen = _imageGenModelCtrl.text.trim();
     final svgM = _svgModelCtrl.text.trim();
+    final desc = _descCtrl.text.trim();
     return widget.initial.copyWith(
       name: _nameCtrl.text.trim().isEmpty ? '未命名配置' : _nameCtrl.text.trim(),
+      description: desc.isEmpty ? null : desc,
+      clearDescription: desc.isEmpty,
       provider: _provider,
       baseUrl: _baseUrlCtrl.text.trim(),
       apiKey: _apiKeyCtrl.text.trim(),
@@ -1585,6 +1916,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
       timeout: int.tryParse(_timeoutCtrl.text.trim()) ?? 600,
       apiMode: _apiMode,
       reasoningEffort: _reasoningEffort,
+      codexCli: _codexCli,
       imageGenerationModel: imgGen.isEmpty ? null : imgGen,
       svgModel: svgM.isEmpty ? null : svgM,
       svgReasoningEffort: _svgReasoningEffort,
@@ -1600,6 +1932,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
     final init = widget.initial;
     final draft = _buildDraft();
     return draft.name != (init.name.trim().isEmpty ? '未命名配置' : init.name.trim()) ||
+        (draft.description ?? '') != (init.description ?? '').trim() ||
         draft.provider != init.provider ||
         draft.baseUrl != init.baseUrl.trim() ||
         draft.apiKey != init.apiKey.trim() ||
@@ -1607,6 +1940,7 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
         draft.timeout != init.timeout ||
         draft.apiMode != init.apiMode ||
         draft.reasoningEffort != init.reasoningEffort ||
+        draft.codexCli != init.codexCli ||
         draft.imageGenerationModel != init.imageGenerationModel ||
         draft.svgModel != init.svgModel ||
         draft.svgReasoningEffort != init.svgReasoningEffort ||
@@ -1644,60 +1978,131 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
         return;
       }
       final selected = Set<String>.from(_buildDraft().modelList);
+      final customDef = ref.read(settingsProvider).customProviderById(_provider);
+      final partitioned = ModelSupport.partitionModels(
+        provider: _provider,
+        models: models,
+        customProvider: customDef,
+      );
+      var query = '';
       await showModalBottomSheet(
         context: context,
         isScrollControlled: true,
         builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setModal) => SafeArea(
-            child: DraggableScrollableSheet(
-              expand: false,
-              initialChildSize: 0.7,
-              builder: (_, sc) => Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-                    child: Row(
-                      children: [
-                        Text('已拉取 ${models.length} 个模型',
-                            style: const TextStyle(fontWeight: FontWeight.w700)),
-                        const Spacer(),
-                        FilledButton(
-                          onPressed: () {
-                            _modelCtrl.text = selected.join(', ');
-                            Navigator.of(ctx).pop();
-                          },
-                          child: const Text('确认'),
+          builder: (ctx, setModal) {
+            final kw = query.trim().toLowerCase();
+            final sup = kw.isEmpty
+                ? partitioned.supported
+                : partitioned.supported
+                    .where((m) => m.toLowerCase().contains(kw))
+                    .toList();
+            final unsup = kw.isEmpty
+                ? partitioned.unsupported
+                : partitioned.unsupported
+                    .where((e) => e.model.toLowerCase().contains(kw))
+                    .toList();
+            return SafeArea(
+              child: DraggableScrollableSheet(
+                expand: false,
+                initialChildSize: 0.75,
+                maxChildSize: 0.92,
+                builder: (_, sc) => Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                      child: Row(
+                        children: [
+                          Text(
+                            '已拉取 ${models.length} 个模型（支持 ${partitioned.supported.length}）',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          const Spacer(),
+                          FilledButton(
+                            onPressed: () {
+                              _modelCtrl.text = selected.join(', ');
+                              Navigator.of(ctx).pop();
+                            },
+                            child: const Text('确认'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: TextField(
+                        onChanged: (v) => setModal(() => query = v),
+                        decoration: const InputDecoration(
+                          hintText: '搜索模型 ID…',
+                          prefixIcon: Icon(Icons.search_rounded, size: 18),
+                          isDense: true,
                         ),
-                      ],
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: ListView.builder(
-                      controller: sc,
-                      itemCount: models.length,
-                      itemBuilder: (_, idx) {
-                        final m = models[idx];
-                        return CheckboxListTile(
-                          dense: true,
-                          title: Text(m),
-                          value: selected.contains(m),
-                          onChanged: (v) {
-                            setModal(() {
-                              if (v == true) {
-                                selected.add(m);
-                              } else {
-                                selected.remove(m);
-                              }
-                            });
-                          },
-                        );
-                      },
+                    Expanded(
+                      child: ListView(
+                        controller: sc,
+                        children: [
+                          for (final m in sup)
+                            CheckboxListTile(
+                              dense: true,
+                              title: Text(m),
+                              value: selected.contains(m),
+                              onChanged: (v) {
+                                setModal(() {
+                                  if (v == true) {
+                                    selected.add(m);
+                                  } else {
+                                    selected.remove(m);
+                                  }
+                                });
+                              },
+                            ),
+                          if (unsup.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                              child: Text(
+                                '不兼容或过旧模型 (${unsup.length})',
+                                style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+                                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ),
+                            for (final item in unsup)
+                              CheckboxListTile(
+                                dense: true,
+                                title: Text(
+                                  item.model,
+                                  style: TextStyle(
+                                    color: Theme.of(ctx)
+                                        .colorScheme
+                                        .onSurfaceVariant
+                                        .withValues(alpha: 0.7),
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  item.reason,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                value: selected.contains(item.model),
+                                onChanged: (v) {
+                                  setModal(() {
+                                    if (v == true) {
+                                      selected.add(item.model);
+                                    } else {
+                                      selected.remove(item.model);
+                                    }
+                                  });
+                                },
+                              ),
+                          ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       );
     } catch (e) {
@@ -1745,6 +2150,15 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
           TextField(
             controller: _nameCtrl,
             decoration: const InputDecoration(labelText: '配置名称'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _descCtrl,
+            maxLines: 2,
+            decoration: const InputDecoration(
+              labelText: '配置说明（可选，支持 Markdown）',
+              hintText: '可填写中转站备注、费用说明或文档链接',
+            ),
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
@@ -1895,6 +2309,15 @@ class _ProfileEditorScreenState extends ConsumerState<_ProfileEditorScreen> {
                 style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
             children: [
               const SizedBox(height: 6),
+              if (_provider == BuiltInProviders.openai ||
+                  _provider == BuiltInProviders.newApi)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Codex CLI / 中转兼容模式'),
+                  subtitle: const Text('Responses 模式改用 tool_choice: auto，兼容部分不支持 required 的中转接口'),
+                  value: _codexCli,
+                  onChanged: (v) => setState(() => _codexCli = v),
+                ),
               if (_apiMode == ApiMode.responses) ...[
                 TextField(
                   controller: _imageGenModelCtrl,

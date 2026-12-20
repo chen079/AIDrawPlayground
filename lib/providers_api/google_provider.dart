@@ -40,8 +40,13 @@ class GoogleGeminiProvider {
     final isSvg = isNb3 && params.outputFormat == 'svg';
     final streaming = req.profile.streamImages && !isSvg;
 
+    final effectivePrompt = req.imagePromptHints &&
+            !req.prompt.trim().toLowerCase().startsWith('generate an image') &&
+            !req.prompt.trim().startsWith('请生成一张图片')
+        ? 'Generate an image:\n${req.prompt}'
+        : req.prompt;
     final parts = <Map<String, dynamic>>[
-      {'text': req.prompt},
+      {'text': effectivePrompt},
     ];
 
     Uint8List? binaryMask;
@@ -253,6 +258,7 @@ class GoogleGeminiProvider {
       final reason = blockReason ?? finishReason;
       throw ProviderApiException(
         reason != null ? 'Gemini 未返回图片（原因：$reason）' : 'Gemini 接口未返回图片数据',
+        rawPayload: ProviderHttpHelper.safeCompactPayload(resp.data),
       );
     }
 
@@ -260,6 +266,7 @@ class GoogleGeminiProvider {
       images: collected,
       actualParams: collected.first.actualParams,
       searchSources: sources,
+      rawResponsePayload: ProviderHttpHelper.safeCompactPayload(resp.data),
     );
   }
 
