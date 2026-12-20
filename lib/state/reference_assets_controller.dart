@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gal/gal.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/image_utils.dart';
@@ -68,6 +69,33 @@ class ReferenceAssetsState {
       assets
           .where((a) => a.libraryId == libraryId && a.selectedAsReference)
           .toList();
+
+  /// 计算按规则应自动存入的目标资料库 ID：
+  /// 1. 仅 1 个资料库且勾选自动存入 -> 自动存入该库
+  /// 2. 多个资料库但仅有 1 个开启自动存入 -> 自动存入那 1 个库
+  /// 3. 多个资料库且 >=2 个开启自动存入 -> 不自动存入（返回空列表，交由用户在任务条目手动选择）
+  List<String> resolveAutoSaveLibraryIds(List<String> referencedLibraryIds) {
+    final seen = <String>{};
+    final autoEnabled = <String>[];
+    for (final lid in referencedLibraryIds) {
+      if (!seen.add(lid)) continue;
+      final lib = libraryById(lid);
+      if (lib != null && lib.autoSaveGenerated) {
+        autoEnabled.add(lid);
+      }
+    }
+    return autoEnabled.length == 1 ? autoEnabled : const [];
+  }
+
+  /// 检查任务成图已归档在哪些资料库中
+  Set<String> libraryIdsContainingAnyImage(Iterable<String> imageIds) {
+    final idSet = imageIds.toSet();
+    if (idSet.isEmpty) return const {};
+    return {
+      for (final a in assets)
+        if (idSet.contains(a.imageId)) a.libraryId,
+    };
+  }
 
   ReferenceAssetsState copyWith({
     List<AssetLibrary>? libraries,
@@ -184,6 +212,8 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     String? roleNote,
     String? defaultPromptSuffix,
     bool autoSaveGenerated = false,
+    String? sourceAlbumName,
+    bool syncToAlbum = false,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final lib = AssetLibrary(
@@ -198,6 +228,11 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
               ? defaultPromptSuffix.trim()
               : null,
       autoSaveGenerated: autoSaveGenerated,
+      sourceAlbumName:
+          (sourceAlbumName != null && sourceAlbumName.trim().isNotEmpty)
+              ? sourceAlbumName.trim()
+              : null,
+      syncToAlbum: syncToAlbum,
       createdAt: now,
       updatedAt: now,
     );
@@ -256,6 +291,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     bool cleanupTempFiles = false,
     ReferenceImageRole defaultRole = ReferenceImageRole.subject,
     String fallbackAlbumName = '分享导入',
+    bool syncToAlbum = false,
   }) async {
     if (items.isEmpty) {
       return const AlbumImportSummary(
@@ -291,11 +327,20 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       AssetLibrary lib;
       if (libIdx >= 0) {
         lib = nextLibraries[libIdx];
+        if (!lib.isFromAlbum) {
+          lib = lib.copyWith(
+            sourceAlbumName: albumName,
+            syncToAlbum: syncToAlbum ? true : lib.syncToAlbum,
+          );
+          nextLibraries[libIdx] = lib;
+        }
       } else {
         lib = AssetLibrary(
           id: _uuid.v4(),
           name: albumName,
           defaultRole: defaultRole,
+          sourceAlbumName: albumName,
+          syncToAlbum: syncToAlbum,
           createdAt: now,
           updatedAt: now,
         );
@@ -340,6 +385,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
               id: _uuid.v4(),
               libraryId: lib.id,
               name: baseName,
+              hasCustomName: false,
               imageId: imageId,
               mimeType: mime,
               role: lib.defaultRole,
@@ -380,10 +426,27 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     );
   }
 
+  /// 若资料库开启了「同步到相册」，将已落盘的图片写入对应手机相册（Pictures/<相册名>）
+  Future<bool> _syncImageToAlbumIfEnabled(
+    AssetLibrary lib,
+    String imageId,
+  ) async {
+    if (!lib.syncToAlbum) return false;
+    try {
+      final path = await ref.read(imageStoreProvider).getFilePath(imageId);
+      if (path == null || path.toLowerCase().endsWith('.svg')) return false;
+      await Gal.putImage(path, album: lib.effectiveAlbumName);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 从二进制图片存入指定资产库
   Future<ReferenceAssetItem> addAssetFromBytes({
     required Uint8List bytes,
     required String name,
+    bool hasCustomName = false,
     String? libraryId,
     String? mimeType,
     ReferenceImageRole role = ReferenceImageRole.general,
@@ -398,6 +461,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     return addAssetFromStoredImageId(
       imageId: imageId,
       name: name,
+      hasCustomName: hasCustomName,
       libraryId: libraryId,
       mimeType: resolvedMime,
       role: role,
@@ -407,10 +471,11 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     );
   }
 
-  /// 从已有 ImageStore 图片 ID 存入指定资产库
+  /// 从已有 ImageStore 图片 ID 存入指定资产库（若该库开启同步到相册则同步保存）
   Future<ReferenceAssetItem> addAssetFromStoredImageId({
     required String imageId,
     required String name,
+    bool hasCustomName = false,
     String? libraryId,
     String mimeType = 'image/png',
     ReferenceImageRole role = ReferenceImageRole.general,
@@ -431,6 +496,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       id: _uuid.v4(),
       libraryId: targetLibId,
       name: name.trim().isEmpty ? '参考资产' : name.trim(),
+      hasCustomName: hasCustomName,
       imageId: imageId,
       mimeType: mimeType,
       role: role,
@@ -443,16 +509,22 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     );
     state = state.copyWith(assets: [item, ...state.assets], loaded: true);
     await _persist();
+    final targetLib = state.libraryById(targetLibId);
+    if (targetLib != null && targetLib.syncToAlbum) {
+      await _syncImageToAlbumIfEnabled(targetLib, imageId);
+    }
     return item;
   }
 
-  /// 绘图完成后，将生成图自动归入所选开启「自动存入」的目标资产库（默认不勾为参考图，避免污染参考集）
-  Future<int> saveGeneratedOutputsToLibraries({
+  /// 将生成图归入一个或多个目标资料库（默认不勾为参考图，避免污染参考集；若库开启同步到相册则自动同步至手机相册）
+  Future<({int savedCount, int syncedToAlbumCount})> saveGeneratedOutputsToLibraries({
     required List<String> libraryIds,
     required List<String> outputImageIds,
     String? prompt,
   }) async {
-    if (libraryIds.isEmpty || outputImageIds.isEmpty) return 0;
+    if (libraryIds.isEmpty || outputImageIds.isEmpty) {
+      return (savedCount: 0, syncedToAlbumCount: 0);
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     final labelBase = (prompt ?? '').trim();
     final shortName = labelBase.isEmpty
@@ -461,6 +533,8 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
 
     final nextAssets = [...state.assets];
     var savedCount = 0;
+    var syncedCount = 0;
+    final toSync = <(AssetLibrary, String)>[];
 
     for (final libId in libraryIds) {
       final lib = state.libraryById(libId);
@@ -479,6 +553,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
             id: _uuid.v4(),
             libraryId: libId,
             name: outputImageIds.length > 1 ? '$shortName #${i + 1}' : shortName,
+            hasCustomName: false,
             imageId: imgId,
             mimeType: 'image/png',
             role: lib.defaultRole,
@@ -489,14 +564,22 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
           ),
         );
         savedCount++;
+        if (lib.syncToAlbum) {
+          toSync.add((lib, imgId));
+        }
       }
     }
 
     if (savedCount > 0) {
       state = state.copyWith(assets: nextAssets);
       await _persist();
+      for (final pair in toSync) {
+        if (await _syncImageToAlbumIfEnabled(pair.$1, pair.$2)) {
+          syncedCount++;
+        }
+      }
     }
-    return savedCount;
+    return (savedCount: savedCount, syncedToAlbumCount: syncedCount);
   }
 
   /// 切换单张资产的「选为参考资产」状态
@@ -568,6 +651,8 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       sourceAssetId: asset.id,
       sourceLibraryId: lib?.id,
       sourceLibraryName: lib?.name,
+      customLabel:
+          asset.hasCustomName && asset.name.trim().isNotEmpty ? asset.name.trim() : null,
     );
   }
 

@@ -13,6 +13,8 @@ class TaskCard extends ConsumerStatefulWidget {
   final VoidCallback onTapImage;
   final VoidCallback onTapCard;
   final VoidCallback onToggleFavorite;
+  final VoidCallback? onSaveToLibrary;
+  final bool savedToLibrary;
   final VoidCallback onRetry;
   final VoidCallback onUseAsReference;
   final VoidCallback onDelete;
@@ -28,6 +30,8 @@ class TaskCard extends ConsumerStatefulWidget {
     required this.onTapImage,
     required this.onTapCard,
     required this.onToggleFavorite,
+    this.onSaveToLibrary,
+    this.savedToLibrary = false,
     required this.onRetry,
     required this.onUseAsReference,
     required this.onDelete,
@@ -380,6 +384,42 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                                   ),
                                 )
                               else ...[
+                                if (task.outputImageIds.isNotEmpty &&
+                                    widget.onSaveToLibrary != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 2),
+                                    child: IconButton(
+                                      onPressed: widget.onSaveToLibrary,
+                                      tooltip: widget.savedToLibrary
+                                          ? '已存入资料库（点击管理/多存）'
+                                          : '保存到资料库',
+                                      visualDensity: VisualDensity.compact,
+                                      iconSize: 18,
+                                      padding: const EdgeInsets.all(5),
+                                      constraints: const BoxConstraints(
+                                        minWidth: 32,
+                                        minHeight: 32,
+                                      ),
+                                      style: IconButton.styleFrom(
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        backgroundColor: const Color(0xFF3B82F6)
+                                            .withValues(
+                                          alpha:
+                                              widget.savedToLibrary ? 0.22 : 0.14,
+                                        ),
+                                        foregroundColor: theme.brightness ==
+                                                Brightness.dark
+                                            ? const Color(0xFF60A5FA)
+                                            : const Color(0xFF2563EB),
+                                      ),
+                                      icon: Icon(
+                                        widget.savedToLibrary
+                                            ? Icons.library_add_check_rounded
+                                            : Icons.library_add_outlined,
+                                      ),
+                                    ),
+                                  ),
                                 _ActionIcon(
                                   icon: task.favorite
                                       ? Icons.star_rounded

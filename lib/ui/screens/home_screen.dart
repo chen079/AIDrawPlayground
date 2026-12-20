@@ -118,54 +118,68 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         .map((e) => '${e.key} (${e.value}张)')
         .join('、');
 
+    var syncToAlbum = false;
     final choice = await showModalBottomSheet<String>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '收到 ${items.length} 张分享图片',
-                    style: Theme.of(ctx)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '识别到相册：$albumSummary',
-                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '收到 ${items.length} 张分享图片',
+                      style: Theme.of(ctx)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '识别到相册：$albumSummary',
+                      style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.add_photo_alternate_outlined),
-              title: const Text('添加到当前输入框作为参考图'),
-              subtitle: const Text('立即用于本次图生图或局部编辑（最多保留 16 张）'),
-              onTap: () => Navigator.of(ctx).pop('composer'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.collections_bookmark_outlined),
-              title: Text(
-                albumCounts.length > 1
-                    ? '按相册名自动分库导入资产库 (${albumCounts.length} 个库)'
-                    : '导入到角色 / 风格资产库（${albumCounts.keys.first}）',
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.add_photo_alternate_outlined),
+                title: const Text('添加到当前输入框作为参考图'),
+                subtitle: const Text('立即用于本次图生图或局部编辑（最多保留 16 张）'),
+                onTap: () => Navigator.of(ctx).pop('composer'),
               ),
-              subtitle: const Text('按相册名称分开管理，可在库内挑选参考图并长期复用'),
-              onTap: () => Navigator.of(ctx).pop('library'),
-            ),
-            const SizedBox(height: 6),
-          ],
+              ListTile(
+                leading: const Icon(Icons.collections_bookmark_outlined),
+                title: Text(
+                  albumCounts.length > 1
+                      ? '按相册名自动分库导入资料库 (${albumCounts.length} 个库)'
+                      : '导入到角色 / 风格资料库（${albumCounts.keys.first}）',
+                ),
+                subtitle: const Text('按相册名称分开管理，可在库内挑选参考图并长期复用'),
+                onTap: () => Navigator.of(ctx).pop('library'),
+              ),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                controlAffinity: ListTileControlAffinity.leading,
+                value: syncToAlbum,
+                onChanged: (v) => setModalState(() => syncToAlbum = v ?? false),
+                title: const Text(
+                  '导入资料库时开启「同步存入对应手机相册」',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+              ),
+              const SizedBox(height: 4),
+            ],
+          ),
         ),
       ),
     );
@@ -175,7 +189,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (choice == 'library') {
       final summary = await ref
           .read(referenceAssetsProvider.notifier)
-          .importGroupedByAlbum(items, cleanupTempFiles: true);
+          .importGroupedByAlbum(
+            items,
+            cleanupTempFiles: true,
+            syncToAlbum: syncToAlbum,
+          );
       if (mounted) {
         final dup = summary.skippedDuplicates > 0
             ? '，跳过 ${summary.skippedDuplicates} 张重复'
@@ -683,6 +701,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final tasksState = ref.watch(tasksProvider);
     final settings = ref.watch(settingsProvider);
     final privacy = ref.watch(privacyModeProvider);
+    final assetsState = ref.watch(referenceAssetsProvider);
     final str = AppStrings.of(context, settings.language);
     final visibleAllTasks = tasksState.tasks
         .where((t) => !privacy.isTaskHidden(t))
@@ -1278,6 +1297,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                             onToggleFavorite: () => ref
                                 .read(tasksProvider.notifier)
                                 .toggleFavorite(task.id),
+                            savedToLibrary: assetsState
+                                .libraryIdsContainingAnyImage(task.outputImageIds)
+                                .isNotEmpty,
+                            onSaveToLibrary: task.outputImageIds.isNotEmpty
+                                ? () => ReferenceAssetsSheet
+                                    .showSaveTaskToLibrariesSheet(
+                                      context,
+                                      ref,
+                                      task,
+                                    )
+                                : null,
                             onRetry: () =>
                                 ref.read(tasksProvider.notifier).retryTask(task),
                             onUseAsReference: () async {

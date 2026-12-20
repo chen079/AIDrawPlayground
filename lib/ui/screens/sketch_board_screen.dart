@@ -290,208 +290,228 @@ class _SketchBoardScreenState extends State<SketchBoardScreen> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: InteractiveViewer(
-              transformationController: _transformCtrl,
-              panEnabled: isPanMode,
-              scaleEnabled: isPanMode,
-              minScale: 1.0,
-              maxScale: 6.0,
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: w / h,
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final scaleX = w / constraints.maxWidth;
-                      final scaleY = h / constraints.maxHeight;
-                      Offset toCanvas(Offset local) => Offset(
-                            (local.dx * scaleX).clamp(0, w.toDouble()),
-                            (local.dy * scaleY).clamp(0, h.toDouble()),
-                          );
-
-                      return GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTapUp: _tool == SketchTool.text
-                            ? (d) => _addTextAt(toCanvas(d.localPosition), scaleX)
-                            : null,
-                        onPanStart: (isPanMode || _tool == SketchTool.text)
-                            ? null
-                            : (d) {
-                                final pos = toCanvas(d.localPosition);
-                                setState(() {
-                                  _redoStack.clear();
-                                  if (_tool == SketchTool.pen ||
-                                      _tool == SketchTool.eraser) {
-                                    _elements.add(
-                                      _PathElement(
-                                        points: [pos],
-                                        color: _selectedColor,
-                                        width: (_tool == SketchTool.eraser
-                                                ? _brushWidth * 2.2
-                                                : _brushWidth) *
-                                            scaleX,
-                                        erase: _tool == SketchTool.eraser,
-                                      ),
-                                    );
-                                  } else {
-                                    _elements.add(
-                                      _ShapeElement(
-                                        kind: _tool,
-                                        start: pos,
-                                        end: pos,
-                                        color: _selectedColor,
-                                        width: _brushWidth * scaleX,
-                                      ),
-                                    );
-                                  }
-                                });
-                              },
-                        onPanUpdate: (isPanMode || _tool == SketchTool.text)
-                            ? null
-                            : (d) {
-                                if (_elements.isEmpty) return;
-                                final pos = toCanvas(d.localPosition);
-                                final last = _elements.last;
-                                setState(() {
-                                  if (last is _PathElement) {
-                                    last.points.add(pos);
-                                  } else if (last is _ShapeElement) {
-                                    last.end = pos;
-                                  }
-                                });
-                              },
-                        child: CustomPaint(
-                          painter: _SketchPainter(
-                            baseImage: _baseImage,
-                            elements: _elements,
-                            canvasWidth: w.toDouble(),
-                            canvasHeight: h.toDouble(),
-                          ),
-                          size: Size(constraints.maxWidth, constraints.maxHeight),
-                        ),
+      body: InteractiveViewer(
+        transformationController: _transformCtrl,
+        panEnabled: isPanMode,
+        scaleEnabled: isPanMode,
+        minScale: 1.0,
+        maxScale: 6.0,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: AspectRatio(
+              aspectRatio: w / h,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final scaleX = w / constraints.maxWidth;
+                  final scaleY = h / constraints.maxHeight;
+                  Offset toCanvas(Offset local) => Offset(
+                        (local.dx * scaleX).clamp(0, w.toDouble()),
+                        (local.dy * scaleY).clamp(0, h.toDouble()),
                       );
-                    },
-                  ),
-                ),
+
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: _tool == SketchTool.text
+                        ? (d) => _addTextAt(toCanvas(d.localPosition), scaleX)
+                        : null,
+                    onPanStart: (isPanMode || _tool == SketchTool.text)
+                        ? null
+                        : (d) {
+                            final pos = toCanvas(d.localPosition);
+                            setState(() {
+                              _redoStack.clear();
+                              if (_tool == SketchTool.pen ||
+                                  _tool == SketchTool.eraser) {
+                                _elements.add(
+                                  _PathElement(
+                                    points: [pos],
+                                    color: _selectedColor,
+                                    width: (_tool == SketchTool.eraser
+                                            ? _brushWidth * 2.2
+                                            : _brushWidth) *
+                                        scaleX,
+                                    erase: _tool == SketchTool.eraser,
+                                  ),
+                                );
+                              } else {
+                                _elements.add(
+                                  _ShapeElement(
+                                    kind: _tool,
+                                    start: pos,
+                                    end: pos,
+                                    color: _selectedColor,
+                                    width: _brushWidth * scaleX,
+                                  ),
+                                );
+                              }
+                            });
+                          },
+                    onPanUpdate: (isPanMode || _tool == SketchTool.text)
+                        ? null
+                        : (d) {
+                            if (_elements.isEmpty) return;
+                            final pos = toCanvas(d.localPosition);
+                            final last = _elements.last;
+                            setState(() {
+                              if (last is _PathElement) {
+                                last.points.add(pos);
+                              } else if (last is _ShapeElement) {
+                                last.end = pos;
+                              }
+                            });
+                          },
+                    child: CustomPaint(
+                      painter: _SketchPainter(
+                        baseImage: _baseImage,
+                        elements: _elements,
+                        canvasWidth: w.toDouble(),
+                        canvasHeight: h.toDouble(),
+                      ),
+                      size: Size(constraints.maxWidth, constraints.maxHeight),
+                    ),
+                  );
+                },
               ),
             ),
           ),
-          SafeArea(
-            top: false,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-              color: const Color(0xFF14141A),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // 工具条：画笔 / 橡皮 / 直线 / 箭头 / 矩形 / 椭圆 / 文字 / 缩放平移
-                  SizedBox(
-                    height: 38,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      children: [
-                        _ToolChip(
-                          icon: Icons.edit_rounded,
-                          label: '画笔',
-                          selected: _tool == SketchTool.pen,
-                          onTap: () => setState(() => _tool = SketchTool.pen),
-                        ),
-                        _ToolChip(
-                          icon: Icons.auto_fix_normal_rounded,
-                          label: '橡皮',
-                          selected: _tool == SketchTool.eraser,
-                          onTap: () => setState(() => _tool = SketchTool.eraser),
-                        ),
-                        _ToolChip(
-                          icon: Icons.horizontal_rule_rounded,
-                          label: '直线',
-                          selected: _tool == SketchTool.line,
-                          onTap: () => setState(() => _tool = SketchTool.line),
-                        ),
-                        _ToolChip(
-                          icon: Icons.north_east_rounded,
-                          label: '箭头',
-                          selected: _tool == SketchTool.arrow,
-                          onTap: () => setState(() => _tool = SketchTool.arrow),
-                        ),
-                        _ToolChip(
-                          icon: Icons.crop_square_rounded,
-                          label: '矩形',
-                          selected: _tool == SketchTool.rect,
-                          onTap: () => setState(() => _tool = SketchTool.rect),
-                        ),
-                        _ToolChip(
-                          icon: Icons.circle_outlined,
-                          label: '椭圆',
-                          selected: _tool == SketchTool.ellipse,
-                          onTap: () => setState(() => _tool = SketchTool.ellipse),
-                        ),
-                        _ToolChip(
-                          icon: Icons.text_fields_rounded,
-                          label: '文字',
-                          selected: _tool == SketchTool.text,
-                          onTap: () => setState(() => _tool = SketchTool.text),
-                        ),
-                        _ToolChip(
-                          icon: Icons.pan_tool_alt_outlined,
-                          label: '缩放',
-                          selected: _tool == SketchTool.pan,
-                          onTap: () => setState(() => _tool = SketchTool.pan),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        ),
+      ),
+      bottomNavigationBar: Material(
+        color: const Color(0xFF14141A),
+        child: SafeArea(
+          top: false,
+          minimum: const EdgeInsets.only(bottom: 10),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            decoration: const BoxDecoration(
+              border: Border(top: BorderSide(color: Color(0xFF272730))),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 工具条：画笔 / 橡皮 / 直线 / 箭头 / 矩形 / 椭圆 / 文字 / 缩放平移
+                SizedBox(
+                  height: 36,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
                     children: [
-                      for (final color in _palette)
-                        GestureDetector(
-                          onTap: () => setState(() {
-                            _selectedColor = color;
-                            if (_tool == SketchTool.eraser || _tool == SketchTool.pan) {
-                              _tool = SketchTool.pen;
-                            }
-                          }),
-                          child: Container(
-                            width: 26,
-                            height: 26,
-                            decoration: BoxDecoration(
-                              color: color,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: _selectedColor == color
-                                    ? Theme.of(context).colorScheme.primary
-                                    : Colors.grey.shade600,
-                                width: _selectedColor == color ? 3 : 1,
-                              ),
+                      _ToolChip(
+                        icon: Icons.edit_rounded,
+                        label: '画笔',
+                        selected: _tool == SketchTool.pen,
+                        onTap: () => setState(() => _tool = SketchTool.pen),
+                      ),
+                      _ToolChip(
+                        icon: Icons.auto_fix_normal_rounded,
+                        label: '橡皮',
+                        selected: _tool == SketchTool.eraser,
+                        onTap: () => setState(() => _tool = SketchTool.eraser),
+                      ),
+                      _ToolChip(
+                        icon: Icons.horizontal_rule_rounded,
+                        label: '直线',
+                        selected: _tool == SketchTool.line,
+                        onTap: () => setState(() => _tool = SketchTool.line),
+                      ),
+                      _ToolChip(
+                        icon: Icons.north_east_rounded,
+                        label: '箭头',
+                        selected: _tool == SketchTool.arrow,
+                        onTap: () => setState(() => _tool = SketchTool.arrow),
+                      ),
+                      _ToolChip(
+                        icon: Icons.crop_square_rounded,
+                        label: '矩形',
+                        selected: _tool == SketchTool.rect,
+                        onTap: () => setState(() => _tool = SketchTool.rect),
+                      ),
+                      _ToolChip(
+                        icon: Icons.circle_outlined,
+                        label: '椭圆',
+                        selected: _tool == SketchTool.ellipse,
+                        onTap: () => setState(() => _tool = SketchTool.ellipse),
+                      ),
+                      _ToolChip(
+                        icon: Icons.text_fields_rounded,
+                        label: '文字',
+                        selected: _tool == SketchTool.text,
+                        onTap: () => setState(() => _tool = SketchTool.text),
+                      ),
+                      _ToolChip(
+                        icon: Icons.pan_tool_alt_outlined,
+                        label: '缩放',
+                        selected: _tool == SketchTool.pan,
+                        onTap: () => setState(() => _tool = SketchTool.pan),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    for (final color in _palette)
+                      GestureDetector(
+                        onTap: () => setState(() {
+                          _selectedColor = color;
+                          if (_tool == SketchTool.eraser || _tool == SketchTool.pan) {
+                            _tool = SketchTool.pen;
+                          }
+                        }),
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: color,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _selectedColor == color
+                                  ? Theme.of(context).colorScheme.primary
+                                  : Colors.grey.shade600,
+                              width: _selectedColor == color ? 2.8 : 1,
                             ),
                           ),
                         ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                SizedBox(
+                  height: 30,
+                  child: Row(
                     children: [
                       const Icon(Icons.line_weight_rounded, size: 16),
                       Expanded(
-                        child: Slider(
-                          value: _brushWidth,
-                          min: 2,
-                          max: 28,
-                          onChanged: (v) => setState(() => _brushWidth = v),
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2.5,
+                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                          ),
+                          child: Slider(
+                            value: _brushWidth,
+                            min: 2,
+                            max: 28,
+                            onChanged: (v) => setState(() => _brushWidth = v),
+                          ),
                         ),
                       ),
-                      Text('${_brushWidth.round()}px', style: const TextStyle(fontSize: 12)),
+                      SizedBox(
+                        width: 34,
+                        child: Text(
+                          '${_brushWidth.round()}px',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                      ),
                     ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }

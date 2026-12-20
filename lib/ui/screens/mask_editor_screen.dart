@@ -185,123 +185,147 @@ class _MaskEditorScreenState extends State<MaskEditorScreen> {
       ),
       body: base == null
           ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Expanded(
-                  child: InteractiveViewer(
-                    transformationController: _transformCtrl,
-                    panEnabled: _isPanMode,
-                    scaleEnabled: _isPanMode,
-                    minScale: 1.0,
-                    maxScale: 6.0,
-                    child: Center(
-                      child: AspectRatio(
-                        aspectRatio: base.width / base.height,
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final scaleX = base.width / constraints.maxWidth;
-                            final scaleY = base.height / constraints.maxHeight;
-                            Offset toImageCoord(Offset local) => Offset(
-                                  (local.dx * scaleX).clamp(0, base.width.toDouble()),
-                                  (local.dy * scaleY).clamp(0, base.height.toDouble()),
-                                );
-
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onPanStart: _isPanMode
-                                  ? null
-                                  : (d) {
-                                      setState(() {
-                                        _redoStack.clear();
-                                        _strokes.add(
-                                          _MaskStroke(
-                                            points: [toImageCoord(d.localPosition)],
-                                            width: _brushSize * scaleX,
-                                            erase: _isEraser,
-                                          ),
-                                        );
-                                      });
-                                    },
-                              onPanUpdate: _isPanMode
-                                  ? null
-                                  : (d) {
-                                      if (_strokes.isEmpty) return;
-                                      setState(() {
-                                        _strokes.last.points
-                                            .add(toImageCoord(d.localPosition));
-                                      });
-                                    },
-                              child: CustomPaint(
-                                painter: _MaskCanvasPainter(
-                                  baseImage: base,
-                                  strokes: _strokes,
-                                ),
-                                size: Size(constraints.maxWidth, constraints.maxHeight),
-                              ),
+          : InteractiveViewer(
+              transformationController: _transformCtrl,
+              panEnabled: _isPanMode,
+              scaleEnabled: _isPanMode,
+              minScale: 1.0,
+              maxScale: 6.0,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: AspectRatio(
+                    aspectRatio: base.width / base.height,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final scaleX = base.width / constraints.maxWidth;
+                        final scaleY = base.height / constraints.maxHeight;
+                        Offset toImageCoord(Offset local) => Offset(
+                              (local.dx * scaleX).clamp(0, base.width.toDouble()),
+                              (local.dy * scaleY).clamp(0, base.height.toDouble()),
                             );
-                          },
-                        ),
-                      ),
+
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onPanStart: _isPanMode
+                              ? null
+                              : (d) {
+                                  setState(() {
+                                    _redoStack.clear();
+                                    _strokes.add(
+                                      _MaskStroke(
+                                        points: [toImageCoord(d.localPosition)],
+                                        width: _brushSize * scaleX,
+                                        erase: _isEraser,
+                                      ),
+                                    );
+                                  });
+                                },
+                          onPanUpdate: _isPanMode
+                              ? null
+                              : (d) {
+                                  if (_strokes.isEmpty) return;
+                                  setState(() {
+                                    _strokes.last.points
+                                        .add(toImageCoord(d.localPosition));
+                                  });
+                                },
+                          child: CustomPaint(
+                            painter: _MaskCanvasPainter(
+                              baseImage: base,
+                              strokes: _strokes,
+                            ),
+                            size: Size(constraints.maxWidth, constraints.maxHeight),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),
-                SafeArea(
-                  top: false,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    color: const Color(0xFF14141A),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            ChoiceChip(
-                              label: const Text('涂抹'),
-                              selected: !_isPanMode && !_isEraser,
-                              onSelected: (_) => setState(() {
-                                _isPanMode = false;
-                                _isEraser = false;
-                              }),
-                            ),
-                            const SizedBox(width: 8),
-                            ChoiceChip(
-                              label: const Text('橡皮'),
-                              selected: !_isPanMode && _isEraser,
-                              onSelected: (_) => setState(() {
-                                _isPanMode = false;
-                                _isEraser = true;
-                              }),
-                            ),
-                            const SizedBox(width: 8),
-                            ChoiceChip(
-                              avatar: const Icon(Icons.pan_tool_alt_outlined, size: 15),
-                              label: const Text('缩放'),
-                              selected: _isPanMode,
-                              onSelected: (_) => setState(() => _isPanMode = true),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
+              ),
+            ),
+      bottomNavigationBar: base == null
+          ? null
+          : Material(
+              color: const Color(0xFF14141A),
+              child: SafeArea(
+                top: false,
+                minimum: const EdgeInsets.only(bottom: 10),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+                  decoration: const BoxDecoration(
+                    border: Border(top: BorderSide(color: Color(0xFF272730))),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          ChoiceChip(
+                            label: const Text('涂抹'),
+                            selected: !_isPanMode && !_isEraser,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() {
+                              _isPanMode = false;
+                              _isEraser = false;
+                            }),
+                          ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            label: const Text('橡皮'),
+                            selected: !_isPanMode && _isEraser,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() {
+                              _isPanMode = false;
+                              _isEraser = true;
+                            }),
+                          ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            avatar: const Icon(Icons.pan_tool_alt_outlined, size: 15),
+                            label: const Text('缩放'),
+                            selected: _isPanMode,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() => _isPanMode = true),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        height: 30,
+                        child: Row(
                           children: [
                             const Icon(Icons.brush_rounded, size: 16),
                             Expanded(
-                              child: Slider(
-                                value: _brushSize,
-                                min: 6,
-                                max: 80,
-                                onChanged: (v) => setState(() => _brushSize = v),
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 2.5,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                                ),
+                                child: Slider(
+                                  value: _brushSize,
+                                  min: 6,
+                                  max: 80,
+                                  onChanged: (v) => setState(() => _brushSize = v),
+                                ),
                               ),
                             ),
-                            Text('${_brushSize.round()}px',
-                                style: const TextStyle(fontSize: 12)),
+                            SizedBox(
+                              width: 36,
+                              child: Text(
+                                '${_brushSize.round()}px',
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
                           ],
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
+              ),
             ),
     );
   }

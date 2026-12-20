@@ -1577,57 +1577,96 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ),
               ],
 
-              // 自动存入资产库目标选择器（引用开启了「自动存入」的资产库时显示；多库同时开启时可任选存哪几个）
-              if (eligibleAutoSaveLibs.isNotEmpty) ...[
+              // 自动存入提示条：
+              // 1. 仅 1 个开启自动存入（无论是单库还是多库中仅 1 个开启）-> 展示自动存入提示（可点击本次跳过）
+              // 2. 多个开启自动存入 -> 不自动存入，提示成图后使用任务卡片蓝色按钮自选存入
+              if (eligibleAutoSaveLibs.length == 1) ...[
+                () {
+                  final lib = eligibleAutoSaveLibs.first;
+                  final enabledThisRun =
+                      !composer.excludedAutoSaveLibraryIds.contains(lib.id);
+                  return Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          enabledThisRun
+                              ? Icons.auto_mode_rounded
+                              : Icons.pause_circle_outline_rounded,
+                          size: 14,
+                          color: enabledThisRun
+                              ? const Color(0xFF3B82F6)
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            enabledThisRun
+                                ? '成图将自动存入「${lib.name}」${lib.syncToAlbum ? '并同步相册' : ''}'
+                                : '已暂跳过自动存入「${lib.name}」',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () => ref
+                              .read(composerProvider.notifier)
+                              .toggleAutoSaveLibrary(lib.id),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            child: Text(
+                              enabledThisRun ? '本次跳过' : '恢复',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }(),
+              ] else if (eligibleAutoSaveLibs.length >= 2) ...[
                 Container(
                   width: double.infinity,
                   margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
                     color: theme.colorScheme.surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: theme.dividerColor),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
                     children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.auto_mode_rounded, size: 14),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              eligibleAutoSaveLibs.length > 1
-                                  ? '成图自动存入目标库（可任选一个或多个）：'
-                                  : '成图将自动存入资产库（点击可本次跳过）：',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
+                      const Icon(
+                        Icons.library_add_outlined,
+                        size: 14,
+                        color: Color(0xFF3B82F6),
                       ),
-                      const SizedBox(height: 5),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          for (final lib in eligibleAutoSaveLibs)
-                            FilterChip(
-                              label: Text(
-                                lib.name,
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                              selected: !composer.excludedAutoSaveLibraryIds
-                                  .contains(lib.id),
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              onSelected: (_) => ref
-                                  .read(composerProvider.notifier)
-                                  .toggleAutoSaveLibrary(lib.id),
-                            ),
-                        ],
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '已引用 ${eligibleAutoSaveLibs.length} 个自动存入资料库，本次不自动存入，成图后可点蓝色按钮自选',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -1637,13 +1676,17 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
               // 参考图横向条
               if (composer.inputImages.isNotEmpty) ...[
                 SizedBox(
-                  height: 60,
+                  height: 68,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: composer.inputImages.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (_, idx) {
                       final item = composer.inputImages[idx];
+                      final displayLabel = InputImageDraft.displayLabelFor(
+                        composer.inputImages,
+                        idx,
+                      );
                       return GestureDetector(
                         onTap: () => _handleReferenceTap(item, idx),
                         onLongPress: () => _showReferenceActions(item, idx),
@@ -1653,27 +1696,34 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               borderRadius: BorderRadius.circular(10),
                               child: Image.memory(
                                 item.bytes,
-                                width: 60,
-                                height: 60,
+                                width: 68,
+                                height: 68,
                                 fit: BoxFit.cover,
                               ),
                             ),
                             Positioned(
                               top: 3,
                               left: 3,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 4, vertical: 1),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.78),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  '图${idx + 1}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w700,
+                              right: 20,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 4.5, vertical: 1.5),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.78),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    displayLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.15,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1777,15 +1827,25 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                                 ),
                               ),
                               const SizedBox(width: 6),
-                              Text(
-                                draft.role != ReferenceImageRole.general
-                                    ? '${PromptImageMentions.labelFor(imgIdx)} · ${draft.role.shortLabelZh}'
-                                    : PromptImageMentions.labelFor(imgIdx),
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
+                              () {
+                                final mention = PromptImageMentions.labelFor(imgIdx);
+                                final smartName = InputImageDraft.displayLabelFor(
+                                  composer.inputImages,
+                                  imgIdx,
+                                );
+                                final extra = smartName != '图${imgIdx + 1}'
+                                    ? smartName
+                                    : (draft.role != ReferenceImageRole.general
+                                        ? draft.role.shortLabelZh
+                                        : '');
+                                return Text(
+                                  extra.isNotEmpty ? '$mention · $extra' : mention,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                );
+                              }(),
                             ],
                           ),
                         ),
@@ -2030,28 +2090,70 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                   ),
                   const SizedBox(width: 6),
 
-                  // 快捷入口：角色与风格资产库
+                  // 快捷入口：角色与风格资产库（图标绝对居中，角标贴合右上角外缘，绝不挤压图标）
                   InkWell(
                     borderRadius: BorderRadius.circular(12),
                     onTap: () => ReferenceAssetsSheet.show(context),
                     child: Tooltip(
-                      message: str.isEnglish ? 'Asset Libraries' : '角色与风格资产库',
-                      child: Container(
+                      message: str.isEnglish ? 'Asset Libraries' : '角色与风格资料库',
+                      child: SizedBox(
                         width: 40,
                         height: 40,
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: theme.dividerColor),
-                        ),
-                        child: Badge(
-                          isLabelVisible: assetsState.libraries.isNotEmpty,
-                          label: Text('${assetsState.libraries.length}'),
-                          offset: const Offset(-4, 4),
-                          child: const Icon(
-                            Icons.collections_bookmark_outlined,
-                            size: 19,
-                          ),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          alignment: Alignment.center,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: theme.dividerColor),
+                              ),
+                              child: const Icon(
+                                Icons.collections_bookmark_outlined,
+                                size: 19,
+                              ),
+                            ),
+                            if (assetsState.libraries.isNotEmpty)
+                              Positioned(
+                                top: -5,
+                                right: -5,
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    minWidth: 16,
+                                    minHeight: 16,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF3B82F6),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: theme.bottomSheetTheme.backgroundColor ??
+                                          theme.scaffoldBackgroundColor,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    assetsState.libraries.length > 99
+                                        ? '99+'
+                                        : '${assetsState.libraries.length}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.0,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ),

@@ -604,11 +604,12 @@ class TasksNotifier extends Notifier<TasksState> {
         refLibIds.add(lid);
       }
     }
-    final autoSaveLibIds = <String>[
-      for (final lid in refLibIds)
-        if (!excludedAutoSaveLibraryIds.contains(lid) &&
-            (assetsState.libraryById(lid)?.autoSaveGenerated == true))
-          lid,
+    // 自动存入规则：仅当引用中恰好有 1 个开启了「自动存入」的资料库时自动存入；
+    // 多个资料库均开启自动存入时不自动存入，交由用户在任务卡片手动勾选目标库
+    final resolvedAutoLibs = assetsState.resolveAutoSaveLibraryIds(refLibIds);
+    final autoSaveLibIds = [
+      for (final lid in resolvedAutoLibs)
+        if (!excludedAutoSaveLibraryIds.contains(lid)) lid,
     ];
     final task = TaskRecord(
       id: taskId,

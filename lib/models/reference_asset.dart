@@ -88,15 +88,19 @@ enum ReferenceImageRole {
   }
 }
 
-/// 角色 / 风格资产库（按相册名称自动分库，可独立配置默认角色与“引用时自动存入生成图”）
+/// 角色 / 风格资产库（按相册名称自动分库，可独立配置默认角色、“自动存入生成图”与“同步到手机相册”）
 class AssetLibrary {
   final String id;
   final String name;
   final ReferenceImageRole defaultRole;
   final String? roleNote;
   final String? defaultPromptSuffix;
-  /// 开启后：只要本次生成引用了该资产库中的参考图，成图会自动归入此资产库
+  /// 开启后：在满足自动存入规则时，成图会自动归入此资料库
   final bool autoSaveGenerated;
+  /// 若从手机相册/分享导入，记录对应的源相册名称
+  final String? sourceAlbumName;
+  /// 开启后：每次向本资料库存入新图（自动存入或手动存入），同步写入手机对应相册
+  final bool syncToAlbum;
   final int createdAt;
   final int updatedAt;
 
@@ -107,9 +111,17 @@ class AssetLibrary {
     this.roleNote,
     this.defaultPromptSuffix,
     this.autoSaveGenerated = false,
+    this.sourceAlbumName,
+    this.syncToAlbum = false,
     required this.createdAt,
     required this.updatedAt,
   });
+
+  bool get isFromAlbum =>
+      sourceAlbumName != null && sourceAlbumName!.trim().isNotEmpty;
+
+  String get effectiveAlbumName =>
+      isFromAlbum ? sourceAlbumName!.trim() : name.trim();
 
   AssetLibrary copyWith({
     String? name,
@@ -119,6 +131,9 @@ class AssetLibrary {
     String? defaultPromptSuffix,
     bool clearPromptSuffix = false,
     bool? autoSaveGenerated,
+    String? sourceAlbumName,
+    bool clearSourceAlbumName = false,
+    bool? syncToAlbum,
     int? updatedAt,
   }) {
     return AssetLibrary(
@@ -130,6 +145,10 @@ class AssetLibrary {
           ? null
           : (defaultPromptSuffix ?? this.defaultPromptSuffix),
       autoSaveGenerated: autoSaveGenerated ?? this.autoSaveGenerated,
+      sourceAlbumName: clearSourceAlbumName
+          ? null
+          : (sourceAlbumName ?? this.sourceAlbumName),
+      syncToAlbum: syncToAlbum ?? this.syncToAlbum,
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now().millisecondsSinceEpoch,
     );
@@ -146,6 +165,8 @@ class AssetLibrary {
       roleNote: json['roleNote'] as String?,
       defaultPromptSuffix: json['defaultPromptSuffix'] as String?,
       autoSaveGenerated: json['autoSaveGenerated'] as bool? ?? false,
+      sourceAlbumName: json['sourceAlbumName'] as String?,
+      syncToAlbum: json['syncToAlbum'] as bool? ?? false,
       createdAt: (json['createdAt'] as num?)?.toInt() ?? now,
       updatedAt: (json['updatedAt'] as num?)?.toInt() ?? now,
     );
@@ -159,6 +180,9 @@ class AssetLibrary {
         if (defaultPromptSuffix != null && defaultPromptSuffix!.trim().isNotEmpty)
           'defaultPromptSuffix': defaultPromptSuffix,
         'autoSaveGenerated': autoSaveGenerated,
+        if (sourceAlbumName != null && sourceAlbumName!.trim().isNotEmpty)
+          'sourceAlbumName': sourceAlbumName,
+        if (syncToAlbum) 'syncToAlbum': true,
         'createdAt': createdAt,
         'updatedAt': updatedAt,
       };
@@ -173,6 +197,8 @@ class ReferenceAssetItem {
   final String mimeType;
   final ReferenceImageRole role;
   final String? note;
+  /// 是否由用户主动为该图片设置了自定义名称（用于引用标签显示：自定义名优先于「资料库名·序号」）
+  final bool hasCustomName;
   /// 是否勾选为该角色/风格库的“参考资产”（引用此库时仅附带勾选的图）
   final bool selectedAsReference;
   /// 是否为 AI 生成后自动存入的成品图
@@ -186,6 +212,7 @@ class ReferenceAssetItem {
     required this.id,
     this.libraryId = 'default',
     required this.name,
+    this.hasCustomName = false,
     required this.imageId,
     this.mimeType = 'image/png',
     this.role = ReferenceImageRole.general,
@@ -200,6 +227,7 @@ class ReferenceAssetItem {
   ReferenceAssetItem copyWith({
     String? libraryId,
     String? name,
+    bool? hasCustomName,
     ReferenceImageRole? role,
     String? note,
     bool clearNote = false,
@@ -212,6 +240,7 @@ class ReferenceAssetItem {
       id: id,
       libraryId: libraryId ?? this.libraryId,
       name: name ?? this.name,
+      hasCustomName: hasCustomName ?? this.hasCustomName,
       imageId: imageId,
       mimeType: mimeType,
       role: role ?? this.role,
@@ -230,6 +259,7 @@ class ReferenceAssetItem {
       id: json['id'] as String? ?? '',
       libraryId: json['libraryId'] as String? ?? 'default',
       name: json['name'] as String? ?? '未命名资产',
+      hasCustomName: json['hasCustomName'] as bool? ?? false,
       imageId: json['imageId'] as String? ?? '',
       mimeType: json['mimeType'] as String? ?? 'image/png',
       role: ReferenceImageRole.fromString(json['role'] as String?),
@@ -246,6 +276,7 @@ class ReferenceAssetItem {
         'id': id,
         'libraryId': libraryId,
         'name': name,
+        if (hasCustomName) 'hasCustomName': true,
         'imageId': imageId,
         'mimeType': mimeType,
         'role': role.name,

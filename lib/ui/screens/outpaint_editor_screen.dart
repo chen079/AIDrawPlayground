@@ -295,15 +295,17 @@ class _OutpaintEditorScreenState extends State<OutpaintEditorScreen> {
                 ),
 
                 // 底部控制区：快捷倍率、目标比例与四向微调滑块
-                SafeArea(
-                  top: false,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF141418),
-                      border: Border(top: BorderSide(color: Color(0xFF27272E))),
-                    ),
-                    child: Column(
+                Material(
+                  color: const Color(0xFF141418),
+                  child: SafeArea(
+                    top: false,
+                    minimum: const EdgeInsets.only(bottom: 10),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                      decoration: const BoxDecoration(
+                        border: Border(top: BorderSide(color: Color(0xFF27272E))),
+                      ),
+                      child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -432,6 +434,7 @@ class _OutpaintEditorScreenState extends State<OutpaintEditorScreen> {
                       ],
                     ),
                   ),
+                ),
                 ),
               ],
             ),

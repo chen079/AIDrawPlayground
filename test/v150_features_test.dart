@@ -16,8 +16,10 @@ import 'package:ai_draw_playground/state/tasks_controller.dart';
 import 'package:ai_draw_playground/storage/image_store.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
 import 'package:ai_draw_playground/ui/screens/outpaint_editor_screen.dart';
+import 'package:ai_draw_playground/ui/screens/sketch_board_screen.dart';
 import 'package:ai_draw_playground/ui/widgets/before_after_compare_view.dart';
 import 'package:ai_draw_playground/ui/widgets/masonry_gallery_view.dart';
+import 'package:ai_draw_playground/ui/widgets/task_card.dart';
 
 Uint8List _makeSolidPng(int w, int h, int r, int g, int b) {
   final image = img.Image(width: w, height: h);
@@ -272,12 +274,12 @@ blue_eyes,蓝瞳
 
       // 模拟成图自动回存到选中的目标库
       final genImgId = await store.saveBytes(_makeSolidPng(40, 40, 128, 128, 128));
-      final savedCount = await notifier.saveGeneratedOutputsToLibraries(
+      final saveRes = await notifier.saveGeneratedOutputsToLibraries(
         libraryIds: chosenTargets,
         outputImageIds: [genImgId],
         prompt: '在樱花树下微笑',
       );
-      expect(savedCount, 1);
+      expect(saveRes.savedCount, 1);
 
       final afterState = container.read(referenceAssetsProvider);
       final charAssets = afterState.assetsInLibrary(charLib.id);
@@ -288,6 +290,81 @@ blue_eyes,蓝瞳
       expect(savedGen.selectedAsReference, isFalse);
       // 未选中的 胶片风 库不应收到该成图
       expect(afterState.assetsInLibrary(styleLib.id).length, 1);
+    });
+
+    test('resolveAutoSaveLibraryIds enforces 3-case auto-save rules & displayLabelFor formats library/custom labels', () async {
+      final notifier = container.read(referenceAssetsProvider.notifier);
+      final libAuto1 = await notifier.createLibrary(
+        name: '蕾姆',
+        autoSaveGenerated: true,
+        sourceAlbumName: '蕾姆相册',
+        syncToAlbum: true,
+      );
+      final libAuto2 = await notifier.createLibrary(
+        name: '水彩画风',
+        autoSaveGenerated: true,
+      );
+      final libManual = await notifier.createLibrary(
+        name: '背景素材',
+        autoSaveGenerated: false,
+      );
+
+      final st = container.read(referenceAssetsProvider);
+      expect(libAuto1.isFromAlbum, isTrue);
+      expect(libAuto1.effectiveAlbumName, '蕾姆相册');
+      expect(libAuto1.syncToAlbum, isTrue);
+
+      // 规则 1：单库且开启自动存入 -> 自动存入
+      expect(st.resolveAutoSaveLibraryIds([libAuto1.id]), [libAuto1.id]);
+      // 规则 2：多库但仅 1 个开启自动存入 -> 存入那个自动存入库
+      expect(
+        st.resolveAutoSaveLibraryIds([libAuto1.id, libManual.id]),
+        [libAuto1.id],
+      );
+      // 规则 3：多库且 >=2 个开启自动存入 -> 不自动存入
+      expect(
+        st.resolveAutoSaveLibraryIds([libAuto1.id, libAuto2.id]),
+        isEmpty,
+      );
+
+      // 智能参考图名称规则验证
+      final dummy = _makeSolidPng(8, 8, 1, 2, 3);
+      final singleUnnamed = [
+        InputImageDraft(
+          id: 'd1',
+          bytes: dummy,
+          sourceLibraryId: libAuto1.id,
+          sourceLibraryName: '蕾姆',
+        ),
+      ];
+      expect(InputImageDraft.displayLabelFor(singleUnnamed, 0), '蕾姆');
+
+      final multiMixed = [
+        InputImageDraft(
+          id: 'd1',
+          bytes: dummy,
+          sourceLibraryId: libAuto1.id,
+          sourceLibraryName: '蕾姆',
+        ),
+        InputImageDraft(
+          id: 'd2',
+          bytes: dummy,
+          sourceLibraryId: libAuto1.id,
+          sourceLibraryName: '蕾姆',
+        ),
+        InputImageDraft(
+          id: 'd3',
+          bytes: dummy,
+          sourceLibraryId: libAuto1.id,
+          sourceLibraryName: '蕾姆',
+          customLabel: '女仆正脸',
+        ),
+        InputImageDraft(id: 'd4', bytes: dummy),
+      ];
+      expect(InputImageDraft.displayLabelFor(multiMixed, 0), '蕾姆·1');
+      expect(InputImageDraft.displayLabelFor(multiMixed, 1), '蕾姆·2');
+      expect(InputImageDraft.displayLabelFor(multiMixed, 2), '女仆正脸');
+      expect(InputImageDraft.displayLabelFor(multiMixed, 3), '图4');
     });
   });
 
@@ -390,6 +467,80 @@ blue_eyes,蓝瞳
 
       await tester.drag(find.byType(BeforeAfterCompareView), const Offset(80, 0));
       await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('SketchBoardScreen keeps bottom toolbar visible with bottom safe inset on 360px', (tester) async {
+      tester.view.physicalSize = const Size(360, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final png = _makeSolidPng(64, 96, 50, 90, 160);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(360, 700),
+              padding: EdgeInsets.only(bottom: 48),
+              viewPadding: EdgeInsets.only(bottom: 48),
+            ),
+            child: SketchBoardScreen(baseImageBytes: png),
+          ),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+
+      expect(find.text('画笔'), findsOneWidget);
+      expect(find.byType(Slider), findsOneWidget);
+      final sliderBottom = tester.getBottomLeft(find.byType(Slider)).dy;
+      expect(sliderBottom, lessThanOrEqualTo(700 - 48));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('TaskCard renders blue save-to-library button to the left of favorite star', (tester) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      var tappedSaveLib = false;
+      final task = TaskRecord(
+        id: 'task_blue_btn',
+        prompt: 'cyberpunk portrait',
+        params: const TaskParams(),
+        status: TaskStatus.done,
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+        outputImageIds: const ['dummy.png'],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: TaskCard(
+                task: task,
+                onTapImage: () {},
+                onTapCard: () {},
+                onToggleFavorite: () {},
+                onSaveToLibrary: () => tappedSaveLib = true,
+                onRetry: () {},
+                onUseAsReference: () {},
+                onDelete: () {},
+                onCancel: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final saveBtn = find.byIcon(Icons.library_add_outlined);
+      final starBtn = find.byIcon(Icons.star_outline_rounded);
+      expect(saveBtn, findsOneWidget);
+      expect(starBtn, findsOneWidget);
+      expect(tester.getCenter(saveBtn).dx, lessThan(tester.getCenter(starBtn).dx));
+      await tester.tap(saveBtn);
+      expect(tappedSaveLib, isTrue);
       expect(tester.takeException(), isNull);
     });
   });

@@ -638,6 +638,8 @@ class InputImageDraft {
   final String? sourceAssetId;
   final String? sourceLibraryId;
   final String? sourceLibraryName;
+  /// 若该参考图有用户自定义命名，则优先展示此名称
+  final String? customLabel;
 
   const InputImageDraft({
     required this.id,
@@ -651,7 +653,46 @@ class InputImageDraft {
     this.sourceAssetId,
     this.sourceLibraryId,
     this.sourceLibraryName,
+    this.customLabel,
   });
+
+  /// 计算参考图在输入框顶部徽章上的可读名称：
+  /// 1. 若有自定义图片名称 -> 直接展示自定义名称；
+  /// 2. 否则若来自资料库 -> 该资料库仅有 1 张未命名图时展示「资料库名」，2 张及以上时展示「资料库名·1」「资料库名·2」；
+  /// 3. 否则退回「图1」「图2」。
+  static String displayLabelFor(List<InputImageDraft> drafts, int index) {
+    if (index < 0 || index >= drafts.length) return '图${index + 1}';
+    final item = drafts[index];
+    final custom = item.customLabel?.trim() ?? '';
+    if (custom.isNotEmpty) return custom;
+
+    final libName = item.sourceLibraryName?.trim() ?? '';
+    if (libName.isNotEmpty) {
+      final libKey = (item.sourceLibraryId?.isNotEmpty == true)
+          ? item.sourceLibraryId!
+          : libName;
+      bool sameUnnamedLib(InputImageDraft d) {
+        if ((d.customLabel?.trim() ?? '').isNotEmpty) return false;
+        final k = (d.sourceLibraryId?.isNotEmpty == true)
+            ? d.sourceLibraryId!
+            : (d.sourceLibraryName?.trim() ?? '');
+        return k == libKey;
+      }
+
+      var total = 0;
+      var ordinal = 0;
+      for (var i = 0; i < drafts.length; i++) {
+        if (sameUnnamedLib(drafts[i])) {
+          total++;
+          if (i == index) ordinal = total;
+        }
+      }
+      if (total <= 1) return libName;
+      return '$libName·$ordinal';
+    }
+
+    return '图${index + 1}';
+  }
 
   InputImageDraft copyWith({
     Uint8List? bytes,
@@ -667,6 +708,8 @@ class InputImageDraft {
     String? sourceAssetId,
     String? sourceLibraryId,
     String? sourceLibraryName,
+    String? customLabel,
+    bool clearCustomLabel = false,
   }) {
     return InputImageDraft(
       id: id,
@@ -680,6 +723,7 @@ class InputImageDraft {
       sourceAssetId: sourceAssetId ?? this.sourceAssetId,
       sourceLibraryId: sourceLibraryId ?? this.sourceLibraryId,
       sourceLibraryName: sourceLibraryName ?? this.sourceLibraryName,
+      customLabel: clearCustomLabel ? null : (customLabel ?? this.customLabel),
     );
   }
 }
