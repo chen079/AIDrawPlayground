@@ -530,7 +530,7 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
                     hintText: '如：正面立绘 / 夜景光影',
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Text(
                   '参考角色分工',
                   style: Theme.of(ctx)
@@ -538,21 +538,10 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
                       .labelMedium
                       ?.copyWith(fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final r in ReferenceImageRole.values)
-                      ChoiceChip(
-                        avatar: Icon(r.icon, size: 15),
-                        label: Text(r.shortLabelZh,
-                            style: const TextStyle(fontSize: 12)),
-                        selected: role == r,
-                        visualDensity: VisualDensity.compact,
-                        onSelected: (_) => setState(() => role = r),
-                      ),
-                  ],
+                const SizedBox(height: 8),
+                _RoleSelectorGrid(
+                  selected: role,
+                  onSelected: (r) => setState(() => role = r),
                 ),
                 const SizedBox(height: 8),
                 SwitchListTile(
@@ -1183,93 +1172,108 @@ class _ReferenceAssetsSheetBodyState
                   : '资料库同名相册');
           return AlertDialog(
             title: Text(existing == null ? '新建角色 / 风格资料库' : '资料库设置'),
-            content: SingleChildScrollView(
-              padding: const EdgeInsets.only(top: 10, bottom: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    autofocus: existing == null,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
-                      labelText: '资料库名称',
-                      hintText: '如：主角蕾姆 / 胶片水彩画风',
+            content: SizedBox(
+              width: 340,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '资料库名称',
+                      style: Theme.of(ctx)
+                          .textTheme
+                          .labelMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '默认参考角色分工',
-                    style: Theme.of(ctx)
-                        .textTheme
-                        .labelMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final r in ReferenceImageRole.values)
-                        ChoiceChip(
-                          avatar: Icon(r.icon, size: 15),
-                          label: Text(r.shortLabelZh,
-                              style: const TextStyle(fontSize: 12)),
-                          selected: role == r,
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_) => setState(() => role = r),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      '自动存入生成图到此资料库',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: nameCtrl,
+                      autofocus: existing == null,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        hintText: '如：主角蕾姆 / 胶片水彩画风',
+                        isDense: true,
+                      ),
                     ),
-                    subtitle: const Text(
-                      '仅引用本库（或多库中仅本库开启）时自动存入成图；若多个引用库均开启，则不自动存入，可点击任务卡片蓝色按钮自选。',
+                    const SizedBox(height: 14),
+                    Text(
+                      '默认参考角色分工',
+                      style: Theme.of(ctx)
+                          .textTheme
+                          .labelMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                    value: autoSave,
-                    onChanged: (v) => setState(() => autoSave = v),
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      '同步保存到手机相册',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                    const SizedBox(height: 8),
+                    _RoleSelectorGrid(
+                      selected: role,
+                      onSelected: (r) => setState(() => role = r),
                     ),
-                    subtitle: Text(
-                      existing?.isFromAlbum == true
-                          ? '来自手机相册「$targetAlbumPreview」：开启后，存入本库的成图也会同步写入该手机相册。'
-                          : '开启后，存入本库的成图会同步保存到手机相册「$targetAlbumPreview」。',
+                    const SizedBox(height: 10),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        '自动存入生成图到此资料库',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        '仅引用本库（或多库中仅本库开启）时自动存入成图；若多个引用库均开启，则不自动存入，可点击任务卡片蓝色按钮自选。',
+                      ),
+                      value: autoSave,
+                      onChanged: (v) => setState(() => autoSave = v),
                     ),
-                    value: syncToAlbum,
-                    onChanged: (v) => setState(() => syncToAlbum = v),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: noteCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: '角色补充说明（可选）',
-                      hintText: '如：严格保持人物五官、发型和服装配色',
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        '同步保存到手机相册',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        existing?.isFromAlbum == true
+                            ? '来自手机相册「$targetAlbumPreview」：开启后，存入本库的成图也会同步写入该手机相册。'
+                            : '开启后，存入本库的成图会同步保存到手机相册「$targetAlbumPreview」。',
+                      ),
+                      value: syncToAlbum,
+                      onChanged: (v) => setState(() => syncToAlbum = v),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: suffixCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: '引用时附加提示词（可选）',
-                      hintText: '如：masterpiece, cinematic lighting',
+                    const SizedBox(height: 10),
+                    Text(
+                      '角色补充说明（可选）',
+                      style: Theme.of(ctx)
+                          .textTheme
+                          .labelMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: noteCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        hintText: '如：严格保持人物五官、发型和服装配色',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '引用时附加提示词（可选）',
+                      style: Theme.of(ctx)
+                          .textTheme
+                          .labelMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: suffixCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        hintText: '如：masterpiece, cinematic lighting',
+                        isDense: true,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -1393,48 +1397,68 @@ class _ReferenceAssetsSheetBodyState
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
           title: const Text('编辑单张图片'),
-          content: SingleChildScrollView(
-            padding: const EdgeInsets.only(top: 10, bottom: 4),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '图片自定义名称（可选）',
-                    hintText: '留空则引用时自动显示为「资料库名」或「资料库名·1」',
+          content: SizedBox(
+            width: 340,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '图片自定义名称（可选）',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .labelMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
                   ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final r in ReferenceImageRole.values)
-                      ChoiceChip(
-                        avatar: Icon(r.icon, size: 15),
-                        label: Text(r.shortLabelZh,
-                            style: const TextStyle(fontSize: 12)),
-                        selected: role == r,
-                        visualDensity: VisualDensity.compact,
-                        onSelected: (_) => setState(() => role = r),
-                      ),
-                  ],
-                ),
-                SwitchListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('勾选为参考资产'),
-                  value: pinAsRef,
-                  onChanged: (v) => setState(() => pinAsRef = v),
-                ),
-                TextField(
-                  controller: noteCtrl,
-                  maxLines: 2,
-                  decoration: const InputDecoration(labelText: '角色补充说明（可选）'),
-                ),
-              ],
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      hintText: '留空则引用时自动显示为「资料库名」或「资料库名·1」',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '参考角色分工',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .labelMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  _RoleSelectorGrid(
+                    selected: role,
+                    onSelected: (r) => setState(() => role = r),
+                  ),
+                  const SizedBox(height: 6),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('勾选为参考资产'),
+                    value: pinAsRef,
+                    onChanged: (v) => setState(() => pinAsRef = v),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '角色补充说明（可选）',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .labelMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: noteCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      hintText: '如：只保留发型与配色特征',
+                      isDense: true,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -2537,6 +2561,97 @@ class _ReferenceAssetsSheetBodyState
                       );
                     },
                   ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// 3×2 等宽满排角色选择网格：填满整行无右侧留白，选中态高对比度且图标清晰可见
+class _RoleSelectorGrid extends StatelessWidget {
+  final ReferenceImageRole selected;
+  final ValueChanged<ReferenceImageRole> onSelected;
+
+  const _RoleSelectorGrid({
+    required this.selected,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final roles = ReferenceImageRole.values;
+    final rows = [
+      roles.sublist(0, 3),
+      roles.sublist(3, 6),
+    ];
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var rIdx = 0; rIdx < rows.length; rIdx++) ...[
+          if (rIdx > 0) const SizedBox(height: 8),
+          Row(
+            children: [
+              for (var cIdx = 0; cIdx < rows[rIdx].length; cIdx++) ...[
+                if (cIdx > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: () {
+                    final role = rows[rIdx][cIdx];
+                    final isSelected = role == selected;
+                    final bg = isSelected
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.surfaceContainerHighest;
+                    final fg = isSelected
+                        ? theme.colorScheme.onPrimary
+                        : theme.colorScheme.onSurface;
+                    return Material(
+                      color: bg,
+                      borderRadius: BorderRadius.circular(10),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => onSelected(role),
+                        child: Container(
+                          height: 38,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isSelected
+                                  ? theme.colorScheme.primary
+                                  : theme.dividerColor,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(role.icon, size: 15, color: fg),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  role.shortLabelZh,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: fg,
+                                    fontSize: 12.5,
+                                    fontWeight: isSelected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }(),
+                ),
+              ],
+            ],
           ),
         ],
       ],
