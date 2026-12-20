@@ -347,7 +347,14 @@ class _ImageHostSettingsScreenState
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.cloud_upload_outlined, size: 18),
-              label: Text(_testing ? '正在测试上传…' : '测试上传并获取直链'),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _testing ? '正在测试上传…' : '测试上传并获取直链',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -365,7 +372,7 @@ class _ImageHostSettingsScreenState
               ),
               trailing: TextButton(
                 onPressed: _cachedCount > 0 ? _clearCache : null,
-                child: const Text('清除'),
+                child: const Text('清除', maxLines: 1, softWrap: false),
               ),
             ),
           ),

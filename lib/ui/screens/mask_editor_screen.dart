@@ -115,8 +115,8 @@ class _MaskEditorScreenState extends State<MaskEditorScreen> {
           ),
           TextButton.icon(
             onPressed: (_strokes.isEmpty || _exporting) ? null : _exportMask,
-            icon: const Icon(Icons.check_rounded),
-            label: const Text('完成'),
+            icon: const Icon(Icons.check_rounded, size: 18),
+            label: const Text('完成', maxLines: 1, softWrap: false),
           ),
         ],
       ),

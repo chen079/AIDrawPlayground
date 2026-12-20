@@ -172,7 +172,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       ),
                     ),
                     const SizedBox(width: 9),
-                    const Text('AI Draw Playground'),
+                    const Flexible(
+                      child: Text(
+                        'AI Draw Playground',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                     if (runningCount > 0) ...[
                       const SizedBox(width: 8),
                       Container(
@@ -457,7 +463,10 @@ class _EmptyGalleryHero extends StatelessWidget {
                   child: FilledButton.icon(
                     onPressed: onOpenPresets,
                     icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
-                    label: const Text('一键导入预置服务商'),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('一键导入预置服务商', maxLines: 1, softWrap: false),
+                    ),
                   ),
                 ),
               ],
@@ -510,6 +519,8 @@ class _SegmentButton extends StatelessWidget {
               const SizedBox(width: 6),
               Text(
                 label,
+                maxLines: 1,
+                softWrap: false,
                 style: TextStyle(
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected

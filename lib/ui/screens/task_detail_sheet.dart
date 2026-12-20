@@ -85,10 +85,14 @@ class _TaskDetailContent extends ConsumerWidget {
             Expanded(
               child: Text(
                 '任务详情',
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
             IconButton(
+              visualDensity: VisualDensity.compact,
               onPressed: () => ref.read(tasksProvider.notifier).toggleFavorite(task.id),
               icon: Icon(
                 task.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
@@ -97,17 +101,20 @@ class _TaskDetailContent extends ConsumerWidget {
             ),
             if (task.outputImageIds.isNotEmpty)
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: '全部保存到相册',
                 onPressed: () => _saveAll(context, ref, task),
                 icon: const Icon(Icons.download_rounded),
               ),
             if (task.outputImageIds.isNotEmpty)
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: '分享',
                 onPressed: () => _shareAll(ref, task),
                 icon: const Icon(Icons.share_rounded),
               ),
             IconButton(
+              visualDensity: VisualDensity.compact,
               tooltip: '删除任务',
               onPressed: () async {
                 final confirmed = await showDialog<bool>(
@@ -246,7 +253,7 @@ class _TaskDetailContent extends ConsumerWidget {
               );
             },
             icon: const Icon(Icons.copy_rounded, size: 14),
-            label: const Text('复制'),
+            label: const Text('复制', maxLines: 1, softWrap: false),
           ),
         ),
         SelectableText(task.prompt, style: theme.textTheme.bodyMedium),
@@ -352,55 +359,95 @@ class _TaskDetailContent extends ConsumerWidget {
         ],
 
         const SizedBox(height: 20),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  ref.read(composerProvider.notifier).setPrompt(task.prompt);
-                  ref.read(composerProvider.notifier).updateParams(task.params);
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final textScale =
+                MediaQuery.textScalerOf(context).scale(14.0) / 14.0;
+            final effectiveWidth = constraints.maxWidth / textScale.clamp(1.0, 2.0);
+            final hasOutput = task.outputImageIds.isNotEmpty;
+            final compactPadding = const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 10,
+            );
+
+            Widget singleLineLabel(String text) => FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(text, maxLines: 1, softWrap: false),
+                );
+
+            final reuseBtn = OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(padding: compactPadding),
+              onPressed: () {
+                ref.read(composerProvider.notifier).setPrompt(task.prompt);
+                ref.read(composerProvider.notifier).updateParams(task.params);
+                ref.read(composerProvider.notifier).setExpanded(true);
+                Navigator.of(context).pop();
+              },
+              icon: const Icon(Icons.edit_rounded, size: 16),
+              label: singleLineLabel('复用参数'),
+            );
+
+            final editBtn = OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(padding: compactPadding),
+              onPressed: () async {
+                final firstId = task.outputImageIds.first;
+                final bytes = await ref.read(imageStoreProvider).readBytes(firstId);
+                if (bytes != null) {
+                  ref.read(composerProvider.notifier).addInputImage(
+                        InputImageDraft(
+                          id: firstId,
+                          bytes: bytes,
+                          mimeType: ImageUtils.detectMimeFromBytes(bytes),
+                        ),
+                      );
                   ref.read(composerProvider.notifier).setExpanded(true);
-                  Navigator.of(context).pop();
-                },
-                icon: const Icon(Icons.edit_rounded, size: 18),
-                label: const Text('复用参数'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            if (task.outputImageIds.isNotEmpty)
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () async {
-                    final firstId = task.outputImageIds.first;
-                    final bytes = await ref.read(imageStoreProvider).readBytes(firstId);
-                    if (bytes != null) {
-                      ref.read(composerProvider.notifier).addInputImage(
-                            InputImageDraft(
-                              id: firstId,
-                              bytes: bytes,
-                              mimeType: ImageUtils.detectMimeFromBytes(bytes),
-                            ),
-                          );
-                      ref.read(composerProvider.notifier).setExpanded(true);
-                    }
-                    if (context.mounted) Navigator.of(context).pop();
-                  },
-                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
-                  label: const Text('继续编辑'),
-                ),
-              ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: () {
-                  ref.read(tasksProvider.notifier).retryTask(task);
-                  Navigator.of(context).pop();
-                },
-                icon: const Icon(Icons.replay_rounded, size: 18),
-                label: const Text('重新生成'),
-              ),
-            ),
-          ],
+                }
+                if (context.mounted) Navigator.of(context).pop();
+              },
+              icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+              label: singleLineLabel('继续编辑'),
+            );
+
+            final retryBtn = FilledButton.icon(
+              style: FilledButton.styleFrom(padding: compactPadding),
+              onPressed: () {
+                ref.read(tasksProvider.notifier).retryTask(task);
+                Navigator.of(context).pop();
+              },
+              icon: const Icon(Icons.replay_rounded, size: 16),
+              label: singleLineLabel('重新生成'),
+            );
+
+            // 窄屏或大字体模式下避免 3 个四字按钮同行挤压换行：次操作并排 + 主操作通栏
+            if (hasOutput && effectiveWidth < 360) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: reuseBtn),
+                      const SizedBox(width: 8),
+                      Expanded(child: editBtn),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  retryBtn,
+                ],
+              );
+            }
+
+            return Row(
+              children: [
+                Expanded(child: reuseBtn),
+                if (hasOutput) ...[
+                  const SizedBox(width: 8),
+                  Expanded(child: editBtn),
+                ],
+                const SizedBox(width: 8),
+                Expanded(child: retryBtn),
+              ],
+            );
+          },
         ),
       ],
     );

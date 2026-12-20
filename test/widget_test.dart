@@ -22,7 +22,11 @@ import 'package:ai_draw_playground/providers_api/provider_types.dart';
 import 'package:ai_draw_playground/providers_api/sse_parser.dart';
 import 'package:ai_draw_playground/services/image_host_service.dart';
 import 'package:ai_draw_playground/services/share_intent_service.dart';
+import 'package:ai_draw_playground/state/tasks_controller.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
+import 'package:ai_draw_playground/ui/screens/settings_screen.dart';
+import 'package:ai_draw_playground/ui/screens/task_detail_sheet.dart';
+import 'package:ai_draw_playground/ui/theme/app_theme.dart';
 import 'package:ai_draw_playground/ui/widgets/task_card.dart';
 
 void main() {
@@ -430,10 +434,93 @@ void main() {
     expect(deleted, isTrue);
   });
 
+  testWidgets('SettingsScreen backup buttons render single-line 导出备份 & 导入备份 on narrow width',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const SettingsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.text('导出备份'),
+      250,
+      scrollable: listFinder,
+    );
+
+    expect(find.text('导出 ZIP 备份'), findsNothing);
+    expect(find.text('导出备份'), findsOneWidget);
+    expect(find.text('导入备份'), findsOneWidget);
+
+    final exportSize = tester.getSize(find.text('导出备份'));
+    final importSize = tester.getSize(find.text('导入备份'));
+    expect(exportSize.height, lessThan(28));
+    expect(importSize.height, lessThan(28));
+  });
+
+  testWidgets('TaskDetailSheet 4-char action buttons never wrap to 2 lines on narrow width',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const task = TaskRecord(
+      id: 'detail_1',
+      prompt: '赛博朋克街头',
+      params: TaskParams(size: '1024x1024', quality: 'high'),
+      status: TaskStatus.done,
+      createdAt: 1000,
+      outputImageIds: ['out_1.png'],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          tasksProvider.overrideWith(() => _SeededTasksNotifier(const [task])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(body: TaskDetailSheet(taskId: 'detail_1')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.text('重新生成'),
+      250,
+      scrollable: listFinder,
+    );
+
+    for (final label in const ['复用参数', '继续编辑', '重新生成']) {
+      final f = find.text(label);
+      expect(f, findsOneWidget);
+      expect(tester.getSize(f).height, lessThan(28));
+    }
+  });
+
   testWidgets('App renders main Gallery & Agent navigation shell', (tester) async {
     await tester.pumpWidget(const ProviderScope(child: AiDrawPlaygroundApp()));
     expect(find.text('AI Draw Playground'), findsOneWidget);
     expect(find.text('画廊'), findsOneWidget);
     expect(find.text('Agent'), findsOneWidget);
   });
+}
+
+class _SeededTasksNotifier extends TasksNotifier {
+  final List<TaskRecord> _seed;
+  _SeededTasksNotifier(this._seed);
+
+  @override
+  TasksState build() => TasksState(tasks: _seed);
 }

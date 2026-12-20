@@ -145,8 +145,8 @@ class _SketchBoardScreenState extends State<SketchBoardScreen> {
           ),
           TextButton.icon(
             onPressed: _exporting ? null : _finish,
-            icon: const Icon(Icons.check_rounded),
-            label: const Text('完成'),
+            icon: const Icon(Icons.check_rounded, size: 18),
+            label: const Text('完成', maxLines: 1, softWrap: false),
           ),
         ],
       ),

@@ -161,10 +161,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 mode: LaunchMode.externalApplication,
                               ),
                               icon: const Icon(Icons.open_in_new_rounded, size: 14),
-                              label: const Text('官网', style: TextStyle(fontSize: 12)),
+                              label: const Text(
+                                '官网',
+                                maxLines: 1,
+                                softWrap: false,
+                                style: TextStyle(fontSize: 12),
+                              ),
                             ),
                           const Spacer(),
                           FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                            ),
                             onPressed: () async {
                               if (preset.bundledCustomProvider != null) {
                                 await ref
@@ -182,7 +193,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               );
                             },
                             icon: const Icon(Icons.add_rounded, size: 16),
-                            label: const Text('添加并填 Key'),
+                            label: const Text('添加并填 Key', maxLines: 1, softWrap: false),
                           ),
                         ],
                       ),
@@ -476,9 +487,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: '我的 API 配置',
             icon: Icons.api_rounded,
             trailing: TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                visualDensity: VisualDensity.compact,
+              ),
               onPressed: () => _openProfileEditor(),
               icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('手动新增'),
+              label: const Text('手动新增', maxLines: 1, softWrap: false),
             ),
             children: [
               for (final p in settings.profiles)
@@ -537,9 +552,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: '自定义 HTTP 服务商（支持 modelOverrides）',
             icon: Icons.extension_outlined,
             trailing: TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                visualDensity: VisualDensity.compact,
+              ),
               onPressed: () => _openCustomProviderEditor(),
               icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('导入 JSON'),
+              label: const Text('导入 JSON', maxLines: 1, softWrap: false),
             ),
             children: [
               if (settings.customProviders.isEmpty)
@@ -683,19 +702,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Agent 文本对话配置（可选）'),
                 subtitle: const Text('留空则直接用当前图像配置多轮创作'),
-                trailing: DropdownButton<String?>(
-                  value: settings.agentTextProfileId,
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    const DropdownMenuItem<String?>(value: null, child: Text('未单独配置')),
-                    for (final p in settings.profiles)
-                      DropdownMenuItem<String?>(value: p.id, child: Text(p.name)),
-                  ],
-                  onChanged: (v) => ref.read(settingsProvider.notifier).updateSettings(
-                        v == null
-                            ? settings.copyWith(clearAgentTextProfile: true)
-                            : settings.copyWith(agentTextProfileId: v),
+                trailing: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 148),
+                  child: DropdownButton<String?>(
+                    value: settings.agentTextProfileId,
+                    isExpanded: true,
+                    underline: const SizedBox.shrink(),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('未单独配置', maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
+                      for (final p in settings.profiles)
+                        DropdownMenuItem<String?>(
+                          value: p.id,
+                          child: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (v) => ref.read(settingsProvider.notifier).updateSettings(
+                          v == null
+                              ? settings.copyWith(clearAgentTextProfile: true)
+                              : settings.copyWith(agentTextProfileId: v),
+                        ),
+                  ),
                 ),
               ),
             ],
@@ -707,24 +736,56 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: '本地数据与备份',
             icon: Icons.backup_outlined,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _exportBackup,
-                      icon: const Icon(Icons.upload_file_rounded, size: 18),
-                      label: const Text('导出 ZIP 备份'),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final textScale =
+                      MediaQuery.textScalerOf(context).scale(14.0) / 14.0;
+                  final effectiveWidth =
+                      constraints.maxWidth / textScale.clamp(1.0, 2.0);
+                  final compactPadding = const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 10,
+                  );
+
+                  final exportBtn = OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(padding: compactPadding),
+                    onPressed: _exportBackup,
+                    icon: const Icon(Icons.upload_file_rounded, size: 17),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('导出备份', maxLines: 1, softWrap: false),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _importBackup,
-                      icon: const Icon(Icons.download_for_offline_outlined, size: 18),
-                      label: const Text('导入备份'),
+                  );
+
+                  final importBtn = OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(padding: compactPadding),
+                    onPressed: _importBackup,
+                    icon: const Icon(Icons.download_for_offline_outlined, size: 17),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('导入备份', maxLines: 1, softWrap: false),
                     ),
-                  ),
-                ],
+                  );
+
+                  if (effectiveWidth < 240) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        exportBtn,
+                        const SizedBox(height: 8),
+                        importBtn,
+                      ],
+                    );
+                  }
+
+                  return Row(
+                    children: [
+                      Expanded(child: exportBtn),
+                      const SizedBox(width: 10),
+                      Expanded(child: importBtn),
+                    ],
+                  );
+                },
               ),
             ],
           ),
@@ -763,7 +824,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.2.3 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.2.4 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -793,7 +854,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.2.3',
+                  applicationVersion: '1.2.4',
                 ),
               ),
             ],

@@ -294,6 +294,13 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                     ),
                     const Spacer(),
                     TextButton.icon(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
                       onPressed: () {
                         Navigator.of(ctx).pop();
                         Navigator.of(context).push(
@@ -301,7 +308,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                         );
                       },
                       icon: const Icon(Icons.settings_outlined, size: 16),
-                      label: const Text('管理服务商'),
+                      label: const Text('管理服务商', maxLines: 1, softWrap: false),
                     ),
                   ],
                 ),
@@ -455,17 +462,16 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ],
                 const SizedBox(height: 14),
 
-                // 3. 质量、数量、格式、背景、复杂度、思考等级
+                // 3. 质量、数量、格式、背景、复杂度、思考等级（自适应 2 列 / 3 列网格）
                 _SettingLabel('基础与高级参数'),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (caps.supportsQuality)
-                      SizedBox(
-                        width: 145,
-                        child: _MenuDropdown(
+                LayoutBuilder(
+                  builder: (_, constraints) {
+                    final cols = constraints.maxWidth >= 520 ? 3 : 2;
+                    final itemWidth = (constraints.maxWidth - (cols - 1) * 8) / cols;
+                    final dropdowns = <Widget>[
+                      if (caps.supportsQuality)
+                        _MenuDropdown(
                           prefix: '质量',
                           value: caps.qualityOptions.contains(params.quality)
                               ? params.quality
@@ -475,10 +481,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(quality: v)),
                         ),
-                      ),
-                    SizedBox(
-                      width: 130,
-                      child: _MenuDropdown(
+                      _MenuDropdown(
                         prefix: '数量',
                         value: '${params.n}',
                         items: const ['1', '2', '3', '4'],
@@ -486,11 +489,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                             .read(composerProvider.notifier)
                             .updateParams(params.copyWith(n: int.tryParse(v) ?? 1)),
                       ),
-                    ),
-                    if (caps.supportsOutputFormat)
-                      SizedBox(
-                        width: 140,
-                        child: _MenuDropdown(
+                      if (caps.supportsOutputFormat)
+                        _MenuDropdown(
                           prefix: '格式',
                           value: caps.outputFormats.contains(params.outputFormat)
                               ? params.outputFormat
@@ -500,11 +500,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(outputFormat: v)),
                         ),
-                      ),
-                    if (caps.supportsBackground)
-                      SizedBox(
-                        width: 155,
-                        child: _MenuDropdown(
+                      if (caps.supportsBackground)
+                        _MenuDropdown(
                           prefix: '背景',
                           value: params.background,
                           items: const ['auto', 'transparent', 'opaque'],
@@ -512,11 +509,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(background: v)),
                         ),
-                      ),
-                    if (caps.supportsComplexity)
-                      SizedBox(
-                        width: 150,
-                        child: _MenuDropdown(
+                      if (caps.supportsComplexity)
+                        _MenuDropdown(
                           prefix: '复杂度',
                           value: params.complexity,
                           items: const ['auto', 'low', 'medium', 'high'],
@@ -524,11 +518,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(complexity: v)),
                         ),
-                      ),
-                    if (caps.supportsThinkingLevel)
-                      SizedBox(
-                        width: 155,
-                        child: _MenuDropdown(
+                      if (caps.supportsThinkingLevel)
+                        _MenuDropdown(
                           prefix: '思考',
                           value: params.thinkingLevel ?? 'auto',
                           items: const ['auto', 'minimal', 'low', 'medium', 'high'],
@@ -536,8 +527,16 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                               .read(composerProvider.notifier)
                               .updateParams(params.copyWith(thinkingLevel: v)),
                         ),
-                      ),
-                  ],
+                    ];
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final child in dropdowns)
+                          SizedBox(width: itemWidth, child: child),
+                      ],
+                    );
+                  },
                 ),
 
                 if (caps.supportsGoogleSearch ||
@@ -982,6 +981,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                           : const Icon(Icons.arrow_upward_rounded, size: 18),
                       label: Text(
                         composer.inputImages.isNotEmpty ? '编辑' : '生成',
+                        maxLines: 1,
+                        softWrap: false,
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
