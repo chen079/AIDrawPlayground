@@ -107,6 +107,36 @@ class _TaskDetailContent extends ConsumerWidget {
                 onPressed: () => _shareAll(ref, task),
                 icon: const Icon(Icons.share_rounded),
               ),
+            IconButton(
+              tooltip: '删除任务',
+              onPressed: () async {
+                final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('删除任务'),
+                    content: const Text('确定删除这条生成记录及其独享图片吗？'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('删除'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmed == true) {
+                  await ref.read(tasksProvider.notifier).deleteTask(task.id);
+                  if (context.mounted) Navigator.of(context).pop();
+                }
+              },
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                color: theme.colorScheme.error,
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 8),

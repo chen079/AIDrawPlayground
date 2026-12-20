@@ -6,6 +6,7 @@ import 'package:gal/gal.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/image_utils.dart';
+import '../domain/prompt_mentions.dart';
 import '../models/api_profile.dart';
 import '../models/task_models.dart';
 import '../providers_api/provider_registry.dart';
@@ -207,13 +208,20 @@ class TasksNotifier extends Notifier<TasksState> {
     final taskId = _uuid.v4();
     final model = overrideModel ?? profile.activeModel;
 
-    // 若存在遮罩，优先把带遮罩的参考图排到第一位
+    // 若存在遮罩，优先把带遮罩的参考图排到第一位，并同步重映射提示词中的 @图N 编号
+    final prevIds = inputDrafts.map((d) => d.id).toList();
     final orderedDrafts = List<InputImageDraft>.from(inputDrafts);
     final maskIdx = orderedDrafts.indexWhere((d) => d.maskPngBytes != null);
     if (maskIdx > 0) {
       final target = orderedDrafts.removeAt(maskIdx);
       orderedDrafts.insert(0, target);
     }
+    final nextIds = orderedDrafts.map((d) => d.id).toList();
+    final remappedPrompt = maskIdx > 0
+        ? PromptImageMentions.remapForOrder(prompt, prevIds, nextIds)
+        : prompt;
+    final apiPrompt =
+        PromptImageMentions.replaceForApi(remappedPrompt, orderedDrafts.length);
 
     final inputImageIds = <String>[];
     for (final d in orderedDrafts) {
@@ -237,7 +245,7 @@ class TasksNotifier extends Notifier<TasksState> {
 
     final task = TaskRecord(
       id: taskId,
-      prompt: prompt,
+      prompt: remappedPrompt,
       params: params,
       status: TaskStatus.running,
       createdAt: now,
@@ -260,6 +268,7 @@ class TasksNotifier extends Notifier<TasksState> {
 
     final runFuture = _executeTask(
       task: task,
+      apiPrompt: apiPrompt,
       profile: profile,
       model: model,
       inputImages: orderedDrafts
@@ -279,6 +288,7 @@ class TasksNotifier extends Notifier<TasksState> {
 
   Future<void> _executeTask({
     required TaskRecord task,
+    required String apiPrompt,
     required ApiProfile profile,
     required String model,
     required List<({Uint8List bytes, String mimeType})> inputImages,
@@ -320,7 +330,7 @@ class TasksNotifier extends Notifier<TasksState> {
         GenerateImageRequest(
           profile: profile,
           model: model,
-          prompt: task.prompt,
+          prompt: apiPrompt,
           params: task.params,
           inputImages: inputImages,
           inputImageUrls: inputImageUrls,

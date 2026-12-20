@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../domain/image_utils.dart';
 import '../../domain/model_catalog.dart';
+import '../../domain/prompt_mentions.dart';
 import '../../domain/size_utils.dart';
 import '../../models/task_models.dart';
 import '../../state/services_provider.dart';
@@ -24,13 +25,57 @@ class ComposerSheet extends ConsumerStatefulWidget {
 
 class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   static const _uuid = Uuid();
-  final TextEditingController _promptCtrl = TextEditingController();
+  final MentionTextEditingController _promptCtrl = MentionTextEditingController();
+  final FocusNode _promptFocus = FocusNode();
   final ImagePicker _picker = ImagePicker();
   bool _submitting = false;
+  AtImageQuery? _activeAtQuery;
+
+  @override
+  void initState() {
+    super.initState();
+    _promptCtrl.addListener(_updateAtMentionQuery);
+  }
+
+  void _updateAtMentionQuery() {
+    final count = ref.read(composerProvider).inputImages.length;
+    final sel = _promptCtrl.selection;
+    final cursor = sel.isValid && sel.isCollapsed ? sel.baseOffset : -1;
+    final next = cursor >= 0
+        ? PromptImageMentions.getAtImageQuery(_promptCtrl.text, cursor, count)
+        : null;
+    if (next?.start != _activeAtQuery?.start || next?.query != _activeAtQuery?.query) {
+      setState(() => _activeAtQuery = next);
+    }
+  }
+
+  void _insertAtMention(int imageIndex) {
+    final text = _promptCtrl.text;
+    final sel = _promptCtrl.selection;
+    final cursor = sel.isValid ? sel.extentOffset : text.length;
+    final query = _activeAtQuery;
+    final res = query != null
+        ? PromptImageMentions.insertMention(text, query.start, cursor, imageIndex)
+        : PromptImageMentions.insertMention(
+            text,
+            sel.isValid ? sel.start : text.length,
+            sel.isValid ? sel.end : text.length,
+            imageIndex,
+          );
+    _promptCtrl.value = TextEditingValue(
+      text: res.text,
+      selection: TextSelection.collapsed(offset: res.cursor),
+    );
+    ref.read(composerProvider.notifier).setPrompt(res.text);
+    setState(() => _activeAtQuery = null);
+    _promptFocus.requestFocus();
+  }
 
   @override
   void dispose() {
+    _promptCtrl.removeListener(_updateAtMentionQuery);
     _promptCtrl.dispose();
+    _promptFocus.dispose();
     super.dispose();
   }
 
@@ -85,13 +130,22 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     }
   }
 
-  Future<void> _showReferenceActions(InputImageDraft draft) async {
+  Future<void> _showReferenceActions(InputImageDraft draft, int index) async {
     await showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              leading: const Icon(Icons.alternate_email_rounded),
+              title: Text('在提示词中引用 ${PromptImageMentions.labelFor(index)}'),
+              subtitle: const Text('插入参考图标记，发送时自动转换为模型可识别的 [image N]'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _insertAtMention(index);
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.auto_fix_high_rounded),
               title: Text(draft.maskPngBytes != null ? '重新编辑局部遮罩' : '绘制局部遮罩 (Mask)'),
@@ -617,12 +671,20 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     final caps = ModelCatalog.capabilitiesFor(profile, profile.activeModel, customDef);
     final theme = Theme.of(context);
 
+    _promptCtrl.imageCount = composer.inputImages.length;
     if (_promptCtrl.text != composer.prompt) {
       _promptCtrl.value = TextEditingValue(
         text: composer.prompt,
         selection: TextSelection.collapsed(offset: composer.prompt.length),
       );
     }
+
+    final matchingMentionIndices = _activeAtQuery != null
+        ? [
+            for (var i = 0; i < composer.inputImages.length; i++)
+              if (PromptImageMentions.matchesQuery(_activeAtQuery!.query, i)) i,
+          ]
+        : const <int>[];
 
     final sizeSummary = caps.sizeMode == ImageSizeMode.aspectRatio
         ? '${composer.params.aspectRatio ?? 'auto'}${composer.params.resolution != null ? ' ${composer.params.resolution}' : ''}'
@@ -657,7 +719,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                     itemBuilder: (_, idx) {
                       final item = composer.inputImages[idx];
                       return GestureDetector(
-                        onTap: () => _showReferenceActions(item),
+                        onTap: () => _showReferenceActions(item, idx),
                         child: Stack(
                           children: [
                             ClipRRect(
@@ -667,6 +729,26 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                                 width: 60,
                                 height: 60,
                                 fit: BoxFit.cover,
+                              ),
+                            ),
+                            Positioned(
+                              top: 3,
+                              left: 3,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 4, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.78),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '图${idx + 1}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
                             ),
                             if (item.maskPngBytes != null ||
@@ -715,16 +797,79 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 const SizedBox(height: 8),
               ],
 
+              // 输入 `@` 时弹出的参考图快捷候选条
+              if (matchingMentionIndices.isNotEmpty) ...[
+                Container(
+                  height: 46,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: matchingMentionIndices.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (_, listIdx) {
+                      final imgIdx = matchingMentionIndices[listIdx];
+                      final draft = composer.inputImages[imgIdx];
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(9),
+                        onTap: () => _insertAtMention(imgIdx),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
+                          decoration: BoxDecoration(
+                            color: theme.cardColor,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: theme.dividerColor),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.memory(
+                                  draft.bytes,
+                                  width: 28,
+                                  height: 28,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                PromptImageMentions.labelFor(imgIdx),
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+
               // 提示词输入区
               TextField(
                 controller: _promptCtrl,
+                focusNode: _promptFocus,
                 minLines: 1,
                 maxLines: 5,
-                onChanged: (v) => ref.read(composerProvider.notifier).setPrompt(v),
+                onChanged: (v) {
+                  ref.read(composerProvider.notifier).setPrompt(v);
+                  _updateAtMentionQuery();
+                },
                 decoration: InputDecoration(
                   hintText: settings.batchPromptEnabled
                       ? '批量模式：输入多条提示词，空两行分隔…'
-                      : '描述你想生成的画面…',
+                      : composer.inputImages.isNotEmpty
+                          ? '描述修改需求，输入 @ 可指定参考图（如 @图1）…'
+                          : '描述你想生成的画面…',
                   isDense: true,
                 ),
               ),

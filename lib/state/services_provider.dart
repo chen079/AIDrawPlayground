@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../domain/prompt_mentions.dart';
 import '../models/api_profile.dart';
 import '../models/app_settings.dart';
 import '../models/task_models.dart';
@@ -165,8 +166,17 @@ class ComposerNotifier extends Notifier<ComposerState> {
   }
 
   void removeInputImage(String id) {
+    final prevIds = state.inputImages.map((e) => e.id).toList();
+    final nextImages = state.inputImages.where((e) => e.id != id).toList();
+    final nextIds = nextImages.map((e) => e.id).toList();
+    final remappedPrompt = PromptImageMentions.remapForOrder(
+      state.prompt,
+      prevIds,
+      nextIds,
+    );
     state = state.copyWith(
-      inputImages: state.inputImages.where((e) => e.id != id).toList(),
+      prompt: remappedPrompt,
+      inputImages: nextImages,
     );
   }
 

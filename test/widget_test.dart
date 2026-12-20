@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -8,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:ai_draw_playground/domain/image_utils.dart';
 import 'package:ai_draw_playground/domain/model_catalog.dart';
+import 'package:ai_draw_playground/domain/prompt_mentions.dart';
 import 'package:ai_draw_playground/domain/reference_presets.dart';
 import 'package:ai_draw_playground/domain/size_utils.dart';
 import 'package:ai_draw_playground/main.dart';
@@ -21,6 +23,7 @@ import 'package:ai_draw_playground/providers_api/sse_parser.dart';
 import 'package:ai_draw_playground/services/image_host_service.dart';
 import 'package:ai_draw_playground/services/share_intent_service.dart';
 import 'package:ai_draw_playground/storage/local_database.dart';
+import 'package:ai_draw_playground/ui/widgets/task_card.dart';
 
 void main() {
   group('ModelCatalog', () {
@@ -330,6 +333,101 @@ void main() {
         await tmpDir.delete(recursive: true);
       }
     });
+  });
+
+  group('PromptImageMentions', () {
+    test('detects @ query, filters candidates, inserts, remaps and replaces for API', () {
+      expect(PromptImageMentions.getAtImageQuery('把@', 2, 0), isNull);
+      final q1 = PromptImageMentions.getAtImageQuery('把@', 2, 2);
+      expect(q1?.start, 1);
+      expect(q1?.query, '');
+
+      final q2 = PromptImageMentions.getAtImageQuery('参考 @图2', 6, 3);
+      expect(q2?.start, 3);
+      expect(q2?.query, '图2');
+
+      expect(PromptImageMentions.getAtImageQuery('参考 @图2 的风格', 10, 3), isNull);
+
+      expect(PromptImageMentions.matchesQuery('', 0), isTrue);
+      expect(PromptImageMentions.matchesQuery('2', 1), isTrue);
+      expect(PromptImageMentions.matchesQuery('2', 0), isFalse);
+      expect(PromptImageMentions.matchesQuery('img1', 0), isTrue);
+
+      final inserted = PromptImageMentions.insertMention('把@换成赛博风格', 1, 2, 0);
+      expect(inserted.text, '把@图1 换成赛博风格');
+      expect(inserted.cursor, 5);
+
+      // 删除第一张图后，@图2 自动重映射为 @图1，被删图片变为 @已移除图片
+      final remappedDelete = PromptImageMentions.remapForOrder(
+        '把@图1的背景换成@图2的风格',
+        ['idA', 'idB'],
+        ['idB'],
+      );
+      expect(remappedDelete, '把@已移除图片的背景换成@图1的风格');
+
+      // 重排顺序（例如带蒙版图片移到首位）
+      final remappedReorder = PromptImageMentions.remapForOrder(
+        '融合@图1和@图2',
+        ['idA', 'idB'],
+        ['idB', 'idA'],
+      );
+      expect(remappedReorder, '融合@图2和@图1');
+
+      // 发送给 API 时替换有效 @图N 为 [image N]，越界保持原样
+      expect(
+        PromptImageMentions.replaceForApi('把@图1的人物放进@图2，忽略@图9', 2),
+        '把[image 1]的人物放进[image 2]，忽略@图9',
+      );
+    });
+  });
+
+  testWidgets('TaskCard with reference images shows tappable delete button on narrow width',
+      (tester) async {
+    var deleted = false;
+    const task = TaskRecord(
+      id: 'task_ref_1',
+      prompt: '把@图1中的主角放在@图2的赛博朋克霓虹雨夜街头，电影级光影质感，超精细8K渲染，保留面部特征与服装细节',
+      params: TaskParams(size: '1024x1024', quality: 'high'),
+      status: TaskStatus.done,
+      createdAt: 1000,
+      elapsedMs: 12400,
+      apiProfileName: 'APIMart 官方配置',
+      apiModel: 'gemini-nano-banana-2.1-pro',
+      inputImageIds: ['ref_1.png', 'ref_2.png'],
+      outputImageIds: ['out_1.png'],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 360,
+                child: TaskCard(
+                  task: task,
+                  onTapImage: () {},
+                  onTapCard: () {},
+                  onToggleFavorite: () {},
+                  onRetry: () {},
+                  onUseAsReference: () {},
+                  onDelete: () => deleted = true,
+                  onCancel: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final deleteIcon = find.byIcon(Icons.delete_outline_rounded);
+    expect(deleteIcon, findsOneWidget);
+    expect(find.text('2参考'), findsOneWidget);
+
+    await tester.tap(deleteIcon);
+    await tester.pump();
+    expect(deleted, isTrue);
   });
 
   testWidgets('App renders main Gallery & Agent navigation shell', (tester) async {

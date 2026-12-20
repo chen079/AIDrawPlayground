@@ -265,94 +265,113 @@ class _TaskCardState extends ConsumerState<TaskCard> {
               const SizedBox(width: 12),
 
               Expanded(
-                child: SizedBox(
-                  height: 132,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 132),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        task.prompt,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          height: 1.35,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      if (isError && task.error != null)
-                        Text(
-                          task.error!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.error,
-                            fontSize: 11.5,
-                          ),
-                        )
-                      else
-                        Wrap(
-                          spacing: 5,
-                          runSpacing: 4,
-                          children: [
-                            if (task.apiProfileName != null)
-                              _MetaPill(
-                                dotColor: providerDot,
-                                label: task.apiProfileName!,
-                              ),
-                            if (task.apiModel != null)
-                              _MetaPill(
-                                icon: Icons.auto_awesome_outlined,
-                                label: task.apiModel!,
-                              ),
-                            if (task.status == TaskStatus.done && task.elapsedMs != null)
-                              _MetaPill(
-                                icon: Icons.timer_outlined,
-                                label: _formatElapsed(),
-                              ),
-                          ],
-                        ),
-                      const Spacer(),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (isRunning)
-                            TextButton.icon(
-                              onPressed: widget.onCancel,
-                              icon: const Icon(Icons.stop_circle_outlined, size: 16),
-                              label: const Text('停止', style: TextStyle(fontSize: 12)),
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                foregroundColor: theme.colorScheme.error,
+                          Text(
+                            task.prompt,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              height: 1.35,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          if (isError && task.error != null)
+                            Text(
+                              task.error!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.error,
+                                fontSize: 11.5,
                               ),
                             )
-                          else ...[
-                            _ActionIcon(
-                              icon: task.favorite
-                                  ? Icons.star_rounded
-                                  : Icons.star_outline_rounded,
-                              color: task.favorite ? const Color(0xFFF59E0B) : null,
-                              tooltip: '收藏',
-                              onTap: widget.onToggleFavorite,
+                          else
+                            Wrap(
+                              spacing: 5,
+                              runSpacing: 4,
+                              children: [
+                                if (task.apiProfileName != null)
+                                  _MetaPill(
+                                    dotColor: providerDot,
+                                    label: task.apiProfileName!,
+                                  ),
+                                if (task.apiModel != null)
+                                  _MetaPill(
+                                    icon: Icons.auto_awesome_outlined,
+                                    label: task.apiModel!,
+                                  ),
+                                if (task.inputImageIds.isNotEmpty)
+                                  _MetaPill(
+                                    icon: Icons.attach_file_rounded,
+                                    label: '${task.inputImageIds.length}参考',
+                                  ),
+                                if (task.status == TaskStatus.done && task.elapsedMs != null)
+                                  _MetaPill(
+                                    icon: Icons.timer_outlined,
+                                    label: _formatElapsed(),
+                                  ),
+                              ],
                             ),
-                            _ActionIcon(
-                              icon: Icons.replay_rounded,
-                              tooltip: '重试生成',
-                              onTap: widget.onRetry,
-                            ),
-                            if (task.outputImageIds.isNotEmpty)
-                              _ActionIcon(
-                                icon: Icons.edit_note_rounded,
-                                tooltip: '作为参考图编辑',
-                                onTap: widget.onUseAsReference,
-                              ),
-                            _ActionIcon(
-                              icon: Icons.delete_outline_rounded,
-                              tooltip: '删除',
-                              onTap: widget.onDelete,
-                            ),
-                          ],
                         ],
+                      ),
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (isRunning)
+                                TextButton.icon(
+                                  onPressed: widget.onCancel,
+                                  icon: const Icon(Icons.stop_circle_outlined, size: 16),
+                                  label: const Text('停止', style: TextStyle(fontSize: 12)),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    foregroundColor: theme.colorScheme.error,
+                                  ),
+                                )
+                              else ...[
+                                _ActionIcon(
+                                  icon: task.favorite
+                                      ? Icons.star_rounded
+                                      : Icons.star_outline_rounded,
+                                  color: task.favorite ? const Color(0xFFF59E0B) : null,
+                                  tooltip: '收藏',
+                                  onTap: widget.onToggleFavorite,
+                                ),
+                                _ActionIcon(
+                                  icon: Icons.replay_rounded,
+                                  tooltip: '重试生成',
+                                  onTap: widget.onRetry,
+                                ),
+                                if (task.outputImageIds.isNotEmpty)
+                                  _ActionIcon(
+                                    icon: Icons.edit_note_rounded,
+                                    tooltip: '作为参考图编辑',
+                                    onTap: widget.onUseAsReference,
+                                  ),
+                                _ActionIcon(
+                                  icon: Icons.delete_outline_rounded,
+                                  tooltip: '删除',
+                                  onTap: widget.onDelete,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -431,8 +450,11 @@ class _ActionIcon extends StatelessWidget {
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
       iconSize: 19,
-      padding: const EdgeInsets.all(6),
+      padding: const EdgeInsets.all(5),
       constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
       icon: Icon(icon, color: color ?? Theme.of(context).colorScheme.onSurfaceVariant),
     );
   }
