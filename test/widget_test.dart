@@ -342,6 +342,65 @@ void main() {
   });
 
   group('NotificationService', () {
+    test('builds single consolidated summary titles and bodies cleanly', () {
+      expect(
+        NotificationService.buildSummaryTitle(
+          runningCount: 2,
+          completedCount: 0,
+          failedCount: 0,
+        ),
+        '2 个任务正在进行',
+      );
+      expect(
+        NotificationService.buildSummaryTitle(
+          runningCount: 2,
+          completedCount: 1,
+          failedCount: 0,
+        ),
+        '2 个任务正在进行，1 个任务已完成',
+      );
+      expect(
+        NotificationService.buildSummaryTitle(
+          runningCount: 1,
+          completedCount: 2,
+          failedCount: 1,
+        ),
+        '1 个任务正在进行，2 个任务已完成，1 个失败',
+      );
+      expect(
+        NotificationService.buildSummaryTitle(
+          runningCount: 0,
+          completedCount: 3,
+          failedCount: 0,
+        ),
+        '3 个任务已完成',
+      );
+      expect(
+        NotificationService.buildSummaryTitle(
+          runningCount: 0,
+          completedCount: 2,
+          failedCount: 1,
+        ),
+        '2 个任务已完成，1 个失败',
+      );
+      expect(
+        NotificationService.buildSummaryTitle(
+          runningCount: 0,
+          completedCount: 0,
+          failedCount: 1,
+        ),
+        '1 个任务生成失败',
+      );
+      expect(
+        NotificationService.buildSummaryBody(
+          runningCount: 1,
+          latestPrompt: '赛博朋克猫',
+          elapsedText: '00:12',
+        ),
+        '后台运行中 (00:12) · 赛博朋克猫',
+      );
+    });
+
     test('suppresses notifications in foreground and notifies only in background', () async {
       final svc = NotificationService();
       expect(AppSettings.defaults().notificationPolicy, NotificationPolicy.backgroundOnly);

@@ -56,7 +56,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
     _notifTapSub = notifService.onNotificationTaskTapped.listen((taskId) {
       if (!mounted) return;
-      unawaited(notifService.clearDeliveredNotifications());
+      unawaited(ref.read(tasksProvider.notifier).onAppResumed());
       setState(() => _tabIndex = 0);
       TaskDetailSheet.show(context, taskId);
     });
@@ -97,20 +97,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final notifService = ref.read(notificationServiceProvider);
+    final tasksNotifier = ref.read(tasksProvider.notifier);
     switch (state) {
       case AppLifecycleState.resumed:
-        notifService.isAppInForeground = true;
-        unawaited(notifService.clearDeliveredNotifications());
+        unawaited(tasksNotifier.onAppResumed());
         break;
       case AppLifecycleState.inactive:
-        // 下拉系统通知栏或系统弹窗时应用仍可见，不误判为后台
-        notifService.isAppInForeground = true;
+        // 下拉系统通知栏或系统弹窗时应用仍可见，不误判为离开 APP
         break;
-      case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
       case AppLifecycleState.detached:
-        notifService.isAppInForeground = false;
+        unawaited(tasksNotifier.onAppBackgrounded());
         break;
     }
   }

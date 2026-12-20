@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'notification_service.dart';
+
 /// 后台前台服务入口回调（供 flutter_foreground_task 独立 Isolate 保活使用）
 @pragma('vm:entry-point')
 void startKeepAliveTaskCallback() {
@@ -42,32 +44,38 @@ class KeepAliveDiagnostics {
 }
 
 /// Android 原生后台保活服务：
-/// 1. 绘图任务开始时自动拉起 Android ForegroundService (`dataSync`)，系统不会在切后台/锁屏时冻结进程；
-/// 2. 通过原生 MethodChannel 持有 `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY`，防止息屏断网/SSE 断开；
-/// 3. 所有任务完成后自动停止前台服务并释放锁，零待机耗电。
+/// 1. 在 APP 前台时仅持有 WakeLock/WiFi Lock，不展示常驻通知，保持通知栏清爽；
+/// 2. 有任务进行且用户离开 APP 进入后台时，自动拉起 ForegroundService (`dataSync`)，
+///    仅用单条通知汇总显示「X 个任务正在进行，Y 个任务已完成」并在顶部状态栏可见；
+/// 3. 返回 APP 或全部任务完成后立即停止前台服务并清理通知。
 class BackgroundKeepAliveService {
   static const MethodChannel _lockChannel =
       MethodChannel('com.chen079.ai_draw_playground/network_lock');
 
   bool _initialized = false;
+  bool _isAppInForeground = true;
   int _activeTaskCount = 0;
+  int _completedCount = 0;
+  int _failedCount = 0;
+  String? _latestPromptPreview;
   DateTime? _firstTaskStartedAt;
   Timer? _elapsedTicker;
 
   bool get isSupported => !kIsWeb && Platform.isAndroid;
+  bool get isAppInForeground => _isAppInForeground;
 
   Future<void> init() async {
     if (!isSupported || _initialized) return;
     FlutterForegroundTask.initCommunicationPort();
     FlutterForegroundTask.init(
       androidNotificationOptions: AndroidNotificationOptions(
-        channelId: 'ai_draw_keepalive_silent_v2',
-        channelName: '绘图后台保活服务',
-        channelDescription: '在 AI 绘图生成期间保持网络连接，静默不占状态栏图标',
+        channelId: 'ai_draw_keepalive_status_v3',
+        channelName: '绘图后台进度通知',
+        channelDescription: '切到后台时在顶部通知栏汇总显示进行中与已完成的绘图任务数量',
         onlyAlertOnce: true,
         showWhen: false,
-        channelImportance: NotificationChannelImportance.MIN,
-        priority: NotificationPriority.MIN,
+        channelImportance: NotificationChannelImportance.LOW,
+        priority: NotificationPriority.LOW,
       ),
       iosNotificationOptions: const IOSNotificationOptions(
         showNotification: false,
@@ -84,89 +92,139 @@ class BackgroundKeepAliveService {
     _initialized = true;
   }
 
-  /// 更新当前正在运行的绘图/Agent 任务数，自动启停前台服务与原生网络锁
-  Future<void> updateActiveTasks({
+  /// 格式化当前运行耗时（MM:SS）
+  String? currentElapsedLabel() {
+    if (_firstTaskStartedAt == null) return null;
+    final elapsed = DateTime.now().difference(_firstTaskStartedAt!);
+    final mm = elapsed.inMinutes.toString().padLeft(2, '0');
+    final ss = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
+  /// 同步当前任务状态与前后台状态。
+  /// 返回 `true` 表示 Android 前台保活服务当前正在接管并展示单条顶部进度通知。
+  Future<bool> syncState({
     required int runningCount,
+    required int completedCount,
+    required int failedCount,
+    required bool isAppInForeground,
     required bool keepAliveEnabled,
     required bool keepScreenAwake,
     String? latestPromptPreview,
   }) async {
     _activeTaskCount = runningCount;
+    _completedCount = completedCount;
+    _failedCount = failedCount;
+    _isAppInForeground = isAppInForeground;
+    if (latestPromptPreview != null && latestPromptPreview.trim().isNotEmpty) {
+      _latestPromptPreview = latestPromptPreview;
+    }
 
     if (runningCount <= 0) {
       _firstTaskStartedAt = null;
-      _elapsedTicker?.cancel();
-      _elapsedTicker = null;
+      _latestPromptPreview = null;
+      _stopTicker();
       await _releaseNativeLocks();
       if (keepScreenAwake) {
         try {
           await WakelockPlus.disable();
         } catch (_) {}
       }
-      if (isSupported && await FlutterForegroundTask.isRunningService) {
-        await FlutterForegroundTask.stopService();
-      }
-      return;
+      await _stopForegroundServiceIfRunning();
+      return false;
     }
 
     _firstTaskStartedAt ??= DateTime.now();
 
-    if (keepScreenAwake) {
+    // 无论前后台，只要有任务进行就持有原生 WakeLock/WiFi Lock 防止网络中断
+    await _acquireNativeLocks();
+
+    if (keepScreenAwake && isAppInForeground) {
       try {
         await WakelockPlus.enable();
       } catch (_) {}
+    } else if (keepScreenAwake && !isAppInForeground) {
+      try {
+        await WakelockPlus.disable();
+      } catch (_) {}
     }
 
-    if (!isSupported || !keepAliveEnabled) return;
+    // 用户在 APP 内时，不展示前台服务通知，立即停止前台服务通知占用
+    if (isAppInForeground || !isSupported || !keepAliveEnabled) {
+      _stopTicker();
+      await _stopForegroundServiceIfRunning();
+      return false;
+    }
 
+    // 用户离开 APP 进入后台且有任务运行：拉起/更新唯一一条顶部进度通知
     await init();
-    await _acquireNativeLocks();
+    final title = NotificationService.buildSummaryTitle(
+      runningCount: _activeTaskCount,
+      completedCount: _completedCount,
+      failedCount: _failedCount,
+    );
+    final text = NotificationService.buildSummaryBody(
+      runningCount: _activeTaskCount,
+      latestPrompt: _latestPromptPreview,
+      elapsedText: currentElapsedLabel(),
+    );
 
-    final title = 'AI Draw Playground · 正在绘图 ($runningCount)';
-    final text = _buildNotificationText(latestPromptPreview);
-
-    if (await FlutterForegroundTask.isRunningService) {
-      await FlutterForegroundTask.updateService(
-        notificationTitle: title,
-        notificationText: text,
-      );
-    } else {
-      await FlutterForegroundTask.startService(
-        serviceId: 7901,
-        serviceTypes: [ForegroundServiceTypes.dataSync],
-        notificationTitle: title,
-        notificationText: text,
-        callback: startKeepAliveTaskCallback,
-      );
+    try {
+      if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: title,
+          notificationText: text,
+        );
+      } else {
+        await FlutterForegroundTask.startService(
+          serviceId: 7901,
+          serviceTypes: [ForegroundServiceTypes.dataSync],
+          notificationTitle: title,
+          notificationText: text,
+          callback: startKeepAliveTaskCallback,
+        );
+      }
+    } catch (_) {
+      // 极端 ROM 若拒绝后台拉起 ForegroundService，返回 false 让 NotificationService 降级接管单条进度通知
+      _stopTicker();
+      return false;
     }
 
     _elapsedTicker ??= Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (_activeTaskCount <= 0) {
-        _elapsedTicker?.cancel();
-        _elapsedTicker = null;
+      if (_activeTaskCount <= 0 || _isAppInForeground) {
+        _stopTicker();
         return;
       }
       if (isSupported && await FlutterForegroundTask.isRunningService) {
         await FlutterForegroundTask.updateService(
-          notificationTitle: 'AI Draw Playground · 正在绘图 ($_activeTaskCount)',
-          notificationText: _buildNotificationText(null),
+          notificationTitle: NotificationService.buildSummaryTitle(
+            runningCount: _activeTaskCount,
+            completedCount: _completedCount,
+            failedCount: _failedCount,
+          ),
+          notificationText: NotificationService.buildSummaryBody(
+            runningCount: _activeTaskCount,
+            latestPrompt: _latestPromptPreview,
+            elapsedText: currentElapsedLabel(),
+          ),
         );
       }
     });
+    return true;
   }
 
-  String _buildNotificationText(String? promptPreview) {
-    final elapsed = _firstTaskStartedAt == null
-        ? Duration.zero
-        : DateTime.now().difference(_firstTaskStartedAt!);
-    final mm = elapsed.inMinutes.toString().padLeft(2, '0');
-    final ss = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
-    if (promptPreview != null && promptPreview.trim().isNotEmpty) {
-      final clean = promptPreview.trim().replaceAll('\n', ' ');
-      final short = clean.length > 26 ? '${clean.substring(0, 26)}…' : clean;
-      return '后台保活连接中 ($mm:$ss) · $short';
-    }
-    return '后台保活连接中，切出应用不会断联 ($mm:$ss)';
+  void _stopTicker() {
+    _elapsedTicker?.cancel();
+    _elapsedTicker = null;
+  }
+
+  Future<void> _stopForegroundServiceIfRunning() async {
+    if (!isSupported) return;
+    try {
+      if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.stopService();
+      }
+    } catch (_) {}
   }
 
   Future<void> _acquireNativeLocks() async {

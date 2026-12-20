@@ -430,7 +430,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('绘图时启用 Android 前台服务保活'),
-                subtitle: const Text('自动持有前台服务、WakeLock 与 WiFi 锁，切后台/息屏不断联'),
+                subtitle: const Text('切到后台时自动启用前台服务并合并为单条顶部进度通知，防止息屏断联'),
                 value: settings.enableForegroundKeepAlive,
                 onChanged: (v) => ref
                     .read(settingsProvider.notifier)
@@ -446,8 +446,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('后台生成完成通知'),
-                subtitle: const Text('仅切到后台时推送成图预览；在应用内不显示，进入应用自动清理通知栏'),
+                title: const Text('后台任务汇总通知'),
+                subtitle: const Text('切到后台时仅用单条通知汇总进行中与已完成数量；在应用内不显示，进入应用自动清理'),
                 value: settings.notificationPolicy != NotificationPolicy.off,
                 onChanged: (enabled) async {
                   if (enabled) {
@@ -818,7 +818,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.2.5 · Flutter Android 优先 AI 绘画客户端',
+                          'v1.2.6 · Flutter Android 优先 AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -848,7 +848,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.2.5',
+                  applicationVersion: '1.2.6',
                 ),
               ),
             ],

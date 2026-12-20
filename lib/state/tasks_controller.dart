@@ -72,8 +72,48 @@ class TasksNotifier extends Notifier<TasksState> {
   static const _uuid = Uuid();
   final Map<String, CancelToken> _activeCancels = {};
 
+  bool _isAppInForeground = true;
+  int _bgCompletedCount = 0;
+  int _bgFailedCount = 0;
+  String? _latestBgTaskId;
+  String? _latestBgPrompt;
+  String? _latestBgPreviewPath;
+  String? _latestBgError;
+
   @override
   TasksState build() => const TasksState();
+
+  String? _firstRunningPrompt() {
+    for (final t in state.tasks) {
+      if (t.status == TaskStatus.running && t.prompt.trim().isNotEmpty) {
+        return t.prompt;
+      }
+    }
+    return null;
+  }
+
+  /// 进入或切回 APP 前台：重置后台聚合计数、停止前台通知并清理通知栏
+  Future<void> onAppResumed() async {
+    _isAppInForeground = true;
+    _bgCompletedCount = 0;
+    _bgFailedCount = 0;
+    _latestBgTaskId = null;
+    _latestBgPrompt = null;
+    _latestBgPreviewPath = null;
+    _latestBgError = null;
+    final notif = ref.read(notificationServiceProvider);
+    notif.isAppInForeground = true;
+    await _syncKeepAlive();
+    await notif.clearDeliveredNotifications();
+  }
+
+  /// 离开 APP 进入后台：若有进行中任务，立即在顶部展示单条聚合进度通知
+  Future<void> onAppBackgrounded() async {
+    if (!_isAppInForeground) return;
+    _isAppInForeground = false;
+    ref.read(notificationServiceProvider).isAppInForeground = false;
+    await _syncKeepAlive();
+  }
 
   Future<void> loadAndRecover() async {
     final db = ref.read(localDatabaseProvider);
@@ -126,12 +166,57 @@ class TasksNotifier extends Notifier<TasksState> {
 
   Future<void> _syncKeepAlive({String? latestPrompt}) async {
     final settings = ref.read(settingsProvider);
-    await ref.read(keepAliveServiceProvider).updateActiveTasks(
-          runningCount: state.runningCount,
-          keepAliveEnabled: settings.enableForegroundKeepAlive,
-          keepScreenAwake: settings.keepScreenAwakeWhileDrawing,
-          latestPromptPreview: latestPrompt,
+    final keepAlive = ref.read(keepAliveServiceProvider);
+    final notif = ref.read(notificationServiceProvider);
+    final runningCount = state.runningCount;
+
+    if (latestPrompt != null && latestPrompt.trim().isNotEmpty) {
+      _latestBgPrompt = latestPrompt;
+    }
+
+    final promptPreview = _latestBgPrompt ?? _firstRunningPrompt();
+    final fgsShowingNotification = await keepAlive.syncState(
+      runningCount: runningCount,
+      completedCount: _bgCompletedCount,
+      failedCount: _bgFailedCount,
+      isAppInForeground: _isAppInForeground,
+      keepAliveEnabled: settings.enableForegroundKeepAlive,
+      keepScreenAwake: settings.keepScreenAwakeWhileDrawing,
+      latestPromptPreview: promptPreview,
+    );
+
+    if (_isAppInForeground) {
+      return;
+    }
+
+    if (runningCount > 0) {
+      if (fgsShowingNotification) {
+        // 前台保活服务已接管唯一一条顶部进度通知，清理可能存在的其他通知避免重复
+        await notif.clearDeliveredNotifications();
+      } else {
+        await notif.showBackgroundProgressSummary(
+          runningCount: runningCount,
+          completedCount: _bgCompletedCount,
+          failedCount: _bgFailedCount,
+          policy: settings.notificationPolicy,
+          latestPrompt: promptPreview,
+          elapsedText: keepAlive.currentElapsedLabel(),
         );
+      }
+      return;
+    }
+
+    if (_bgCompletedCount > 0 || _bgFailedCount > 0) {
+      await notif.showBackgroundCompletedSummary(
+        completedCount: _bgCompletedCount,
+        failedCount: _bgFailedCount,
+        policy: settings.notificationPolicy,
+        latestTaskId: _latestBgTaskId,
+        latestPrompt: _latestBgPrompt,
+        latestPreviewImagePath: _latestBgPreviewPath,
+        latestError: _latestBgError,
+      );
+    }
   }
 
   /// 提交单条或批量提示词绘图任务，返回创建的任务 ID 列表
@@ -453,15 +538,11 @@ class TasksNotifier extends Notifier<TasksState> {
       return updatedTask!;
     });
 
-    if (updatedTask != null) {
-      await ref.read(notificationServiceProvider).showGenerationSuccess(
-            taskId: taskId,
-            prompt: updatedTask!.prompt,
-            imageCount: outputIds.length,
-            policy: settings.notificationPolicy,
-            previewImageFilePath: firstPath,
-            elapsedMs: elapsedMs,
-          );
+    if (updatedTask != null && !_isAppInForeground) {
+      _bgCompletedCount++;
+      _latestBgTaskId = taskId;
+      _latestBgPrompt = updatedTask!.prompt;
+      _latestBgPreviewPath = firstPath;
     }
   }
 
@@ -488,13 +569,10 @@ class TasksNotifier extends Notifier<TasksState> {
       return updatedTask!;
     });
 
-    if (notify && updatedTask != null) {
-      await ref.read(notificationServiceProvider).showGenerationFailure(
-            taskId: taskId,
-            prompt: updatedTask!.prompt,
-            errorMessage: error,
-            policy: ref.read(settingsProvider).notificationPolicy,
-          );
+    if (notify && updatedTask != null && !_isAppInForeground) {
+      _bgFailedCount++;
+      _latestBgTaskId = taskId;
+      _latestBgError = error;
     }
   }
 
