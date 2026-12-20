@@ -1638,7 +1638,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                         Expanded(
                           child: Text(
                             enabledThisRun
-                                ? '成图将自动存入「${lib.name}」${lib.syncToAlbum ? '并同步相册' : ''}'
+                                ? '成图将自动存入「${lib.name}」${(!GallerySaverService.isDesktop && lib.syncToAlbum) ? '并同步相册' : ''}'
                                 : '已暂跳过自动存入「${lib.name}」',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

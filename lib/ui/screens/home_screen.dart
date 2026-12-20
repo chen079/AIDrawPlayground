@@ -64,7 +64,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       await notifService.init();
       launchTaskId = notifService.consumeLaunchTaskId();
       await notifService.clearDeliveredNotifications();
-      await ref.read(keepAliveServiceProvider).init();
+      if (!GallerySaverService.isDesktop) {
+        await ref.read(keepAliveServiceProvider).init();
+      }
       await ref.read(imageStoreProvider).warmup();
       await ref.read(settingsProvider.notifier).load();
       await ref.read(composerProvider.notifier).loadPersistedDraft();
@@ -98,12 +100,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       });
     }
 
-    // 监听从系统相册等应用分享进来的单张/多张/多相册图片
-    final shareService = ref.read(shareIntentServiceProvider);
-    _shareSub = shareService.onSharedImages.listen(_importSharedImages);
-    final initialShared = await shareService.initAndConsumeInitial();
-    if (initialShared.isNotEmpty) {
-      await _importSharedImages(initialShared);
+    // 仅移动端：监听从系统相册等应用分享进来的单张/多张/多相册图片
+    if (!GallerySaverService.isDesktop) {
+      final shareService = ref.read(shareIntentServiceProvider);
+      _shareSub = shareService.onSharedImages.listen(_importSharedImages);
+      final initialShared = await shareService.initAndConsumeInitial();
+      if (initialShared.isNotEmpty) {
+        await _importSharedImages(initialShared);
+      }
     }
   }
 
@@ -743,8 +747,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         visibleTasks.where((t) => t.status == TaskStatus.error).toList();
     final theme = Theme.of(context);
 
-    return WithForegroundTask(
-      child: CallbackShortcuts(
+    final scaffold = CallbackShortcuts(
         bindings: <ShortcutActivator, VoidCallback>{
           const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
             if (_tabIndex == 0) {
@@ -887,7 +890,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 onPressed: _batchAddToCollection,
               ),
               IconButton(
-                tooltip: str.isEnglish ? 'Save to gallery' : '保存到相册',
+                tooltip: str.isEnglish
+                    ? (GallerySaverService.isDesktop
+                        ? 'Save to Pictures'
+                        : 'Save to gallery')
+                    : (GallerySaverService.isDesktop ? '保存到图片文件夹' : '保存到相册'),
                 icon: const Icon(Icons.download_rounded),
                 onPressed: _batchSaveToGallery,
               ),
@@ -1471,8 +1478,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           ],
         ),
         ),
-      ),
-    );
+      );
+    return GallerySaverService.isDesktop
+        ? scaffold
+        : WithForegroundTask(child: scaffold);
   }
 }
 

@@ -119,6 +119,13 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 200));
       expect(tester.takeException(), isNull);
+
+      // 桌面端不应误入手机专属设置项
+      if (GallerySaverService.isDesktop) {
+        expect(find.text('绘图时启用 Android 前台服务保活'), findsNothing);
+        expect(find.text('绘图时保持屏幕常亮'), findsNothing);
+        expect(find.text('生成完成自动保存到图片文件夹'), findsOneWidget);
+      }
     });
 
     testWidgets('LightboxScreen 支持桌面端方向键切图与 Esc 退出', (tester) async {

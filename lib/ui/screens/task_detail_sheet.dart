@@ -330,16 +330,30 @@ class _TaskDetailContent extends ConsumerWidget {
             if (task.outputImageIds.isNotEmpty)
               IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: '全部保存到相册',
+                tooltip: GallerySaverService.isDesktop ? '保存到图片文件夹' : '全部保存到相册',
                 onPressed: () => _saveAll(context, ref, task),
                 icon: const Icon(Icons.download_rounded),
               ),
-            if (task.outputImageIds.isNotEmpty)
+            if (task.outputImageIds.isNotEmpty && !GallerySaverService.isDesktop)
               IconButton(
                 visualDensity: VisualDensity.compact,
                 tooltip: '分享',
                 onPressed: () => _shareAll(ref, task),
                 icon: const Icon(Icons.share_rounded),
+              ),
+            if (task.outputImageIds.isNotEmpty && GallerySaverService.isDesktop)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: '在文件夹中显示',
+                onPressed: () async {
+                  final path = await ref
+                      .read(imageStoreProvider)
+                      .getFilePath(task.outputImageIds.first);
+                  if (path != null) {
+                    await GallerySaverService.revealInFileManager(path);
+                  }
+                },
+                icon: const Icon(Icons.folder_open_rounded),
               ),
             IconButton(
               visualDensity: VisualDensity.compact,

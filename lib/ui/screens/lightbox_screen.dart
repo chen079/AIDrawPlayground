@@ -194,7 +194,22 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
           await ref.read(imageStoreProvider).getFilePath(_currentImageId);
       if (path == null) throw Exception('本地图片文件不存在');
       if (path.toLowerCase().endsWith('.svg')) {
-        await _shareCurrent();
+        if (GallerySaverService.isDesktop) {
+          final saved = await GallerySaverService.exportFile(
+            File(path),
+            mimeType: 'image/svg+xml',
+          );
+          if (mounted && saved != null) {
+            AppToast.success(
+              context,
+              'SVG 已导出',
+              actionLabel: '打开文件夹',
+              onAction: () => GallerySaverService.revealInFileManager(saved),
+            );
+          }
+        } else {
+          await _shareCurrent();
+        }
         return;
       }
       final savedPath =
@@ -452,7 +467,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
           ),
           IconButton(
             onPressed: _saving ? null : _saveToGallery,
-            tooltip: '保存到相册',
+            tooltip: GallerySaverService.isDesktop ? '保存到图片文件夹' : '保存到相册',
             icon: _saving
                 ? const SizedBox(
                     width: 18,
@@ -515,14 +530,15 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
                   title: Text(_uploading ? '上传图床中…' : '上传图床并复制直链'),
                 ),
               ),
-              const PopupMenuItem(
-                value: 'share',
-                child: ListTile(
-                  dense: true,
-                  leading: Icon(Icons.share_rounded),
-                  title: Text('系统分享'),
+              if (!GallerySaverService.isDesktop)
+                const PopupMenuItem(
+                  value: 'share',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.share_rounded),
+                    title: Text('系统分享'),
+                  ),
                 ),
-              ),
             ],
           ),
         ],

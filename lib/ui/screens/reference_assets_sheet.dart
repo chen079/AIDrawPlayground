@@ -383,7 +383,8 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
                                   [
                                     '${libAssets.length} 张',
                                     lib.defaultRole.shortLabelZh,
-                                    if (lib.syncToAlbum)
+                                    if (!GallerySaverService.isDesktop &&
+                                        lib.syncToAlbum)
                                       '同步相册「${lib.effectiveAlbumName}」',
                                   ].join(' · '),
                                   maxLines: 1,
@@ -422,7 +423,8 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
                                     Navigator.of(ctx).pop();
                                   }
                                   if (context.mounted) {
-                                    final syncTip = res.syncedToAlbumCount > 0
+                                    final syncTip = (!GallerySaverService.isDesktop &&
+                                            res.syncedToAlbumCount > 0)
                                         ? '，并同步 ${res.syncedToAlbumCount} 张到手机相册'
                                         : '';
                                     AppToast.success(
@@ -1267,21 +1269,22 @@ class _ReferenceAssetsSheetBodyState
                       value: autoSave,
                       onChanged: (v) => setState(() => autoSave = v),
                     ),
-                    SwitchListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text(
-                        '同步保存到手机相册',
-                        style: TextStyle(fontWeight: FontWeight.w600),
+                    if (!GallerySaverService.isDesktop)
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          '同步保存到手机相册',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          existing?.isFromAlbum == true
+                              ? '来自手机相册「$targetAlbumPreview」：开启后，存入本库的成图也会同步写入该手机相册。'
+                              : '开启后，存入本库的成图会同步保存到手机相册「$targetAlbumPreview」。',
+                        ),
+                        value: syncToAlbum,
+                        onChanged: (v) => setState(() => syncToAlbum = v),
                       ),
-                      subtitle: Text(
-                        existing?.isFromAlbum == true
-                            ? '来自手机相册「$targetAlbumPreview」：开启后，存入本库的成图也会同步写入该手机相册。'
-                            : '开启后，存入本库的成图会同步保存到手机相册「$targetAlbumPreview」。',
-                      ),
-                      value: syncToAlbum,
-                      onChanged: (v) => setState(() => syncToAlbum = v),
-                    ),
                     const SizedBox(height: 10),
                     Text(
                       '角色补充说明（可选）',
@@ -1742,7 +1745,8 @@ class _ReferenceAssetsSheetBodyState
                         '共 ${allItems.length} 张',
                         '参考 ${pinnedItems.length} 张',
                         if (lib.autoSaveGenerated) '自动存已开',
-                        if (lib.syncToAlbum) '同步相册',
+                        if (!GallerySaverService.isDesktop && lib.syncToAlbum)
+                          '同步相册',
                       ].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -2237,7 +2241,9 @@ class _ReferenceAssetsSheetBodyState
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '点击右上角「导入相册」可一次勾选整册或多个相册自动按相册名建库；也可直接从系统相册通过分享按钮批量导入。',
+                            GallerySaverService.isDesktop
+                                ? '点击右上角「导入文件夹」可选择本地图片文件夹（含子目录），自动按文件夹名分别建库。'
+                                : '点击右上角「导入相册」可一次勾选整册或多个相册自动按相册名建库；也可直接从系统相册通过分享按钮批量导入。',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
@@ -2330,14 +2336,17 @@ class _ReferenceAssetsSheetBodyState
                                         ),
                                       ),
                                     ),
-                                    if (lib.autoSaveGenerated || lib.syncToAlbum)
+                                    if (lib.autoSaveGenerated ||
+                                        (!GallerySaverService.isDesktop &&
+                                            lib.syncToAlbum))
                                       Positioned(
                                         top: 6,
                                         right: 6,
                                         child: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            if (lib.syncToAlbum)
+                                            if (!GallerySaverService.isDesktop &&
+                                                lib.syncToAlbum)
                                               Container(
                                                 padding:
                                                     const EdgeInsets.symmetric(

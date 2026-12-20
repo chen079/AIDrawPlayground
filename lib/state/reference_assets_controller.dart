@@ -501,12 +501,12 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     );
   }
 
-  /// 若资料库开启了「同步到相册」，将已落盘的图片写入对应手机相册（Pictures/<相册名>）
+  /// 若资料库开启了「同步到手机相册」，在移动端将已落盘的图片写入对应手机相册（Pictures/<相册名>）
   Future<bool> _syncImageToAlbumIfEnabled(
     AssetLibrary lib,
     String imageId,
   ) async {
-    if (!lib.syncToAlbum) return false;
+    if (!lib.syncToAlbum || GallerySaverService.isDesktop) return false;
     try {
       final path = await ref.read(imageStoreProvider).getFilePath(imageId);
       if (path == null || path.toLowerCase().endsWith('.svg')) return false;

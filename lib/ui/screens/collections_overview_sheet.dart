@@ -206,17 +206,22 @@ class _CollectionsOverviewContent extends ConsumerWidget {
         ),
         const Divider(height: 1),
         Expanded(
-          child: GridView.builder(
-            controller: scrollController,
-            padding: const EdgeInsets.all(14),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-              childAspectRatio: 0.86,
-            ),
-            itemCount: 1 + tasksState.collections.length,
-            itemBuilder: (context, idx) {
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final cols = constraints.maxWidth >= 720
+                  ? 4
+                  : (constraints.maxWidth >= 500 ? 3 : 2);
+              return GridView.builder(
+                controller: scrollController,
+                padding: const EdgeInsets.all(14),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cols,
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 10,
+                  childAspectRatio: 0.86,
+                ),
+                itemCount: 1 + tasksState.collections.length,
+                itemBuilder: (context, idx) {
               if (idx == 0) {
                 return _CollectionCoverCard(
                   title: '全部收藏',
@@ -248,6 +253,8 @@ class _CollectionsOverviewContent extends ConsumerWidget {
                 onRename: () => _renameCollection(context, ref, col),
                 onDelete: () => _deleteCollection(context, ref, col),
               );
+            },
+          );
             },
           ),
         ),
@@ -372,7 +379,12 @@ class _CollectionCoverCard extends StatelessWidget {
                       if (v == 'delete') onDelete?.call();
                     },
                     itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'save', child: Text('保存到相册')),
+                      PopupMenuItem(
+                        value: 'save',
+                        child: Text(
+                          GallerySaverService.isDesktop ? '保存到图片文件夹' : '保存到相册',
+                        ),
+                      ),
                       const PopupMenuItem(value: 'zip', child: Text('导出图片 ZIP')),
                       if (onRename != null)
                         const PopupMenuItem(value: 'rename', child: Text('重命名')),

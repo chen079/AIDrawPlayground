@@ -367,7 +367,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final release = await ref.read(appUpdateServiceProvider).checkForUpdate();
       if (!mounted) return;
       if (release == null) {
-        AppToast.success(context, '当前已是最新版本 (v1.6.0)');
+        AppToast.success(context, '当前已是最新版本 (v1.6.1)');
         return;
       }
       await showDialog(
@@ -941,7 +941,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 const SizedBox(height: 8),
               ],
-              if (!GallerySaverService.isDesktop)
+              if (!GallerySaverService.isDesktop) ...[
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('绘图时启用 Android 前台服务保活'),
@@ -949,16 +949,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   value: _enableKeepAlive,
                   onChanged: (v) => setState(() => _enableKeepAlive = v),
                 ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('绘图时保持屏幕常亮'),
+                  value: _keepScreenAwake,
+                  onChanged: (v) => setState(() => _keepScreenAwake = v),
+                ),
+              ],
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('绘图时保持屏幕常亮'),
-                value: _keepScreenAwake,
-                onChanged: (v) => setState(() => _keepScreenAwake = v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('后台任务汇总通知'),
-                subtitle: const Text('切到后台时仅用单条通知汇总进行中与已完成数量；在应用内不显示，进入应用自动清理'),
+                title: Text(
+                  GallerySaverService.isDesktop ? '后台任务完成桌面通知' : '后台任务汇总通知',
+                ),
+                subtitle: Text(
+                  GallerySaverService.isDesktop
+                      ? '最小化或切出窗口后，生成完成时发送系统桌面通知'
+                      : '切到后台时仅用单条通知汇总进行中与已完成数量；在应用内不显示，进入应用自动清理',
+                ),
                 value: _notificationsEnabled,
                 onChanged: (enabled) => setState(() => _notificationsEnabled = enabled),
               ),
@@ -1903,7 +1910,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.6.0 · Flutter Android & Windows AI 绘画客户端',
+                          'v1.6.1 · Flutter Android & Windows AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -1947,7 +1954,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.6.0',
+                  applicationVersion: '1.6.1',
                 ),
               ),
             ],
