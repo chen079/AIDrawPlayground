@@ -822,7 +822,11 @@ class _ReferenceAssetsSheetBody extends ConsumerStatefulWidget {
 
 class _ReferenceAssetsSheetBodyState
     extends ConsumerState<_ReferenceAssetsSheetBody> {
+  static double _lastLibrariesScrollOffset = 0.0;
+
   final ImagePicker _picker = ImagePicker();
+  late final ScrollController _librariesScrollCtrl;
+  final ScrollController _detailScrollCtrl = ScrollController();
   int _tab = 0; // 0 = 角色/风格资产库, 1 = 组合套组
   String? _openedLibraryId;
   bool _onlyPinnedInDetail = false;
@@ -832,11 +836,45 @@ class _ReferenceAssetsSheetBodyState
   @override
   void initState() {
     super.initState();
+    _librariesScrollCtrl = ScrollController(
+      initialScrollOffset: _lastLibrariesScrollOffset,
+    )..addListener(_onLibrariesScrolled);
     Future.microtask(() {
       if (!ref.read(referenceAssetsProvider).loaded) {
         ref.read(referenceAssetsProvider.notifier).load();
       }
     });
+  }
+
+  void _onLibrariesScrolled() {
+    if (_librariesScrollCtrl.hasClients) {
+      _lastLibrariesScrollOffset = _librariesScrollCtrl.offset;
+    }
+  }
+
+  void _openLibraryDetail(String libId) {
+    if (_detailScrollCtrl.hasClients) {
+      _detailScrollCtrl.jumpTo(0);
+    }
+    setState(() {
+      _openedLibraryId = libId;
+      _onlyPinnedInDetail = false;
+    });
+  }
+
+  void _closeLibraryDetail() {
+    setState(() {
+      _openedLibraryId = null;
+      _onlyPinnedInDetail = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    _librariesScrollCtrl.removeListener(_onLibrariesScrolled);
+    _librariesScrollCtrl.dispose();
+    _detailScrollCtrl.dispose();
+    super.dispose();
   }
 
   /// 整册相册导入（支持一次勾选一个或多个系统相册，自动按相册名称分库）
@@ -1652,12 +1690,9 @@ class _ReferenceAssetsSheetBodyState
           child: Row(
             children: [
               IconButton(
-                tooltip: '返回资产库列表',
+                tooltip: '返回资料库列表',
                 icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: () => setState(() {
-                  _openedLibraryId = null;
-                  _onlyPinnedInDetail = false;
-                }),
+                onPressed: _closeLibraryDetail,
               ),
               Expanded(
                 child: Column(
@@ -1779,7 +1814,7 @@ class _ReferenceAssetsSheetBodyState
                   ),
                 )
               : GridView.builder(
-                  controller: widget.scrollController,
+                  controller: _detailScrollCtrl,
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
@@ -2027,13 +2062,8 @@ class _ReferenceAssetsSheetBodyState
     final theme = Theme.of(context);
     final state = ref.watch(referenceAssetsProvider);
     final composerDrafts = ref.watch(composerProvider).inputImages;
-
-    if (_openedLibraryId != null) {
-      final opened = state.libraryById(_openedLibraryId!);
-      if (opened != null) {
-        return _buildLibraryDetail(context, state, opened);
-      }
-    }
+    final openedLib =
+        _openedLibraryId != null ? state.libraryById(_openedLibraryId!) : null;
 
     final filteredLibs = state.libraries.where((lib) {
       if (_search.trim().isEmpty) return true;
@@ -2043,7 +2073,7 @@ class _ReferenceAssetsSheetBodyState
           (lib.roleNote ?? '').toLowerCase().contains(q);
     }).toList();
 
-    return Column(
+    final listBody = Column(
       children: [
         Center(
           child: Container(
@@ -2194,7 +2224,7 @@ class _ReferenceAssetsSheetBodyState
                     ),
                   )
                 : GridView.builder(
-                    controller: widget.scrollController,
+                    controller: _librariesScrollCtrl,
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
@@ -2219,7 +2249,7 @@ class _ReferenceAssetsSheetBodyState
                       return Card(
                         clipBehavior: Clip.antiAlias,
                         child: InkWell(
-                          onTap: () => setState(() => _openedLibraryId = lib.id),
+                          onTap: () => _openLibraryDetail(lib.id),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
@@ -2564,6 +2594,25 @@ class _ReferenceAssetsSheetBodyState
           ),
         ],
       ],
+    );
+
+    return PopScope(
+      canPop: openedLib == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && openedLib != null) {
+          _closeLibraryDetail();
+        }
+      },
+      child: IndexedStack(
+        index: openedLib != null ? 1 : 0,
+        children: [
+          listBody,
+          if (openedLib != null)
+            _buildLibraryDetail(context, state, openedLib)
+          else
+            const SizedBox.shrink(),
+        ],
+      ),
     );
   }
 }
