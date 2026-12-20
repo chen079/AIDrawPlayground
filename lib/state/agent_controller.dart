@@ -83,6 +83,36 @@ class AgentNotifier extends Notifier<AgentState> {
     state = state.copyWith(activeConversationId: id);
   }
 
+  Future<void> renameConversation(String id, String nextTitle) async {
+    final trimmed = nextTitle.trim();
+    if (trimmed.isEmpty) return;
+    final target = state.conversations.where((c) => c.id == id).firstOrNull;
+    if (target == null) return;
+    await _saveConversation(
+      target.copyWith(
+        title: trimmed,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  /// 基于某条助手回复的前一条用户消息创建新分支并重新生成
+  Future<void> regenerateAssistantMessage(int assistantMessageIndex) async {
+    final conv = state.activeConversation;
+    if (conv == null ||
+        state.isRunning ||
+        assistantMessageIndex <= 0 ||
+        assistantMessageIndex >= conv.messages.length) {
+      return;
+    }
+    var userIdx = assistantMessageIndex - 1;
+    while (userIdx >= 0 && conv.messages[userIdx].role != AgentMessageRole.user) {
+      userIdx--;
+    }
+    if (userIdx < 0) return;
+    await editAndResendFromMessage(userIdx, conv.messages[userIdx].text);
+  }
+
   Future<void> deleteConversation(String id) async {
     await ref.read(localDatabaseProvider).deleteAgentConversation(id);
     await ref.read(cloudSyncServiceProvider).recordTombstone('conv', id);

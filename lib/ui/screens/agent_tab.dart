@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -28,12 +29,70 @@ class _AgentTabState extends ConsumerState<AgentTab> {
   final ScrollController _scrollCtrl = ScrollController();
   final ImagePicker _picker = ImagePicker();
   final List<InputImageDraft> _attachments = [];
+  bool _showScrollToBottom = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_onScrollChanged);
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients) return;
+    final distFromBottom =
+        _scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels;
+    final shouldShow = distFromBottom > 180;
+    if (shouldShow != _showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
+  }
+
+  void _scrollToBottom() {
+    if (!_scrollCtrl.hasClients) return;
+    _scrollCtrl.animateTo(
+      _scrollCtrl.position.maxScrollExtent + 120,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOut,
+    );
+  }
 
   @override
   void dispose() {
+    _scrollCtrl.removeListener(_onScrollChanged);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _renameConversationDialog(AgentConversation c) async {
+    final ctrl = TextEditingController(text: c.title);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名对话'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入新对话标题'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final next = ctrl.text.trim();
+    ctrl.dispose();
+    if (ok == true && next.isNotEmpty) {
+      await ref.read(agentProvider.notifier).renameConversation(c.id, next);
+      if (mounted) AppToast.success(context, '对话标题已更新');
+    }
   }
 
   Future<void> _pickAttachment() async {
@@ -101,23 +160,42 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                     leading: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
                     title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text('${c.messages.length} 条消息'),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                      onPressed: () async {
-                        final ok = await ConfirmDialog.show(
-                          ctx,
-                          title: '删除对话',
-                          content: '确定删除对话「${c.title}」及其全部记录吗？',
-                          confirmLabel: '删除',
-                          destructive: true,
-                        );
-                        if (!ok) return;
-                        await ref.read(agentProvider.notifier).deleteConversation(c.id);
-                        if (ctx.mounted) {
-                          AppToast.success(ctx, '已删除对话');
-                          Navigator.of(ctx).pop();
-                        }
-                      },
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: '重命名',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.drive_file_rename_outline_rounded,
+                              size: 18),
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            _renameConversationDialog(c);
+                          },
+                        ),
+                        IconButton(
+                          tooltip: '删除',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                          onPressed: () async {
+                            final ok = await ConfirmDialog.show(
+                              ctx,
+                              title: '删除对话',
+                              content: '确定删除对话「${c.title}」及其全部记录吗？',
+                              confirmLabel: '删除',
+                              destructive: true,
+                            );
+                            if (!ok) return;
+                            await ref
+                                .read(agentProvider.notifier)
+                                .deleteConversation(c.id);
+                            if (ctx.mounted) {
+                              AppToast.success(ctx, '已删除对话');
+                              Navigator.of(ctx).pop();
+                            }
+                          },
+                        ),
+                      ],
                     ),
                     onTap: () {
                       ref.read(agentProvider.notifier).selectConversation(c.id);
@@ -330,94 +408,170 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                     ),
                   ),
                 )
-              : ListView.builder(
-                  controller: _scrollCtrl,
-                  padding: const EdgeInsets.all(14),
-                  itemCount: conv.messages.length,
-                  itemBuilder: (_, idx) {
-                    final msg = conv.messages[idx];
-                    final isUser = msg.role == AgentMessageRole.user;
-                    return Align(
-                      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(vertical: 5),
-                        padding: const EdgeInsets.all(13),
-                        constraints: BoxConstraints(
-                          maxWidth: MediaQuery.of(context).size.width * 0.86,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isUser
-                              ? theme.colorScheme.surfaceContainerHighest
-                              : theme.cardColor,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: isUser
-                                ? theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35)
-                                : theme.dividerColor,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (msg.text.isNotEmpty)
-                              MarkdownBody(data: msg.text, selectable: true),
-                            if (isUser && !agentState.isRunning)
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton.icon(
-                                  style: TextButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    minimumSize: const Size(0, 26),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                  onPressed: () => _editAndBranchMessage(idx, msg.text),
-                                  icon: const Icon(Icons.call_split_rounded, size: 13),
-                                  label: const Text(
-                                    '编辑分支',
-                                    style: TextStyle(fontSize: 11),
-                                    maxLines: 1,
-                                    softWrap: false,
-                                  ),
-                                ),
+              : Stack(
+                  children: [
+                    ListView.builder(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.all(14),
+                      itemCount: conv.messages.length,
+                      itemBuilder: (_, idx) {
+                        final msg = conv.messages[idx];
+                        final isUser = msg.role == AgentMessageRole.user;
+                        return Align(
+                          alignment:
+                              isUser ? Alignment.centerRight : Alignment.centerLeft,
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(vertical: 5),
+                            padding: const EdgeInsets.all(13),
+                            constraints: BoxConstraints(
+                              maxWidth: MediaQuery.of(context).size.width * 0.86,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isUser
+                                  ? theme.colorScheme.surfaceContainerHighest
+                                  : theme.cardColor,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: isUser
+                                    ? theme.colorScheme.onSurfaceVariant
+                                        .withValues(alpha: 0.35)
+                                    : theme.dividerColor,
                               ),
-                            if (msg.isStreaming) ...[
-                              const SizedBox(height: 8),
-                              const LinearProgressIndicator(minHeight: 2),
-                            ],
-                            if (msg.imageIds.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  for (var i = 0; i < msg.imageIds.length; i++)
-                                    GestureDetector(
-                                      onTap: () => Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (_) => LightboxScreen(
-                                            imageIds: msg.imageIds,
-                                            initialIndex: i,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (msg.text.isNotEmpty)
+                                  MarkdownBody(data: msg.text, selectable: true),
+                                if (isUser && !agentState.isRunning)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                      style: TextButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        minimumSize: const Size(0, 26),
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      onPressed: () =>
+                                          _editAndBranchMessage(idx, msg.text),
+                                      icon: const Icon(Icons.call_split_rounded,
+                                          size: 13),
+                                      label: const Text(
+                                        '编辑分支',
+                                        style: TextStyle(fontSize: 11),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                    ),
+                                  ),
+                                if (!isUser && !msg.isStreaming)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (msg.text.isNotEmpty)
+                                          TextButton.icon(
+                                            style: TextButton.styleFrom(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 2,
+                                              ),
+                                              minimumSize: const Size(0, 26),
+                                              visualDensity: VisualDensity.compact,
+                                            ),
+                                            onPressed: () {
+                                              Clipboard.setData(
+                                                  ClipboardData(text: msg.text));
+                                              AppToast.success(context, '已复制回复',
+                                                  icon: Icons.copy_rounded);
+                                            },
+                                            icon: const Icon(Icons.copy_rounded,
+                                                size: 13),
+                                            label: const Text(
+                                              '复制',
+                                              style: TextStyle(fontSize: 11),
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                          ),
+                                        if (!agentState.isRunning)
+                                          TextButton.icon(
+                                            style: TextButton.styleFrom(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 2,
+                                              ),
+                                              minimumSize: const Size(0, 26),
+                                              visualDensity: VisualDensity.compact,
+                                            ),
+                                            onPressed: () => ref
+                                                .read(agentProvider.notifier)
+                                                .regenerateAssistantMessage(idx),
+                                            icon: const Icon(Icons.refresh_rounded,
+                                                size: 13),
+                                            label: const Text(
+                                              '重新生成',
+                                              style: TextStyle(fontSize: 11),
+                                              maxLines: 1,
+                                              softWrap: false,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                if (msg.isStreaming) ...[
+                                  const SizedBox(height: 8),
+                                  const LinearProgressIndicator(minHeight: 2),
+                                ],
+                                if (msg.imageIds.isNotEmpty) ...[
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      for (var i = 0; i < msg.imageIds.length; i++)
+                                        GestureDetector(
+                                          onTap: () => Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) => LightboxScreen(
+                                                imageIds: msg.imageIds,
+                                                initialIndex: i,
+                                              ),
+                                            ),
+                                          ),
+                                          child: StoredImageView(
+                                            imageId: msg.imageIds[i],
+                                            width: 185,
+                                            height: 185,
+                                            borderRadius:
+                                                BorderRadius.circular(14),
                                           ),
                                         ),
-                                      ),
-                                      child: StoredImageView(
-                                        imageId: msg.imageIds[i],
-                                        width: 185,
-                                        height: 185,
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
-                                    ),
+                                    ],
+                                  ),
                                 ],
-                              ),
-                            ],
-                          ],
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    if (_showScrollToBottom)
+                      Positioned(
+                        right: 14,
+                        bottom: 12,
+                        child: FloatingActionButton.small(
+                          heroTag: 'agent_scroll_bottom',
+                          tooltip: '回到底部',
+                          onPressed: _scrollToBottom,
+                          child: const Icon(Icons.arrow_downward_rounded, size: 18),
                         ),
                       ),
-                    );
-                  },
+                  ],
                 ),
         ),
 

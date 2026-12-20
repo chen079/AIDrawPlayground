@@ -18,6 +18,7 @@ import '../widgets/composer_sheet.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/task_card.dart';
 import 'agent_tab.dart';
+import 'collections_overview_sheet.dart';
 import 'lightbox_screen.dart';
 import 'settings_screen.dart';
 import 'task_detail_sheet.dart';
@@ -782,6 +783,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       ),
                     ],
                     if (!privacy.enabled) ...[
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        avatar: const Icon(Icons.grid_view_rounded, size: 15),
+                        label: Text(
+                          str.isEnglish ? 'Folders' : '封面管理',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => CollectionsOverviewSheet.show(
+                          context,
+                          onSelectFilterMode: (mode) =>
+                              ref.read(tasksProvider.notifier).setFilterMode(mode),
+                          onCreateCollection: _createCollectionDialog,
+                        ),
+                      ),
                       const SizedBox(width: 6),
                       ActionChip(
                         avatar: const Icon(Icons.create_new_folder_outlined, size: 15),

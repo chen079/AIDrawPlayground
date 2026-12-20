@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../domain/image_utils.dart';
 import '../../models/task_models.dart';
+import '../../services/image_clipboard_service.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
 
@@ -145,6 +146,17 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
     }
   }
 
+  Future<void> _copyCurrentToClipboard() async {
+    final path = await ref.read(imageStoreProvider).getFilePath(_currentImageId);
+    final ok = path != null && await ImageClipboardService.copyImageFile(path);
+    if (!mounted) return;
+    if (ok) {
+      AppToast.success(context, '图片已复制到剪贴板', icon: Icons.copy_rounded);
+    } else {
+      AppToast.info(context, '当前平台暂不支持直接复制图片到剪贴板');
+    }
+  }
+
   Future<void> _useAsReference() async {
     final bytes = await ref.read(imageStoreProvider).readBytes(_currentImageId);
     if (bytes == null) return;
@@ -181,6 +193,11 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
           style: const TextStyle(color: Colors.white, fontSize: 16),
         ),
         actions: [
+          IconButton(
+            onPressed: _copyCurrentToClipboard,
+            tooltip: '复制图片到剪贴板',
+            icon: const Icon(Icons.copy_rounded, size: 20),
+          ),
           IconButton(
             onPressed: _uploading ? null : _uploadToImageHost,
             tooltip: '上传图床复制直链',

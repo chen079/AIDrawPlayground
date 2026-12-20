@@ -11,8 +11,10 @@ import 'package:ai_draw_playground/models/app_settings.dart';
 import 'package:ai_draw_playground/models/task_models.dart';
 import 'package:ai_draw_playground/providers_api/openai_provider.dart';
 import 'package:ai_draw_playground/state/services_provider.dart';
+import 'package:ai_draw_playground/ui/screens/collections_overview_sheet.dart';
 import 'package:ai_draw_playground/ui/screens/home_screen.dart';
 import 'package:ai_draw_playground/ui/screens/settings_screen.dart';
+import 'package:ai_draw_playground/ui/screens/sketch_board_screen.dart';
 
 void main() {
   group('ModelSupport', () {
@@ -316,6 +318,49 @@ void main() {
       expect(find.textContaining('隐私模式已开启'), findsOneWidget);
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('SketchBoardScreen exposes shapes, text, eraser, redo, and zoom tools',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: SketchBoardScreen()),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('画笔'), findsOneWidget);
+      expect(find.text('橡皮'), findsOneWidget);
+      expect(find.text('直线'), findsOneWidget);
+      expect(find.text('箭头'), findsOneWidget);
+      expect(find.byIcon(Icons.redo_rounded), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('CollectionsOverviewSheet renders cover grid cleanly on 360px',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: CollectionsOverviewSheet(
+                onSelectFilterMode: (_) {},
+                onCreateCollection: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('全部收藏'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
