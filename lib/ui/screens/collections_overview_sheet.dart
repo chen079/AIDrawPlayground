@@ -297,6 +297,7 @@ class _CollectionCoverCard extends StatelessWidget {
                         ? StoredImageView(
                             imageId: coverIds.first,
                             fit: BoxFit.cover,
+                            memCacheWidth: 320,
                           )
                         : GridView.builder(
                             physics: const NeverScrollableScrollPhysics(),
@@ -312,6 +313,7 @@ class _CollectionCoverCard extends StatelessWidget {
                                 ? StoredImageView(
                                     imageId: coverIds[i],
                                     fit: BoxFit.cover,
+                                    memCacheWidth: 180,
                                   )
                                 : Container(
                                     color:

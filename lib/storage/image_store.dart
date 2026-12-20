@@ -10,8 +10,36 @@ class ImageStore {
   Directory? _dir;
   final Directory? customDir;
   final Map<String, String> _pathCache = {};
+  Set<String>? _knownIds;
 
   ImageStore({this.customDir});
+
+  /// 启动时预热目录与已知图片索引，使后续列表渲染可 O(1) 同步命中路径、避免滚动期 FutureBuilder 与磁盘 stat 抖动
+  Future<void> warmup() async {
+    final dir = await imagesDir;
+    final ids = <String>{};
+    await for (final entity in dir.list()) {
+      if (entity is File) {
+        final name = p.basename(entity.path);
+        ids.add(name);
+        _pathCache[name] = entity.path;
+      }
+    }
+    _knownIds = ids;
+  }
+
+  /// 同步 O(1) 查询已缓存或已预热的图片绝对路径（零磁盘 I/O，用于高速滚动列表直接渲染）
+  String? getFilePathSync(String imageId) {
+    final cached = _pathCache[imageId];
+    if (cached != null) return cached;
+    final baseDir = _dir ?? customDir;
+    if (baseDir != null && _knownIds != null && _knownIds!.contains(imageId)) {
+      final path = p.join(baseDir.path, imageId);
+      _pathCache[imageId] = path;
+      return path;
+    }
+    return null;
+  }
 
   Future<Directory> get imagesDir async {
     if (_dir != null) return _dir!;
@@ -37,16 +65,18 @@ class ImageStore {
       await file.writeAsBytes(bytes, flush: true);
     }
     _pathCache[id] = filePath;
+    _knownIds?.add(id);
     return id;
   }
 
   Future<String?> getFilePath(String imageId) async {
     final cached = _pathCache[imageId];
-    if (cached != null && await File(cached).exists()) return cached;
+    if (cached != null) return cached;
     final dir = await imagesDir;
     final filePath = p.join(dir.path, imageId);
     if (await File(filePath).exists()) {
       _pathCache[imageId] = filePath;
+      _knownIds?.add(imageId);
       return filePath;
     }
     return null;
@@ -88,6 +118,7 @@ class ImageStore {
         } catch (_) {}
       }
       _pathCache.remove(id);
+      _knownIds?.remove(id);
     }
   }
 
@@ -101,6 +132,7 @@ class ImageStore {
       await file.writeAsBytes(bytes, flush: true);
     }
     _pathCache[safeName] = filePath;
+    _knownIds?.add(safeName);
   }
 
   Future<Set<String>> listImageIds() async {
@@ -144,5 +176,6 @@ class ImageStore {
       }
     }
     _pathCache.clear();
+    _knownIds?.clear();
   }
 }

@@ -105,8 +105,9 @@ class _TaskCardState extends ConsumerState<TaskCard> {
     final isRunning = task.status == TaskStatus.running;
     final isError = task.status == TaskStatus.error;
 
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+    return RepaintBoundary(
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       decoration: BoxDecoration(
         color: theme.cardColor,
         borderRadius: BorderRadius.circular(16),
@@ -144,6 +145,7 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                         StoredImageView(
                           imageId: primaryId,
                           fit: BoxFit.cover,
+                          memCacheWidth: 320,
                           borderRadius: BorderRadius.circular(12),
                         )
                       else
@@ -457,6 +459,7 @@ class _TaskCardState extends ConsumerState<TaskCard> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

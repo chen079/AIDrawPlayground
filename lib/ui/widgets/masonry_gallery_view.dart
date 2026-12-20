@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 
 import '../../models/task_models.dart';
 import '../../state/tasks_controller.dart';
@@ -19,7 +20,8 @@ class MasonryImageEntry {
   });
 }
 
-/// 纯图瀑布流视图（自适应 2 列/3 列交错排布，按真实宽高比平衡列高，支持点击大图浏览与长按快捷操作）
+/// 纯图瀑布流视图（基于成熟库 `flutter_staggered_grid_view` 的 Sliver 虚拟化 `MasonryGridView.count` 实现，
+/// 仅构建可视区附近图片并配合 `memCacheWidth` 降采样解码，数百张成图快速滑动依然丝滑）
 class MasonryGalleryView extends StatelessWidget {
   final List<TaskRecord> tasks;
   final GalleryFilter filter;
@@ -107,48 +109,25 @@ class MasonryGalleryView extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final colCount = constraints.maxWidth >= 600 ? 3 : 2;
-        final columns = List.generate(colCount, (_) => <(MasonryImageEntry, int)>[]);
-        final colHeights = List<double>.filled(colCount, 0.0);
-
-        for (var i = 0; i < entries.length; i++) {
-          final e = entries[i];
-          var shortest = 0;
-          for (var c = 1; c < colCount; c++) {
-            if (colHeights[c] < colHeights[shortest]) {
-              shortest = c;
-            }
-          }
-          columns[shortest].add((e, i));
-          colHeights[shortest] += 1.0 / e.aspectRatio;
-        }
-
-        return SingleChildScrollView(
+        return MasonryGridView.count(
+          crossAxisCount: colCount,
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          cacheExtent: 720,
+          addAutomaticKeepAlives: false,
           padding: const EdgeInsets.fromLTRB(10, 2, 10, 14),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var c = 0; c < colCount; c++) ...[
-                if (c > 0) const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    children: [
-                      for (final pair in columns[c])
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _MasonryTile(
-                            entry: pair.$1,
-                            selectionMode: selectionMode,
-                            selected: selectedTaskIds.contains(pair.$1.task.id),
-                            onTap: () => onTapImage(pair.$1, entries, pair.$2),
-                            onLongPress: () => onLongPressImage(pair.$1),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
+          itemCount: entries.length,
+          itemBuilder: (_, idx) {
+            final entry = entries[idx];
+            return _MasonryTile(
+              key: ValueKey('${entry.task.id}:${entry.imageId}'),
+              entry: entry,
+              selectionMode: selectionMode,
+              selected: selectedTaskIds.contains(entry.task.id),
+              onTap: () => onTapImage(entry, entries, idx),
+              onLongPress: () => onLongPressImage(entry),
+            );
+          },
         );
       },
     );
@@ -163,6 +142,7 @@ class _MasonryTile extends StatelessWidget {
   final VoidCallback onLongPress;
 
   const _MasonryTile({
+    super.key,
     required this.entry,
     required this.selectionMode,
     required this.selected,
@@ -181,8 +161,7 @@ class _MasonryTile extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         onLongPress: onLongPress,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+        child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
@@ -199,6 +178,7 @@ class _MasonryTile extends StatelessWidget {
                 StoredImageView(
                   imageId: entry.imageId,
                   fit: BoxFit.cover,
+                  memCacheWidth: 420,
                 ),
                 if (isRunning)
                   Positioned(

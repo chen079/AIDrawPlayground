@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -217,6 +218,7 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
                                   child: StoredImageView(
                                     imageId: imgId,
                                     fit: BoxFit.cover,
+                                    memCacheWidth: 160,
                                   ),
                                 ),
                                 Positioned(
@@ -307,6 +309,7 @@ class ReferenceAssetsSheet extends ConsumerStatefulWidget {
                                         ? StoredImageView(
                                             imageId: coverId,
                                             fit: BoxFit.cover,
+                                            memCacheWidth: 120,
                                           )
                                         : Container(
                                             color: theme.colorScheme
@@ -1598,7 +1601,10 @@ class _ReferenceAssetsSheetBodyState
                           width: 36,
                           height: 36,
                           child: StoredImageView(
-                              imageId: a.imageId, fit: BoxFit.cover),
+                            imageId: a.imageId,
+                            fit: BoxFit.cover,
+                            memCacheWidth: 100,
+                          ),
                         ),
                       ),
                       title: Text(
@@ -1815,6 +1821,8 @@ class _ReferenceAssetsSheetBodyState
                 )
               : GridView.builder(
                   controller: _detailScrollCtrl,
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(640),
+                  addAutomaticKeepAlives: false,
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
@@ -1826,30 +1834,31 @@ class _ReferenceAssetsSheetBodyState
                   itemBuilder: (_, idx) {
                     final asset = visibleItems[idx];
                     final selected = asset.selectedAsReference;
-                    return GestureDetector(
-                      onTap: () => ref
-                          .read(referenceAssetsProvider.notifier)
-                          .toggleSelectedAsReference(asset.id),
-                      onLongPress: () => _showAssetContextMenu(asset),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 120),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: selected
-                                ? theme.colorScheme.primary
-                                : theme.dividerColor,
-                            width: selected ? 2.2 : 1,
-                          ),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            StoredImageView(
-                              imageId: asset.imageId,
-                              fit: BoxFit.cover,
+                    return RepaintBoundary(
+                      child: GestureDetector(
+                        onTap: () => ref
+                            .read(referenceAssetsProvider.notifier)
+                            .toggleSelectedAsReference(asset.id),
+                        onLongPress: () => _showAssetContextMenu(asset),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected
+                                  ? theme.colorScheme.primary
+                                  : theme.dividerColor,
+                              width: selected ? 2.2 : 1,
                             ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              StoredImageView(
+                                imageId: asset.imageId,
+                                fit: BoxFit.cover,
+                                memCacheWidth: 260,
+                              ),
                             // 右上角参考勾选角标
                             Positioned(
                               top: 5,
@@ -1921,7 +1930,8 @@ class _ReferenceAssetsSheetBodyState
                                 ],
                               ),
                             ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     );
@@ -2061,7 +2071,9 @@ class _ReferenceAssetsSheetBodyState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final state = ref.watch(referenceAssetsProvider);
-    final composerDrafts = ref.watch(composerProvider).inputImages;
+    final composerDrafts = _tab == 1
+        ? ref.watch(composerProvider.select((c) => c.inputImages))
+        : const <InputImageDraft>[];
     final openedLib =
         _openedLibraryId != null ? state.libraryById(_openedLibraryId!) : null;
 
@@ -2225,6 +2237,8 @@ class _ReferenceAssetsSheetBodyState
                   )
                 : GridView.builder(
                     controller: _librariesScrollCtrl,
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(720),
+                    addAutomaticKeepAlives: false,
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
@@ -2237,18 +2251,13 @@ class _ReferenceAssetsSheetBodyState
                     itemBuilder: (_, idx) {
                       final lib = filteredLibs[idx];
                       final all = state.assetsInLibrary(lib.id);
-                      final pinned =
-                          all.where((a) => a.selectedAsReference).toList();
-                      final coverIds = [
-                        ...pinned.map((e) => e.imageId),
-                        ...all
-                            .where((e) => !e.selectedAsReference)
-                            .map((e) => e.imageId),
-                      ].take(4).toList();
+                      final pinned = state.selectedReferencesInLibrary(lib.id);
+                      final coverIds = state.coverImageIdsForLibrary(lib.id);
 
-                      return Card(
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
+                      return RepaintBoundary(
+                        child: Card(
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
                           onTap: () => _openLibraryDetail(lib.id),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2424,6 +2433,7 @@ class _ReferenceAssetsSheetBodyState
                             ],
                           ),
                         ),
+                        ),
                       );
                     },
                   ),
@@ -2549,6 +2559,7 @@ class _ReferenceAssetsSheetBodyState
                                           child: StoredImageView(
                                             imageId: a.imageId,
                                             fit: BoxFit.cover,
+                                            memCacheWidth: 140,
                                           ),
                                         ),
                                       );
@@ -2727,14 +2738,30 @@ class _LibraryCoverMosaic extends StatelessWidget {
       );
     }
     if (imageIds.length == 1) {
-      return StoredImageView(imageId: imageIds.first, fit: BoxFit.cover);
+      return StoredImageView(
+        imageId: imageIds.first,
+        fit: BoxFit.cover,
+        memCacheWidth: 320,
+      );
     }
     if (imageIds.length == 2) {
       return Row(
         children: [
-          Expanded(child: StoredImageView(imageId: imageIds[0], fit: BoxFit.cover)),
+          Expanded(
+            child: StoredImageView(
+              imageId: imageIds[0],
+              fit: BoxFit.cover,
+              memCacheWidth: 180,
+            ),
+          ),
           const SizedBox(width: 1.5),
-          Expanded(child: StoredImageView(imageId: imageIds[1], fit: BoxFit.cover)),
+          Expanded(
+            child: StoredImageView(
+              imageId: imageIds[1],
+              fit: BoxFit.cover,
+              memCacheWidth: 180,
+            ),
+          ),
         ],
       );
     }
@@ -2743,9 +2770,21 @@ class _LibraryCoverMosaic extends StatelessWidget {
         Expanded(
           child: Row(
             children: [
-              Expanded(child: StoredImageView(imageId: imageIds[0], fit: BoxFit.cover)),
+              Expanded(
+                child: StoredImageView(
+                  imageId: imageIds[0],
+                  fit: BoxFit.cover,
+                  memCacheWidth: 180,
+                ),
+              ),
               const SizedBox(width: 1.5),
-              Expanded(child: StoredImageView(imageId: imageIds[1], fit: BoxFit.cover)),
+              Expanded(
+                child: StoredImageView(
+                  imageId: imageIds[1],
+                  fit: BoxFit.cover,
+                  memCacheWidth: 180,
+                ),
+              ),
             ],
           ),
         ),
@@ -2753,10 +2792,22 @@ class _LibraryCoverMosaic extends StatelessWidget {
         Expanded(
           child: Row(
             children: [
-              Expanded(child: StoredImageView(imageId: imageIds[2], fit: BoxFit.cover)),
+              Expanded(
+                child: StoredImageView(
+                  imageId: imageIds[2],
+                  fit: BoxFit.cover,
+                  memCacheWidth: 180,
+                ),
+              ),
               if (imageIds.length >= 4) ...[
                 const SizedBox(width: 1.5),
-                Expanded(child: StoredImageView(imageId: imageIds[3], fit: BoxFit.cover)),
+                Expanded(
+                  child: StoredImageView(
+                    imageId: imageIds[3],
+                    fit: BoxFit.cover,
+                    memCacheWidth: 180,
+                  ),
+                ),
               ],
             ],
           ),

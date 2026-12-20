@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
@@ -63,6 +64,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       launchTaskId = notifService.consumeLaunchTaskId();
       await notifService.clearDeliveredNotifications();
       await ref.read(keepAliveServiceProvider).init();
+      await ref.read(imageStoreProvider).warmup();
       await ref.read(settingsProvider.notifier).load();
       await ref.read(composerProvider.notifier).loadPersistedDraft();
       await ref.read(referenceAssetsProvider.notifier).load();
@@ -286,6 +288,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     try {
       final cfg = ref.read(settingsProvider).cloudSync;
       final summary = await ref.read(cloudSyncServiceProvider).syncNow(cfg);
+      await ref.read(imageStoreProvider).warmup();
       await ref.read(settingsProvider.notifier).load();
       await ref.read(tasksProvider.notifier).loadAndRecover();
       await ref.read(agentProvider.notifier).load();
@@ -1244,6 +1247,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                 _showMasonryImageActions(entry, visibleTasks),
                           )
                         : ListView.builder(
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(640),
+                        addAutomaticKeepAlives: false,
                         padding: const EdgeInsets.only(bottom: 12),
                         itemCount: visibleTasks.length,
                         itemBuilder: (_, idx) {
@@ -1298,8 +1303,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                 .read(tasksProvider.notifier)
                                 .toggleFavorite(task.id),
                             savedToLibrary: assetsState
-                                .libraryIdsContainingAnyImage(task.outputImageIds)
-                                .isNotEmpty,
+                                .hasAnyImageInLibraries(task.outputImageIds),
                             onSaveToLibrary: task.outputImageIds.isNotEmpty
                                 ? () => ReferenceAssetsSheet
                                     .showSaveTaskToLibrariesSheet(

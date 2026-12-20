@@ -18,7 +18,7 @@ class AppReleaseInfo {
 
 /// 应用内 GitHub Releases 新版本检查服务
 class AppUpdateService {
-  static const String currentVersion = '1.5.3';
+  static const String currentVersion = '1.5.4';
   static const String repoOwner = 'chen079';
   static const String repoName = 'AIDrawPlayground';
 

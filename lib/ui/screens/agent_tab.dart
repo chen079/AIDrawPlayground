@@ -547,6 +547,7 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                                             imageId: msg.imageIds[i],
                                             width: 185,
                                             height: 185,
+                                            memCacheWidth: 420,
                                             borderRadius:
                                                 BorderRadius.circular(14),
                                           ),

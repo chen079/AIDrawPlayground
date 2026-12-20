@@ -403,6 +403,8 @@ class _TaskDetailContent extends ConsumerWidget {
                     StoredImageView(
                       imageId: imgId,
                       fit: BoxFit.cover,
+                      memCacheWidth: task.outputImageIds.length == 1 ? 880 : 440,
+                      filterQuality: FilterQuality.medium,
                       borderRadius: BorderRadius.circular(14),
                     ),
                     if (dims != null)

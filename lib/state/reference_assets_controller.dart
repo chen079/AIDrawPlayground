@@ -31,21 +31,78 @@ class ReferenceAssetsState {
   final List<ReferenceAssetPack> packs;
   final bool loaded;
 
-  const ReferenceAssetsState({
+  // 惰性 O(1) 内存索引：避免 50+ 人设库 × 上千张资产在高速滚动时反复 O(N) 线性过滤
+  Map<String, AssetLibrary>? _libraryByIdCache;
+  Map<String, ReferenceAssetItem>? _assetByIdCache;
+  Map<String, List<ReferenceAssetItem>>? _assetsByLibraryCache;
+  Map<String, List<ReferenceAssetItem>>? _selectedByLibraryCache;
+  Map<String, List<String>>? _coverImageIdsByLibraryCache;
+  Map<String, Set<String>>? _libraryIdsByImageIdCache;
+  Set<String>? _referencedImageIdsCache;
+
+  ReferenceAssetsState({
     this.libraries = const [],
     this.assets = const [],
     this.packs = const [],
     this.loaded = false,
   });
 
-  Set<String> get referencedImageIds => assets.map((a) => a.imageId).toSet();
+  void _ensureAssetIndexes() {
+    if (_assetsByLibraryCache != null) return;
+    final byLib = <String, List<ReferenceAssetItem>>{};
+    final selByLib = <String, List<ReferenceAssetItem>>{};
+    final byAssetId = <String, ReferenceAssetItem>{};
+    final libIdsByImg = <String, Set<String>>{};
+    final refImgIds = <String>{};
 
-  AssetLibrary? libraryById(String id) {
-    for (final lib in libraries) {
-      if (lib.id == id) return lib;
+    for (final a in assets) {
+      byAssetId[a.id] = a;
+      refImgIds.add(a.imageId);
+      byLib.putIfAbsent(a.libraryId, () => []).add(a);
+      if (a.selectedAsReference) {
+        selByLib.putIfAbsent(a.libraryId, () => []).add(a);
+      }
+      libIdsByImg.putIfAbsent(a.imageId, () => <String>{}).add(a.libraryId);
     }
-    return null;
+
+    final covers = <String, List<String>>{};
+    for (final entry in byLib.entries) {
+      final pinned = selByLib[entry.key] ?? const <ReferenceAssetItem>[];
+      final out = <String>[];
+      for (final a in pinned) {
+        out.add(a.imageId);
+        if (out.length == 4) break;
+      }
+      if (out.length < 4) {
+        for (final a in entry.value) {
+          if (a.selectedAsReference) continue;
+          out.add(a.imageId);
+          if (out.length == 4) break;
+        }
+      }
+      covers[entry.key] = out;
+    }
+
+    _assetsByLibraryCache = byLib;
+    _selectedByLibraryCache = selByLib;
+    _assetByIdCache = byAssetId;
+    _libraryIdsByImageIdCache = libIdsByImg;
+    _referencedImageIdsCache = refImgIds;
+    _coverImageIdsByLibraryCache = covers;
   }
+
+  Map<String, AssetLibrary> get _libraryByIdMap {
+    return _libraryByIdCache ??= {
+      for (final lib in libraries) lib.id: lib,
+    };
+  }
+
+  Set<String> get referencedImageIds {
+    _ensureAssetIndexes();
+    return _referencedImageIdsCache!;
+  }
+
+  AssetLibrary? libraryById(String id) => _libraryByIdMap[id];
 
   AssetLibrary? libraryByName(String name) {
     final target = name.trim().toLowerCase();
@@ -56,19 +113,25 @@ class ReferenceAssetsState {
   }
 
   ReferenceAssetItem? assetById(String id) {
-    for (final a in assets) {
-      if (a.id == id) return a;
-    }
-    return null;
+    _ensureAssetIndexes();
+    return _assetByIdCache![id];
   }
 
-  List<ReferenceAssetItem> assetsInLibrary(String libraryId) =>
-      assets.where((a) => a.libraryId == libraryId).toList();
+  List<ReferenceAssetItem> assetsInLibrary(String libraryId) {
+    _ensureAssetIndexes();
+    return _assetsByLibraryCache![libraryId] ?? const [];
+  }
 
-  List<ReferenceAssetItem> selectedReferencesInLibrary(String libraryId) =>
-      assets
-          .where((a) => a.libraryId == libraryId && a.selectedAsReference)
-          .toList();
+  List<ReferenceAssetItem> selectedReferencesInLibrary(String libraryId) {
+    _ensureAssetIndexes();
+    return _selectedByLibraryCache![libraryId] ?? const [];
+  }
+
+  /// O(1) 获取资料库封面拼接图 ID（最多 4 张，已勾选参考图优先）
+  List<String> coverImageIdsForLibrary(String libraryId) {
+    _ensureAssetIndexes();
+    return _coverImageIdsByLibraryCache![libraryId] ?? const [];
+  }
 
   /// 计算按规则应自动存入的目标资料库 ID：
   /// 1. 仅 1 个资料库且勾选自动存入 -> 自动存入该库
@@ -87,14 +150,26 @@ class ReferenceAssetsState {
     return autoEnabled.length == 1 ? autoEnabled : const [];
   }
 
-  /// 检查任务成图已归档在哪些资料库中
+  /// O(1) 检查任务成图已归档在哪些资料库中
   Set<String> libraryIdsContainingAnyImage(Iterable<String> imageIds) {
-    final idSet = imageIds.toSet();
-    if (idSet.isEmpty) return const {};
-    return {
-      for (final a in assets)
-        if (idSet.contains(a.imageId)) a.libraryId,
-    };
+    _ensureAssetIndexes();
+    final map = _libraryIdsByImageIdCache!;
+    final result = <String>{};
+    for (final id in imageIds) {
+      final libs = map[id];
+      if (libs != null) result.addAll(libs);
+    }
+    return result;
+  }
+
+  /// O(1) 快速判断任务是否有任意成图已归档在资料库中
+  bool hasAnyImageInLibraries(Iterable<String> imageIds) {
+    _ensureAssetIndexes();
+    final map = _libraryIdsByImageIdCache!;
+    for (final id in imageIds) {
+      if (map.containsKey(id)) return true;
+    }
+    return false;
   }
 
   ReferenceAssetsState copyWith({
@@ -120,7 +195,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
   static const String _packsKvKey = 'reference_asset_packs_v1';
 
   @override
-  ReferenceAssetsState build() => const ReferenceAssetsState();
+  ReferenceAssetsState build() => ReferenceAssetsState();
 
   Future<void> load() async {
     final db = ref.read(localDatabaseProvider);

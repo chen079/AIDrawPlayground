@@ -8,6 +8,10 @@ import 'ui/theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // 调优图片内存缓存：配合缩略图按需降采样解码（memCacheWidth），可常驻数百张高清小图，快速滑动零掉帧
+  final imgCache = PaintingBinding.instance.imageCache;
+  imgCache.maximumSize = 500;
+  imgCache.maximumSizeBytes = 180 << 20; // 180 MB
   runApp(const ProviderScope(child: AiDrawPlaygroundApp()));
 }
 

@@ -60,7 +60,7 @@
 | Android 前台服务保活 | [`flutter_foreground_task`](https://pub.dev/packages/flutter_foreground_task) + 原生 Kotlin WakeLock / WifiLock |
 | 本地通知（支持大图预览） | [`flutter_local_notifications`](https://pub.dev/packages/flutter_local_notifications) + [`permission_handler`](https://pub.dev/packages/permission_handler) |
 | 本地数据库与存储 | [`sqflite`](https://pub.dev/packages/sqflite), [`sqflite_common_ffi`](https://pub.dev/packages/sqflite_common_ffi), [`path_provider`](https://pub.dev/packages/path_provider), [`crypto`](https://pub.dev/packages/crypto) |
-| 相册读写 / 分享 / 预览 | [`image_picker`](https://pub.dev/packages/image_picker), [`gal`](https://pub.dev/packages/gal), [`photo_view`](https://pub.dev/packages/photo_view), [`share_plus`](https://pub.dev/packages/share_plus) |
+| 相册读写 / 分享 / 预览 / 瀑布流 | [`image_picker`](https://pub.dev/packages/image_picker), [`gal`](https://pub.dev/packages/gal), [`photo_view`](https://pub.dev/packages/photo_view), [`share_plus`](https://pub.dev/packages/share_plus), [`flutter_staggered_grid_view`](https://pub.dev/packages/flutter_staggered_grid_view) |
 | 图像处理与渲染 | [`image`](https://pub.dev/packages/image), [`flutter_svg`](https://pub.dev/packages/flutter_svg), [`flutter_markdown_plus`](https://pub.dev/packages/flutter_markdown_plus) |
 | 备份与屏幕常亮 | [`archive`](https://pub.dev/packages/archive), [`file_picker`](https://pub.dev/packages/file_picker), [`wakelock_plus`](https://pub.dev/packages/wakelock_plus) |
 
