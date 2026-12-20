@@ -904,7 +904,7 @@ void main() {
 
   testWidgets('App renders main Gallery & Agent navigation shell', (tester) async {
     await tester.pumpWidget(const ProviderScope(child: AiDrawPlaygroundApp()));
-    expect(find.text('AI Draw Playground'), findsOneWidget);
+    expect(find.text('AI Draw Playground'), findsNothing);
     expect(find.text('画廊'), findsOneWidget);
     expect(find.text('Agent'), findsOneWidget);
   });

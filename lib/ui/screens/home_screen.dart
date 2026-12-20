@@ -488,28 +488,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   ),
                 )
               : Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.asset(
-                        'assets/icon/app_icon.png',
-                        width: 28,
-                        height: 28,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(
-                          width: 28,
-                          height: 28,
-                          color: theme.colorScheme.surfaceContainerHighest,
-                          child: const Icon(Icons.brush_rounded, size: 16),
+                    Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: theme.dividerColor.withValues(alpha: 0.7),
+                          width: 0.8,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 9),
-                    const Flexible(
-                      child: Text(
-                        'AI Draw Playground',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8.5),
+                        child: Image.asset(
+                          'assets/icon/app_icon.png',
+                          width: 32,
+                          height: 32,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Container(
+                            width: 32,
+                            height: 32,
+                            color: Colors.black,
+                            child: const Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 17,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                     if (runningCount > 0) ...[
