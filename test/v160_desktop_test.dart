@@ -1,10 +1,13 @@
 import 'dart:io';
 
+import 'package:ai_draw_playground/models/reference_asset.dart';
 import 'package:ai_draw_playground/services/app_update_service.dart';
 import 'package:ai_draw_playground/services/gallery_album_service.dart';
 import 'package:ai_draw_playground/services/gallery_saver_service.dart';
+import 'package:ai_draw_playground/state/reference_assets_controller.dart';
 import 'package:ai_draw_playground/state/services_provider.dart';
 import 'package:ai_draw_playground/storage/image_store.dart';
+import 'package:ai_draw_playground/storage/local_database.dart';
 import 'package:ai_draw_playground/ui/screens/home_screen.dart';
 import 'package:ai_draw_playground/ui/screens/lightbox_screen.dart';
 import 'package:ai_draw_playground/ui/screens/settings_screen.dart';
@@ -120,6 +123,95 @@ void main() {
         expect(byName['场景C']?.count, 1);
       } finally {
         root.deleteSync(recursive: true);
+      }
+    });
+
+    test('桌面端直连文件夹：零复制引用原路径、自动增量同步新增/删除、生成图直写目标文件夹且绝不误删原文件', () async {
+      SharedPreferences.setMockInitialValues({});
+      final tempRoot = Directory.systemTemp.createTempSync('aidraw_linked_lib_');
+      try {
+        final storeDir = Directory(p.join(tempRoot.path, 'app_images'))..createSync();
+        final userFolder = Directory(p.join(tempRoot.path, '角色_芙莉莲'))..createSync();
+
+        const tinyPng = <int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+          0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+          0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+          0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+          0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        final img1 = File(p.join(userFolder.path, 'ref1.png'))..writeAsBytesSync(tinyPng);
+        final img2 = File(p.join(userFolder.path, 'ref2.png'))..writeAsBytesSync(tinyPng);
+
+        final db = LocalDatabase(customPath: p.join(tempRoot.path, 'test.db'));
+        final store = ImageStore(customDir: storeDir);
+        final container = ProviderContainer(
+          overrides: [
+            localDatabaseProvider.overrideWithValue(db),
+            imageStoreProvider.overrideWithValue(store),
+          ],
+        );
+        addTearDown(() async {
+          container.dispose();
+          await db.close();
+        });
+
+        final albums = await GalleryAlbumService.scanDirectoriesAsAlbums([userFolder.path]);
+        final summary = await container
+            .read(referenceAssetsProvider.notifier)
+            .linkLocalFolderAlbums(albums, defaultRole: ReferenceImageRole.subject);
+
+        expect(summary.librariesAffected, 1);
+        expect(summary.addedCount, 2);
+        // 零复制：应用内 imagesDir 应为空
+        expect(storeDir.listSync(), isEmpty);
+
+        final lib = container.read(referenceAssetsProvider).libraries.first;
+        expect(lib.isLinkedFolder, isTrue);
+        expect(p.normalize(lib.linkedFolderPath!), p.normalize(userFolder.path));
+
+        final assets = container.read(referenceAssetsProvider).assetsInLibrary(lib.id);
+        expect(assets.length, 2);
+        expect(ImageStore.isLinkedFileId(assets.first.imageId), isTrue);
+        expect(store.getFilePathSync(assets.first.imageId), isNotNull);
+
+        // 安全保护：ImageStore.deleteIfUnreferenced 绝不删除用户电脑上的直连原文件
+        await store.deleteIfUnreferenced([assets.first.imageId], const {});
+        expect(img1.existsSync(), isTrue);
+        expect(img2.existsSync(), isTrue);
+
+        // 模拟用户在电脑文件夹内新增一张图并删除 ref2.png -> 同步后自动更新
+        File(p.join(userFolder.path, 'ref3.png')).writeAsBytesSync(tinyPng);
+        img2.deleteSync();
+        final syncRes = await container
+            .read(referenceAssetsProvider.notifier)
+            .syncLinkedLibrary(lib.id);
+        expect(syncRes.added, 1);
+        expect(syncRes.removed, 1);
+        expect(syncRes.missingFolder, isFalse);
+        expect(container.read(referenceAssetsProvider).assetsInLibrary(lib.id).length, 2);
+
+        // 将 AI 生成结果保存到直连资料库 -> 直接写入用户本地文件夹且支持已存入状态识别
+        final genId = await store.saveBytes(Uint8List.fromList(tinyPng), mimeType: 'image/png');
+        final saveRes = await container
+            .read(referenceAssetsProvider.notifier)
+            .saveGeneratedOutputsToLibraries(
+              libraryIds: [lib.id],
+              outputImageIds: [genId],
+              prompt: '芙莉莲施法',
+            );
+        expect(saveRes.savedCount, 1);
+        expect(
+          container.read(referenceAssetsProvider).hasAnyImageInLibraries([genId]),
+          isTrue,
+        );
+        // 目标用户文件夹现在应包含 ref1.png, ref3.png 与新写入的 aidraw_*.png 共 3 个文件
+        expect(userFolder.listSync().whereType<File>().length, 3);
+      } finally {
+        try {
+          tempRoot.deleteSync(recursive: true);
+        } catch (_) {}
       }
     });
 

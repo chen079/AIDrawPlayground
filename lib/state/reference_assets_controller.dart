@@ -2,13 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../domain/image_utils.dart';
 import '../models/reference_asset.dart';
 import '../models/task_models.dart';
+import '../services/gallery_album_service.dart';
 import '../services/gallery_saver_service.dart';
 import '../services/share_intent_service.dart';
+import '../storage/image_store.dart';
 import 'services_provider.dart';
 
 class AlbumImportSummary {
@@ -63,6 +66,9 @@ class ReferenceAssetsState {
         selByLib.putIfAbsent(a.libraryId, () => []).add(a);
       }
       libIdsByImg.putIfAbsent(a.imageId, () => <String>{}).add(a.libraryId);
+      if (a.contentHash != null && a.contentHash!.isNotEmpty) {
+        libIdsByImg.putIfAbsent(a.contentHash!, () => <String>{}).add(a.libraryId);
+      }
     }
 
     final covers = <String, List<String>>{};
@@ -360,6 +366,275 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     await _persist();
   }
 
+  static String _pathKey(String path) {
+    final norm = p.normalize(path);
+    return Platform.isWindows ? norm.toLowerCase() : norm;
+  }
+
+  static String _sanitizeFileName(String raw) {
+    final cleaned = raw
+        .trim()
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
+        .replaceAll(RegExp(r'\.+$'), '')
+        .trim();
+    return cleaned.isEmpty ? 'aidraw_output' : cleaned;
+  }
+
+  /// 将生成图/图片字节直接写入桌面关联的本地文件夹（自动避让重名），返回写入后的绝对路径
+  Future<String?> _writeBytesToLinkedFolder(
+    String folderPath,
+    Uint8List bytes, {
+    required String baseName,
+    required String mimeType,
+  }) async {
+    final dir = Directory(folderPath);
+    if (!await dir.exists()) return null;
+    final ext = ImageUtils.extensionFromMime(mimeType);
+    final safeBase = _sanitizeFileName(baseName);
+    var target = p.join(dir.path, '$safeBase.$ext');
+    var idx = 1;
+    while (await File(target).exists()) {
+      target = p.join(dir.path, '${safeBase}_$idx.$ext');
+      idx++;
+    }
+    await File(target).writeAsBytes(bytes, flush: true);
+    return p.normalize(target);
+  }
+
+  /// 桌面端直接引用本地文件夹（零复制秒级导入）：
+  /// - 不往应用数据目录拷贝原图，直接记录 `linkedFolderPath` 与 `local:<filePath>`；
+  /// - 若该路径已关联过，则增量同步新增/删除文件并保留已有勾选参考图与备注。
+  Future<AlbumImportSummary> linkLocalFolderAlbums(
+    List<LocalFolderAlbum> albums, {
+    ReferenceImageRole defaultRole = ReferenceImageRole.subject,
+  }) async {
+    if (albums.isEmpty) {
+      return const AlbumImportSummary(
+        librariesAffected: 0,
+        addedCount: 0,
+        skippedDuplicates: 0,
+        libraryNames: [],
+      );
+    }
+
+    final nextLibraries = [...state.libraries];
+    final nextAssets = [...state.assets];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var added = 0;
+    var skipped = 0;
+    final affectedNames = <String>[];
+
+    for (final album in albums) {
+      final normDir = p.normalize(album.dirPath);
+      final dirKey = _pathKey(normDir);
+
+      var libIdx = nextLibraries.indexWhere(
+        (l) => l.isLinkedFolder && _pathKey(l.linkedFolderPath!) == dirKey,
+      );
+      AssetLibrary lib;
+      if (libIdx >= 0) {
+        lib = nextLibraries[libIdx].copyWith(updatedAt: now);
+        nextLibraries[libIdx] = lib;
+      } else {
+        lib = AssetLibrary(
+          id: _uuid.v4(),
+          name: album.name.trim().isEmpty ? '本地文件夹' : album.name.trim(),
+          defaultRole: defaultRole,
+          linkedFolderPath: normDir,
+          createdAt: now,
+          updatedAt: now,
+        );
+        nextLibraries.insert(0, lib);
+      }
+
+      // 已有条目按规范化文件路径索引，保留用户勾选与自定义元数据
+      final existingKeys = <String>{};
+      var hasPinnedRef = false;
+      for (final a in nextAssets) {
+        if (a.libraryId != lib.id) continue;
+        if (a.selectedAsReference) hasPinnedRef = true;
+        if (ImageStore.isLinkedFileId(a.imageId)) {
+          existingKeys.add(_pathKey(ImageStore.linkedFilePath(a.imageId)));
+        }
+      }
+
+      var libAdded = 0;
+      for (final item in album.items) {
+        final normFile = p.normalize(item.path);
+        final fileKey = _pathKey(normFile);
+        if (existingKeys.contains(fileKey)) {
+          skipped++;
+          continue;
+        }
+        existingKeys.add(fileKey);
+
+        final ext = p.extension(normFile);
+        final mime = ImageUtils.mimeFromExtension(ext);
+        final baseName = item.displayName.trim().isNotEmpty
+            ? item.displayName.replaceAll(RegExp(r'\.[^.]+$'), '')
+            : p.basenameWithoutExtension(normFile);
+
+        final pinAsRef = !hasPinnedRef;
+        if (pinAsRef) hasPinnedRef = true;
+
+        nextAssets.insert(
+          0,
+          ReferenceAssetItem(
+            id: _uuid.v4(),
+            libraryId: lib.id,
+            name: baseName.isEmpty ? album.name : baseName,
+            hasCustomName: false,
+            imageId: ImageStore.makeLinkedFileId(normFile),
+            mimeType: mime,
+            role: lib.defaultRole,
+            selectedAsReference: pinAsRef,
+            createdAt: now,
+            lastUsedAt: now,
+          ),
+        );
+        added++;
+        libAdded++;
+      }
+
+      if (libAdded > 0 || libIdx < 0) {
+        affectedNames.add(lib.name);
+      }
+    }
+
+    state = state.copyWith(
+      libraries: nextLibraries,
+      assets: nextAssets,
+      loaded: true,
+    );
+    await _persist();
+    return AlbumImportSummary(
+      librariesAffected: affectedNames.length,
+      addedCount: added,
+      skippedDuplicates: skipped,
+      libraryNames: affectedNames,
+    );
+  }
+
+  /// 同步单个关联本地文件夹：增量添加该文件夹内新增的图片、移除磁盘上已删的图片，保留已有勾选与备注
+  Future<({int added, int removed, bool missingFolder})> syncLinkedLibrary(
+    String libraryId,
+  ) async {
+    final lib = state.libraryById(libraryId);
+    if (lib == null || !lib.isLinkedFolder) {
+      return (added: 0, removed: 0, missingFolder: false);
+    }
+    final dir = Directory(lib.linkedFolderPath!);
+    if (!await dir.exists()) {
+      return (added: 0, removed: 0, missingFolder: true);
+    }
+
+    final exts = const {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'};
+    final diskFiles = <String, String>{};
+    await for (final entity in dir.list(recursive: false, followLinks: false)) {
+      if (entity is! File) continue;
+      if (!exts.contains(p.extension(entity.path).toLowerCase())) continue;
+      final norm = p.normalize(entity.path);
+      diskFiles[_pathKey(norm)] = norm;
+    }
+
+    final existingKeys = <String>{};
+    final removedAssetIds = <String>{};
+    final keptAssets = <ReferenceAssetItem>[];
+    var hasPinnedRef = false;
+
+    for (final a in state.assets) {
+      if (a.libraryId == lib.id && ImageStore.isLinkedFileId(a.imageId)) {
+        final key = _pathKey(ImageStore.linkedFilePath(a.imageId));
+        if (!diskFiles.containsKey(key)) {
+          removedAssetIds.add(a.id);
+          continue;
+        }
+        existingKeys.add(key);
+        if (a.selectedAsReference) hasPinnedRef = true;
+      } else if (a.libraryId == lib.id && a.selectedAsReference) {
+        hasPinnedRef = true;
+      }
+      keptAssets.add(a);
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final newlyFound = <String>[
+      for (final entry in diskFiles.entries)
+        if (!existingKeys.contains(entry.key)) entry.value,
+    ]..sort((a, b) => p.basename(a).toLowerCase().compareTo(p.basename(b).toLowerCase()));
+
+    for (final filePath in newlyFound) {
+      final pinAsRef = !hasPinnedRef;
+      if (pinAsRef) hasPinnedRef = true;
+      keptAssets.insert(
+        0,
+        ReferenceAssetItem(
+          id: _uuid.v4(),
+          libraryId: lib.id,
+          name: p.basenameWithoutExtension(filePath),
+          hasCustomName: false,
+          imageId: ImageStore.makeLinkedFileId(filePath),
+          mimeType: ImageUtils.mimeFromExtension(p.extension(filePath)),
+          role: lib.defaultRole,
+          selectedAsReference: pinAsRef,
+          createdAt: now,
+          lastUsedAt: now,
+        ),
+      );
+    }
+
+    if (newlyFound.isEmpty && removedAssetIds.isEmpty) {
+      return (added: 0, removed: 0, missingFolder: false);
+    }
+
+    final nextPacks = removedAssetIds.isEmpty
+        ? state.packs
+        : state.packs
+            .map(
+              (pack) => pack.copyWith(
+                assetIds: pack.assetIds
+                    .where((id) => !removedAssetIds.contains(id))
+                    .toList(),
+              ),
+            )
+            .toList();
+
+    state = state.copyWith(
+      assets: keptAssets,
+      packs: nextPacks,
+    );
+    await _persist();
+    return (
+      added: newlyFound.length,
+      removed: removedAssetIds.length,
+      missingFolder: false,
+    );
+  }
+
+  /// 批量同步所有直连本地文件夹的资料库
+  Future<({int syncedLibs, int added, int removed, int missingFolders})>
+      syncAllLinkedLibraries() async {
+    final linkedIds = state.libraries
+        .where((l) => l.isLinkedFolder)
+        .map((l) => l.id)
+        .toList();
+    var added = 0;
+    var removed = 0;
+    var missing = 0;
+    for (final id in linkedIds) {
+      final res = await syncLinkedLibrary(id);
+      added += res.added;
+      removed += res.removed;
+      if (res.missingFolder) missing++;
+    }
+    return (
+      syncedLibs: linkedIds.length,
+      added: added,
+      removed: removed,
+      missingFolders: missing,
+    );
+  }
+
   /// 批量按相册名称自动分库导入（用于整册导入或系统分享多相册图片导入）
   Future<AlbumImportSummary> importGroupedByAlbum(
     List<SharedImageItem> items, {
@@ -517,7 +792,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     }
   }
 
-  /// 从二进制图片存入指定资产库
+  /// 从二进制图片存入指定资产库（若目标库为桌面直连文件夹，则直接写入该文件夹并直连引用）
   Future<ReferenceAssetItem> addAssetFromBytes({
     required Uint8List bytes,
     required String name,
@@ -530,9 +805,28 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
   }) async {
     final resolvedMime = mimeType ?? ImageUtils.detectMimeFromBytes(bytes);
     final hash = ImageUtils.sha256Hex(bytes);
-    final imageId = await ref
-        .read(imageStoreProvider)
-        .saveBytes(bytes, mimeType: resolvedMime);
+    final targetLib =
+        (libraryId != null && libraryId.isNotEmpty) ? state.libraryById(libraryId) : null;
+    String imageId;
+    if (targetLib != null && targetLib.isLinkedFolder) {
+      final writtenPath = await _writeBytesToLinkedFolder(
+        targetLib.linkedFolderPath!,
+        bytes,
+        baseName: name.trim().isEmpty ? 'reference' : name.trim(),
+        mimeType: resolvedMime,
+      );
+      if (writtenPath != null) {
+        imageId = ImageStore.makeLinkedFileId(writtenPath);
+      } else {
+        imageId = await ref
+            .read(imageStoreProvider)
+            .saveBytes(bytes, mimeType: resolvedMime);
+      }
+    } else {
+      imageId = await ref
+          .read(imageStoreProvider)
+          .saveBytes(bytes, mimeType: resolvedMime);
+    }
     return addAssetFromStoredImageId(
       imageId: imageId,
       name: name,
@@ -546,7 +840,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     );
   }
 
-  /// 从已有 ImageStore 图片 ID 存入指定资产库（若该库开启同步到相册则同步保存）
+  /// 从已有 ImageStore 图片 ID 存入指定资产库（若目标库为桌面直连文件夹则直写该目录；移动端若开启同步相册则同步保存）
   Future<ReferenceAssetItem> addAssetFromStoredImageId({
     required String imageId,
     required String name,
@@ -566,19 +860,45 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       final def = await ensureLibraryByName('默认资产库', defaultRole: role);
       targetLibId = def.id;
     }
+
+    var effectiveImageId = imageId;
+    var effectiveMime = mimeType;
+    var effectiveHash = contentHash;
+    final targetLibBefore = state.libraryById(targetLibId);
+    if (targetLibBefore != null &&
+        targetLibBefore.isLinkedFolder &&
+        !ImageStore.isLinkedFileId(imageId)) {
+      try {
+        final bytes = await ref.read(imageStoreProvider).readBytes(imageId);
+        if (bytes != null && bytes.isNotEmpty) {
+          effectiveMime = ImageUtils.detectMimeFromBytes(bytes);
+          final writtenPath = await _writeBytesToLinkedFolder(
+            targetLibBefore.linkedFolderPath!,
+            bytes,
+            baseName: name.trim().isEmpty ? 'aidraw_asset' : name.trim(),
+            mimeType: effectiveMime,
+          );
+          if (writtenPath != null) {
+            effectiveImageId = ImageStore.makeLinkedFileId(writtenPath);
+            effectiveHash ??= imageId;
+          }
+        }
+      } catch (_) {}
+    }
+
     final now = DateTime.now().millisecondsSinceEpoch;
     final item = ReferenceAssetItem(
       id: _uuid.v4(),
       libraryId: targetLibId,
       name: name.trim().isEmpty ? '参考资产' : name.trim(),
       hasCustomName: hasCustomName,
-      imageId: imageId,
-      mimeType: mimeType,
+      imageId: effectiveImageId,
+      mimeType: effectiveMime,
       role: role,
       note: (note != null && note.trim().isNotEmpty) ? note.trim() : null,
       selectedAsReference: selectedAsReference,
       isGeneratedOutput: isGeneratedOutput,
-      contentHash: contentHash,
+      contentHash: effectiveHash,
       createdAt: now,
       lastUsedAt: now,
     );
@@ -607,6 +927,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
         : (labelBase.length > 18 ? '${labelBase.substring(0, 18)}…' : labelBase);
 
     final nextAssets = [...state.assets];
+    final imageStore = ref.read(imageStoreProvider);
     var savedCount = 0;
     var syncedCount = 0;
     final toSync = <(AssetLibrary, String)>[];
@@ -614,14 +935,47 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     for (final libId in libraryIds) {
       final lib = state.libraryById(libId);
       if (lib == null) continue;
-      final existingImgIds = nextAssets
-          .where((a) => a.libraryId == libId)
-          .map((a) => a.imageId)
-          .toSet();
+      final existingKeys = <String>{};
+      for (final a in nextAssets) {
+        if (a.libraryId != libId) continue;
+        existingKeys.add(a.imageId);
+        if (a.contentHash != null && a.contentHash!.isNotEmpty) {
+          existingKeys.add(a.contentHash!);
+        }
+      }
       for (var i = 0; i < outputImageIds.length; i++) {
         final imgId = outputImageIds[i];
-        if (existingImgIds.contains(imgId)) continue;
-        existingImgIds.add(imgId);
+        if (existingKeys.contains(imgId)) continue;
+        existingKeys.add(imgId);
+
+        var storedRefId = imgId;
+        var mimeType = ImageUtils.mimeFromExtension(p.extension(imgId));
+        if (lib.isLinkedFolder && !ImageStore.isLinkedFileId(imgId)) {
+          try {
+            final bytes = await imageStore.readBytes(imgId);
+            if (bytes != null && bytes.isNotEmpty) {
+              mimeType = ImageUtils.detectMimeFromBytes(bytes);
+              final ts = DateTime.now();
+              final stamp =
+                  '${ts.year}${ts.month.toString().padLeft(2, '0')}${ts.day.toString().padLeft(2, '0')}_${ts.hour.toString().padLeft(2, '0')}${ts.minute.toString().padLeft(2, '0')}${ts.second.toString().padLeft(2, '0')}';
+              final fileBase =
+                  'aidraw_$stamp${outputImageIds.length > 1 ? '_${i + 1}' : ''}';
+              final writtenPath = await _writeBytesToLinkedFolder(
+                lib.linkedFolderPath!,
+                bytes,
+                baseName: fileBase,
+                mimeType: mimeType,
+              );
+              if (writtenPath != null) {
+                storedRefId = ImageStore.makeLinkedFileId(writtenPath);
+                existingKeys.add(storedRefId);
+              }
+            }
+          } catch (_) {
+            // 若直连目录临时不可写，回退为应用内引用，确保不丢失生成图记录
+          }
+        }
+
         nextAssets.insert(
           0,
           ReferenceAssetItem(
@@ -629,11 +983,12 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
             libraryId: libId,
             name: outputImageIds.length > 1 ? '$shortName #${i + 1}' : shortName,
             hasCustomName: false,
-            imageId: imgId,
-            mimeType: 'image/png',
+            imageId: storedRefId,
+            mimeType: mimeType,
             role: lib.defaultRole,
             selectedAsReference: false,
             isGeneratedOutput: true,
+            contentHash: imgId,
             createdAt: now,
             lastUsedAt: now,
           ),

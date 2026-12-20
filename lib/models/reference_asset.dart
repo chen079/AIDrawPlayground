@@ -101,6 +101,8 @@ class AssetLibrary {
   final String? sourceAlbumName;
   /// 开启后：每次向本资料库存入新图（自动存入或手动存入），同步写入手机对应相册
   final bool syncToAlbum;
+  /// 桌面端直接引用的本地文件夹路径（零复制直连，支持自动刷新与生成图直写该文件夹）
+  final String? linkedFolderPath;
   final int createdAt;
   final int updatedAt;
 
@@ -113,12 +115,16 @@ class AssetLibrary {
     this.autoSaveGenerated = false,
     this.sourceAlbumName,
     this.syncToAlbum = false,
+    this.linkedFolderPath,
     required this.createdAt,
     required this.updatedAt,
   });
 
   bool get isFromAlbum =>
       sourceAlbumName != null && sourceAlbumName!.trim().isNotEmpty;
+
+  bool get isLinkedFolder =>
+      linkedFolderPath != null && linkedFolderPath!.trim().isNotEmpty;
 
   String get effectiveAlbumName =>
       isFromAlbum ? sourceAlbumName!.trim() : name.trim();
@@ -134,6 +140,8 @@ class AssetLibrary {
     String? sourceAlbumName,
     bool clearSourceAlbumName = false,
     bool? syncToAlbum,
+    String? linkedFolderPath,
+    bool clearLinkedFolderPath = false,
     int? updatedAt,
   }) {
     return AssetLibrary(
@@ -149,6 +157,9 @@ class AssetLibrary {
           ? null
           : (sourceAlbumName ?? this.sourceAlbumName),
       syncToAlbum: syncToAlbum ?? this.syncToAlbum,
+      linkedFolderPath: clearLinkedFolderPath
+          ? null
+          : (linkedFolderPath ?? this.linkedFolderPath),
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now().millisecondsSinceEpoch,
     );
@@ -167,6 +178,7 @@ class AssetLibrary {
       autoSaveGenerated: json['autoSaveGenerated'] as bool? ?? false,
       sourceAlbumName: json['sourceAlbumName'] as String?,
       syncToAlbum: json['syncToAlbum'] as bool? ?? false,
+      linkedFolderPath: json['linkedFolderPath'] as String?,
       createdAt: (json['createdAt'] as num?)?.toInt() ?? now,
       updatedAt: (json['updatedAt'] as num?)?.toInt() ?? now,
     );
@@ -183,6 +195,8 @@ class AssetLibrary {
         if (sourceAlbumName != null && sourceAlbumName!.trim().isNotEmpty)
           'sourceAlbumName': sourceAlbumName,
         if (syncToAlbum) 'syncToAlbum': true,
+        if (linkedFolderPath != null && linkedFolderPath!.trim().isNotEmpty)
+          'linkedFolderPath': linkedFolderPath,
         'createdAt': createdAt,
         'updatedAt': updatedAt,
       };

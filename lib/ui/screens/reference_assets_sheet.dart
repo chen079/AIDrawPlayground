@@ -10,7 +10,6 @@ import '../../models/reference_asset.dart';
 import '../../models/task_models.dart';
 import '../../services/gallery_album_service.dart';
 import '../../services/gallery_saver_service.dart';
-import '../../services/share_intent_service.dart';
 import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
@@ -868,6 +867,52 @@ class _ReferenceAssetsSheetBodyState
       _openedLibraryId = libId;
       _onlyPinnedInDetail = false;
     });
+    // 若为桌面直连文件夹，打开详情时自动静默增量同步新增/已删除的图片
+    final lib = ref.read(referenceAssetsProvider).libraryById(libId);
+    if (lib != null && lib.isLinkedFolder) {
+      ref.read(referenceAssetsProvider.notifier).syncLinkedLibrary(libId);
+    }
+  }
+
+  Future<void> _syncSingleLinkedLibrary(AssetLibrary lib) async {
+    if (!lib.isLinkedFolder) return;
+    final res =
+        await ref.read(referenceAssetsProvider.notifier).syncLinkedLibrary(lib.id);
+    if (!mounted) return;
+    if (res.missingFolder) {
+      AppToast.error(context, '未找到关联文件夹：${lib.linkedFolderPath}');
+    } else if (res.added == 0 && res.removed == 0) {
+      AppToast.info(context, '文件夹内容已是最新');
+    } else {
+      final parts = <String>[
+        if (res.added > 0) '新增 ${res.added} 张',
+        if (res.removed > 0) '清理失效 ${res.removed} 张',
+      ];
+      AppToast.success(context, '已同步文件夹：${parts.join('，')}');
+    }
+  }
+
+  Future<void> _syncAllLinkedLibraries() async {
+    setState(() => _importing = true);
+    try {
+      final res =
+          await ref.read(referenceAssetsProvider.notifier).syncAllLinkedLibraries();
+      if (!mounted) return;
+      if (res.syncedLibs == 0) {
+        AppToast.info(context, '暂无关联的本地文件夹');
+      } else if (res.added == 0 && res.removed == 0 && res.missingFolders == 0) {
+        AppToast.success(context, '全部 ${res.syncedLibs} 个直连文件夹均已是最新');
+      } else {
+        final parts = <String>[
+          if (res.added > 0) '新增 ${res.added} 张',
+          if (res.removed > 0) '清理 ${res.removed} 张',
+          if (res.missingFolders > 0) '${res.missingFolders} 个目录未找到',
+        ];
+        AppToast.success(context, '同步完成：${parts.join('，')}');
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
   }
 
   void _closeLibraryDetail() {
@@ -1251,12 +1296,12 @@ class _ReferenceAssetsSheetBodyState
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '批量导入文件夹 (${allAlbums.length})',
+                              '批量关联文件夹 (${allAlbums.length})',
                               style: theme.textTheme.titleMedium
                                   ?.copyWith(fontWeight: FontWeight.w700),
                             ),
                             Text(
-                              '每个勾选文件夹将自动按文件夹名分别建库，支持跨目录继续添加',
+                              '直接引用本地文件夹（零复制不占额外空间），自动按文件夹名建库并支持同步',
                               style: theme.textTheme.labelSmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
@@ -1418,11 +1463,11 @@ class _ReferenceAssetsSheetBodyState
                         onPressed: selectedKeys.isEmpty
                             ? null
                             : () => Navigator.of(ctx).pop(true),
-                        icon: const Icon(Icons.folder_copy_outlined, size: 18),
+                        icon: const Icon(Icons.link_rounded, size: 18),
                         label: Text(
                           selectedKeys.isEmpty
-                              ? '请勾选要导入的文件夹'
-                              : '批量导入 ${selectedKeys.length} 个文件夹（共 $totalSelectedPhotos 张图）',
+                              ? '请勾选要关联的文件夹'
+                              : '直接引用 ${selectedKeys.length} 个文件夹（共 $totalSelectedPhotos 张图）',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1441,33 +1486,29 @@ class _ReferenceAssetsSheetBodyState
 
     setState(() => _importing = true);
     try {
-      final selectedItems = <SharedImageItem>[];
-      for (final key in selectedKeys) {
-        final album = albumMap[key];
-        if (album != null) {
-          selectedItems.addAll(album.items);
-        }
-      }
-      if (selectedItems.isEmpty) return;
+      final selectedAlbums = <LocalFolderAlbum>[
+        for (final key in selectedKeys)
+          if (albumMap[key] != null) albumMap[key]!,
+      ];
+      if (selectedAlbums.isEmpty) return;
 
       final summary = await ref
           .read(referenceAssetsProvider.notifier)
-          .importGroupedByAlbum(
-            selectedItems,
+          .linkLocalFolderAlbums(
+            selectedAlbums,
             defaultRole: defaultRole,
-            cleanupTempFiles: false,
           );
       if (mounted) {
         final dupMsg = summary.skippedDuplicates > 0
-            ? '，已跳过 ${summary.skippedDuplicates} 张重复图'
+            ? '，保留已有 ${summary.skippedDuplicates} 张'
             : '';
         AppToast.success(
           context,
-          '已批量导入 ${summary.librariesAffected} 个资产库（共 ${summary.addedCount} 张$dupMsg）',
+          '已直接关联 ${summary.librariesAffected} 个本地文件夹（新增引用 ${summary.addedCount} 张$dupMsg）',
         );
       }
     } catch (e) {
-      if (mounted) AppToast.error(context, '批量导入失败：$e');
+      if (mounted) AppToast.error(context, '关联文件夹失败：$e');
     } finally {
       if (mounted) setState(() => _importing = false);
     }
@@ -1546,6 +1587,72 @@ class _ReferenceAssetsSheetBodyState
                         isDense: true,
                       ),
                     ),
+                    if (existing?.isLinkedFolder == true) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Theme.of(ctx)
+                              .colorScheme
+                              .surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: Theme.of(ctx).dividerColor,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.link_rounded,
+                              size: 16,
+                              color: Color(0xFF10B981),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    '直连本地文件夹（不复制原图）',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    existing!.linkedFolderPath!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(ctx)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: Theme.of(ctx)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: '打开文件夹',
+                              icon: const Icon(
+                                Icons.folder_open_rounded,
+                                size: 18,
+                              ),
+                              onPressed: () => GallerySaverService.openDirectory(
+                                existing.linkedFolderPath!,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     Text(
                       '默认参考角色分工',
@@ -1567,8 +1674,10 @@ class _ReferenceAssetsSheetBodyState
                         '自动存入生成图到此资料库',
                         style: TextStyle(fontWeight: FontWeight.w600),
                       ),
-                      subtitle: const Text(
-                        '仅引用本库（或多库中仅本库开启）时自动存入成图；若多个引用库均开启，则不自动存入，可点击任务卡片蓝色按钮自选。',
+                      subtitle: Text(
+                        existing?.isLinkedFolder == true
+                            ? '仅引用本库（或多库中仅本库开启）时，成图将直接写入关联本地文件夹并同步归档。'
+                            : '仅引用本库（或多库中仅本库开启）时自动存入成图；若多个引用库均开启，则不自动存入，可点击任务卡片蓝色按钮自选。',
                       ),
                       value: autoSave,
                       onChanged: (v) => setState(() => autoSave = v),
@@ -1632,7 +1741,7 @@ class _ReferenceAssetsSheetBodyState
                 TextButton(
                   onPressed: () => Navigator.of(ctx).pop('delete'),
                   child: Text(
-                    '删除库',
+                    existing.isLinkedFolder ? '取消关联' : '删除库',
                     style: TextStyle(color: Theme.of(ctx).colorScheme.error),
                   ),
                 ),
@@ -1662,9 +1771,11 @@ class _ReferenceAssetsSheetBodyState
     if (action == 'delete' && existing != null) {
       final ok = await ConfirmDialog.show(
         context,
-        title: '删除资产库',
-        content: '确定删除资产库「${existing.name}」及其所有库内记录吗？（已生成任务中的图片不受影响）',
-        confirmLabel: '删除',
+        title: existing.isLinkedFolder ? '取消关联文件夹' : '删除资产库',
+        content: existing.isLinkedFolder
+            ? '确定取消关联「${existing.name}」吗？\n仅移除本应用中的引用记录，不会删除电脑上的原始文件夹和图片。'
+            : '确定删除资产库「${existing.name}」及其所有库内记录吗？（已生成任务中的图片不受影响）',
+        confirmLabel: existing.isLinkedFolder ? '取消关联' : '删除',
         destructive: true,
       );
       if (ok && mounted) {
@@ -1674,7 +1785,12 @@ class _ReferenceAssetsSheetBodyState
         if (_openedLibraryId == existing.id) {
           setState(() => _openedLibraryId = null);
         }
-        if (mounted) AppToast.success(context, '已删除资产库');
+        if (mounted) {
+          AppToast.success(
+            context,
+            existing.isLinkedFolder ? '已取消文件夹关联（原文件保留）' : '已删除资产库',
+          );
+        }
       }
       return;
     }
@@ -2048,6 +2164,7 @@ class _ReferenceAssetsSheetBodyState
                       [
                         '共 ${allItems.length} 张',
                         '参考 ${pinnedItems.length} 张',
+                        if (lib.isLinkedFolder) '直连文件夹',
                         if (lib.autoSaveGenerated) '自动存已开',
                         if (!GallerySaverService.isDesktop && lib.syncToAlbum)
                           '同步相册',
@@ -2061,8 +2178,21 @@ class _ReferenceAssetsSheetBodyState
                   ],
                 ),
               ),
+              if (lib.isLinkedFolder) ...[
+                IconButton(
+                  tooltip: '刷新文件夹（同步新增/删除）',
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                  onPressed: () => _syncSingleLinkedLibrary(lib),
+                ),
+                IconButton(
+                  tooltip: '打开关联文件夹',
+                  icon: const Icon(Icons.folder_open_rounded, size: 20),
+                  onPressed: () =>
+                      GallerySaverService.openDirectory(lib.linkedFolderPath!),
+                ),
+              ],
               IconButton(
-                tooltip: '添加图片到此库',
+                tooltip: lib.isLinkedFolder ? '添加图片到该文件夹' : '添加图片到此库',
                 icon: const Icon(Icons.add_photo_alternate_outlined),
                 onPressed: () => _importImagesIntoLibrary(lib),
               ),
@@ -2431,7 +2561,9 @@ class _ReferenceAssetsSheetBodyState
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      '按相册自动分库 · 精选参考图子集 · 命中图床缓存免重复上传',
+                      GallerySaverService.isDesktop
+                          ? '直接引用本地文件夹 · 零复制同步 · 精选参考图子集'
+                          : '按相册自动分库 · 精选参考图子集 · 命中图床缓存免重复上传',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
@@ -2448,6 +2580,16 @@ class _ReferenceAssetsSheetBodyState
                     width: 18,
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              if (state.libraries.any((l) => l.isLinkedFolder))
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: IconButton.filledTonal(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '同步全部直连文件夹',
+                    onPressed: _importing ? null : _syncAllLinkedLibraries,
+                    icon: const Icon(Icons.sync_rounded, size: 18),
                   ),
                 ),
               FilledButton.tonalIcon(
@@ -2640,7 +2782,8 @@ class _ReferenceAssetsSheetBodyState
                                         ),
                                       ),
                                     ),
-                                    if (lib.autoSaveGenerated ||
+                                    if (lib.isLinkedFolder ||
+                                        lib.autoSaveGenerated ||
                                         (!GallerySaverService.isDesktop &&
                                             lib.syncToAlbum))
                                       Positioned(
@@ -2649,6 +2792,43 @@ class _ReferenceAssetsSheetBodyState
                                         child: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
+                                            if (lib.isLinkedFolder)
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 5,
+                                                        vertical: 2),
+                                                margin: EdgeInsets.only(
+                                                  right: lib.autoSaveGenerated
+                                                      ? 3
+                                                      : 0,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFF10B981)
+                                                      .withValues(alpha: 0.88),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: const Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(Icons.link_rounded,
+                                                        size: 10,
+                                                        color: Colors.white),
+                                                    SizedBox(width: 2),
+                                                    Text(
+                                                      '直连',
+                                                      style: TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 9.5,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
                                             if (!GallerySaverService.isDesktop &&
                                                 lib.syncToAlbum)
                                               Container(

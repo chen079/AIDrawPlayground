@@ -43,7 +43,7 @@ class AppReleaseInfo {
 
 /// 应用内 GitHub Releases 新版本检查服务（支持 Android APK 与 Windows 安装包/便携包识别）
 class AppUpdateService {
-  static const String currentVersion = '1.6.2';
+  static const String currentVersion = '1.6.3';
   static const String repoOwner = 'chen079';
   static const String repoName = 'AIDrawPlayground';
 

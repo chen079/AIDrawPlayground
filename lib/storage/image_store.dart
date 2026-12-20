@@ -5,8 +5,19 @@ import 'package:path_provider/path_provider.dart';
 
 import '../domain/image_utils.dart';
 
-/// 基于 SHA-256 的内容寻址本地图片仓库，避免重复存储并支持离线快速访问
+/// 基于 SHA-256 的内容寻址本地图片仓库，同时支持以 `local:<path>` 前缀零复制直连外部本地文件
 class ImageStore {
+  static const String linkedFilePrefix = 'local:';
+
+  static bool isLinkedFileId(String imageId) =>
+      imageId.startsWith(linkedFilePrefix);
+
+  static String linkedFilePath(String imageId) =>
+      imageId.substring(linkedFilePrefix.length);
+
+  static String makeLinkedFileId(String filePath) =>
+      '$linkedFilePrefix${p.normalize(filePath)}';
+
   Directory? _dir;
   final Directory? customDir;
   final Map<String, String> _pathCache = {};
@@ -30,6 +41,9 @@ class ImageStore {
 
   /// 同步 O(1) 查询已缓存或已预热的图片绝对路径（零磁盘 I/O，用于高速滚动列表直接渲染）
   String? getFilePathSync(String imageId) {
+    if (isLinkedFileId(imageId)) {
+      return linkedFilePath(imageId);
+    }
     final cached = _pathCache[imageId];
     if (cached != null) return cached;
     final baseDir = _dir ?? customDir;
@@ -70,6 +84,10 @@ class ImageStore {
   }
 
   Future<String?> getFilePath(String imageId) async {
+    if (isLinkedFileId(imageId)) {
+      final fp = linkedFilePath(imageId);
+      return await File(fp).exists() ? fp : null;
+    }
     final cached = _pathCache[imageId];
     if (cached != null) return cached;
     final dir = await imagesDir;
@@ -83,6 +101,9 @@ class ImageStore {
   }
 
   File fileForSync(String imageId) {
+    if (isLinkedFileId(imageId)) {
+      return File(linkedFilePath(imageId));
+    }
     final cached = _pathCache[imageId];
     if (cached != null) return File(cached);
     final base = _dir?.path ?? customDir?.path ?? '';
@@ -110,6 +131,8 @@ class ImageStore {
     Set<String> stillReferencedIds,
   ) async {
     for (final id in candidateIds) {
+      // 严禁删除用户电脑上直连引用的原始文件
+      if (isLinkedFileId(id)) continue;
       if (stillReferencedIds.contains(id)) continue;
       final filePath = await getFilePath(id);
       if (filePath != null) {
