@@ -296,11 +296,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       await ref.read(imageStoreProvider).warmup();
       await ref.read(settingsProvider.notifier).load();
       await ref.read(tasksProvider.notifier).loadAndRecover();
+      await ref.read(referenceAssetsProvider.notifier).load();
       await ref.read(agentProvider.notifier).load();
-      if (mounted && (summary.downloadedImages > 0 || summary.uploadedImages > 0)) {
+      if (mounted &&
+          (summary.downloadedImages > 0 ||
+              summary.uploadedImages > 0 ||
+              summary.mergedAssetLibraries > 0)) {
         AppToast.success(
           context,
-          '云同步完成：上传 ${summary.uploadedImages} 张，下载 ${summary.downloadedImages} 张',
+          '云同步完成：上传 ${summary.uploadedImages} 张，下载 ${summary.downloadedImages} 张，资产库 ${summary.mergedAssetLibraries} 个',
         );
       }
     } catch (_) {}

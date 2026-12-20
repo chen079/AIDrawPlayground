@@ -1,11 +1,16 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
 
+import '../domain/image_utils.dart';
 import '../models/agent_models.dart';
 import '../models/app_settings.dart';
 import '../models/cloud_sync_config.dart';
+import '../models/reference_asset.dart';
 import '../models/task_models.dart';
 import '../storage/image_store.dart';
 import '../storage/local_database.dart';
@@ -24,6 +29,9 @@ class CloudSyncSummary {
   final int mergedTasks;
   final int mergedCollections;
   final int mergedConversations;
+  final int mergedAssetLibraries;
+  final int mergedAssetItems;
+  final int mergedAssetPacks;
   final bool settingsUpdated;
 
   const CloudSyncSummary({
@@ -32,19 +40,84 @@ class CloudSyncSummary {
     this.mergedTasks = 0,
     this.mergedCollections = 0,
     this.mergedConversations = 0,
+    this.mergedAssetLibraries = 0,
+    this.mergedAssetItems = 0,
+    this.mergedAssetPacks = 0,
     this.settingsUpdated = false,
   });
 }
 
-/// 多设备增量云同步服务（支持 S3 兼容存储 SigV4 与标准 WebDAV）
+/// 统一远端同步传输接口（S3 / WebDAV / 局域网直连共用一套合并引擎）
+abstract class SyncRemoteTransport {
+  Future<void> ensureBaseDir();
+  Future<Uint8List?> getBytes(String relativeKey, {CancelToken? cancelToken});
+  Future<void> putBytes(
+    String relativeKey,
+    Uint8List bytes, {
+    required String contentType,
+    CancelToken? cancelToken,
+  });
+  Future<void> deleteObject(String relativeKey);
+  Future<Set<String>> listImageNames({CancelToken? cancelToken});
+}
+
+class LocalSyncSnapshot {
+  final Map<String, dynamic> manifest;
+  final Set<String> availableImageIds;
+  final Map<String, String> syncIdToSourceId;
+
+  const LocalSyncSnapshot({
+    required this.manifest,
+    required this.availableImageIds,
+    required this.syncIdToSourceId,
+  });
+}
+
+/// 多设备增量同步核心服务：
+/// - 支持 S3 兼容存储 (SigV4)、标准 WebDAV，以及由 `LanSyncService` 提供的局域网直连传输；
+/// - 完整覆盖画廊（任务、收藏夹、Agent 对话与图片）、角色/风格资产库（含桌面直连文件夹双向桥接）与可选配置。
 class CloudSyncService {
   static const String _tombstonesKey = 'cloud_sync_tombstones_v1';
   static const String _manifestFileName = 'manifest.json';
+  static const String _assetLibrariesKvKey = 'reference_asset_libraries_v1';
+  static const String _assetItemsKvKey = 'reference_assets_v1';
+  static const String _assetPacksKvKey = 'reference_asset_packs_v1';
+  static const String cloudConfigSharePrefix = 'aidraw-cloud://';
+
+  static final RegExp _canonicalImageIdRe =
+      RegExp(r'^[a-fA-F0-9]{64}\.[a-zA-Z0-9]+$');
 
   final LocalDatabase db;
   final ImageStore imageStore;
 
   CloudSyncService({required this.db, required this.imageStore});
+
+  /// 将 S3 / WebDAV 配置编码为可跨设备复制粘贴的口令串（免手机手打 Access Key）
+  static String encodeCloudConfigShareCode(CloudSyncConfig config) {
+    final jsonMap = config.toJson()
+      ..remove('lastSyncAt')
+      ..remove('lastLanHost')
+      ..remove('lastLanPort');
+    final encoded = base64UrlEncode(utf8.encode(jsonEncode(jsonMap)));
+    return '$cloudConfigSharePrefix$encoded';
+  }
+
+  /// 解析跨设备复制的云同步配置口令串
+  static CloudSyncConfig? decodeCloudConfigShareCode(String raw) {
+    final trimmed = raw.trim();
+    if (!trimmed.startsWith(cloudConfigSharePrefix)) return null;
+    try {
+      final b64 = trimmed.substring(cloudConfigSharePrefix.length).trim();
+      final normalized = base64Url.normalize(b64);
+      final jsonText = utf8.decode(base64Url.decode(normalized));
+      final decoded = jsonDecode(jsonText);
+      if (decoded is Map) {
+        return CloudSyncConfig.fromJson(Map<String, dynamic>.from(decoded))
+            .copyWith(enabled: true);
+      }
+    } catch (_) {}
+    return null;
+  }
 
   Future<void> recordTombstone(String kind, String id) async {
     final map = await _loadTombstones();
@@ -62,6 +135,171 @@ class CloudSyncService {
       }
     } catch (_) {}
     return {};
+  }
+
+  Future<List<AssetLibrary>> _loadLocalAssetLibraries() async {
+    final raw = await db.getKv(_assetLibrariesKvKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((e) => AssetLibrary.fromJson(Map<String, dynamic>.from(e)))
+            .where((l) => l.id.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<List<ReferenceAssetItem>> _loadLocalAssetItems() async {
+    final raw = await db.getKv(_assetItemsKvKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((e) => ReferenceAssetItem.fromJson(Map<String, dynamic>.from(e)))
+            .where((a) => a.id.isNotEmpty && a.imageId.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<List<ReferenceAssetPack>> _loadLocalAssetPacks() async {
+    final raw = await db.getKv(_assetPacksKvKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((e) => ReferenceAssetPack.fromJson(Map<String, dynamic>.from(e)))
+            .where((p) => p.id.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<void> _saveLocalAssetData(
+    List<AssetLibrary> libraries,
+    List<ReferenceAssetItem> assets,
+    List<ReferenceAssetPack> packs,
+  ) async {
+    await db.putKv(
+      _assetLibrariesKvKey,
+      jsonEncode(libraries.map((e) => e.toJson()).toList()),
+    );
+    await db.putKv(
+      _assetItemsKvKey,
+      jsonEncode(assets.map((e) => e.toJson()).toList()),
+    );
+    await db.putKv(
+      _assetPacksKvKey,
+      jsonEncode(packs.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  /// 将本机资产库（含电脑端 `local:` 直连文件）规范化为跨端标准内容寻址 ID，
+  /// 并返回 `syncId -> localSourceId` 映射以便上传或响应局域网拉取
+  Future<
+      ({
+        List<ReferenceAssetItem> updatedLocalAssets,
+        List<ReferenceAssetItem> wireAssets,
+        Map<String, String> syncIdToSourceId,
+        bool localDirty,
+      })> _canonicalizeLocalAssets(
+    List<ReferenceAssetItem> localAssets, {
+    bool includeFileHash = true,
+  }) async {
+    final updatedLocal = <ReferenceAssetItem>[];
+    final wireAssets = <ReferenceAssetItem>[];
+    final syncIdToSourceId = <String, String>{};
+    var localDirty = false;
+
+    for (final a in localAssets) {
+      if (ImageStore.isLinkedFileId(a.imageId)) {
+        String? canonicalId;
+        if (a.contentHash != null &&
+            _canonicalImageIdRe.hasMatch(a.contentHash!.trim())) {
+          canonicalId = a.contentHash!.trim();
+        } else if (includeFileHash) {
+          final filePath = ImageStore.linkedFilePath(a.imageId);
+          final file = File(filePath);
+          if (await file.exists()) {
+            try {
+              final bytes = await file.readAsBytes();
+              if (bytes.isNotEmpty) {
+                final mime = ImageUtils.detectMimeFromBytes(bytes);
+                final ext = ImageUtils.extensionFromMime(mime);
+                final hash = ImageUtils.sha256Hex(bytes);
+                canonicalId = '$hash.$ext';
+                localDirty = true;
+              }
+            } catch (_) {}
+          }
+        }
+
+        if (canonicalId != null) {
+          final cachedLocal = a.contentHash == canonicalId
+              ? a
+              : a.copyWith(contentHash: canonicalId);
+          updatedLocal.add(cachedLocal);
+          syncIdToSourceId[canonicalId] = a.imageId;
+          wireAssets.add(
+            ReferenceAssetItem(
+              id: a.id,
+              libraryId: a.libraryId,
+              name: a.name,
+              hasCustomName: a.hasCustomName,
+              imageId: canonicalId,
+              mimeType: a.mimeType,
+              role: a.role,
+              note: a.note,
+              selectedAsReference: a.selectedAsReference,
+              isGeneratedOutput: a.isGeneratedOutput,
+              contentHash: canonicalId,
+              createdAt: a.createdAt,
+              lastUsedAt: a.lastUsedAt,
+            ),
+          );
+        } else {
+          updatedLocal.add(a);
+        }
+      } else {
+        updatedLocal.add(a);
+        syncIdToSourceId[a.imageId] = a.imageId;
+        wireAssets.add(a);
+      }
+    }
+
+    return (
+      updatedLocalAssets: updatedLocal,
+      wireAssets: wireAssets,
+      syncIdToSourceId: syncIdToSourceId,
+      localDirty: localDirty,
+    );
+  }
+
+  static Map<String, dynamic> _libraryToWireJson(AssetLibrary lib) {
+    // 剥离本机私有路径/相册绑定，避免 Windows 盘符路径污染手机端
+    return {
+      'id': lib.id,
+      'name': lib.name,
+      'defaultRole': lib.defaultRole.name,
+      if (lib.roleNote != null && lib.roleNote!.trim().isNotEmpty)
+        'roleNote': lib.roleNote,
+      if (lib.defaultPromptSuffix != null &&
+          lib.defaultPromptSuffix!.trim().isNotEmpty)
+        'defaultPromptSuffix': lib.defaultPromptSuffix,
+      'autoSaveGenerated': lib.autoSaveGenerated,
+      'createdAt': lib.createdAt,
+      'updatedAt': lib.updatedAt,
+    };
   }
 
   /// 构造 AWS Signature V4 鉴权头（纯 Dart + crypto，支持 R2 / S3 / MinIO / OSS / COS）
@@ -193,7 +431,7 @@ class CloudSyncService {
         .toList();
   }
 
-  _RemoteAdapter _adapterFor(CloudSyncConfig config) {
+  SyncRemoteTransport _adapterFor(CloudSyncConfig config) {
     final dio = Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 25),
@@ -223,7 +461,145 @@ class CloudSyncService {
     } catch (_) {}
   }
 
-  /// 执行一次完整的双向增量合并同步
+  /// 导出本机当前标准化同步快照（供局域网同步服务端响应对端拉取）
+  Future<LocalSyncSnapshot> exportLocalSyncSnapshot({
+    bool includeSettings = false,
+  }) async {
+    final tombstones = await _loadTombstones();
+    final tasks = await db.loadTasks();
+    final cols = await db.loadFavoriteCollections();
+    final convs = await db.loadAgentConversations();
+    final localLibs = await _loadLocalAssetLibraries();
+    final localAssets = await _loadLocalAssetItems();
+    final localPacks = await _loadLocalAssetPacks();
+
+    final canon = await _canonicalizeLocalAssets(localAssets);
+    if (canon.localDirty) {
+      await _saveLocalAssetData(localLibs, canon.updatedLocalAssets, localPacks);
+    }
+
+    final localImageIds = await imageStore.listImageIds();
+    final syncIdToSourceId = <String, String>{
+      for (final id in localImageIds) id: id,
+      ...canon.syncIdToSourceId,
+    };
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final settings = await db.loadSettings();
+    final settingsCopy = includeSettings ? (settings.toJson()..remove('cloudSync')) : null;
+
+    final manifest = <String, dynamic>{
+      'version': 2,
+      'updatedAt': now,
+      'tombstones': tombstones,
+      'tasks': tasks.map((e) => e.toJson()).toList(),
+      'collections': cols.map((e) => e.toJson()).toList(),
+      'agentConversations': convs.map((e) => e.toJson()).toList(),
+      'assetLibraries': localLibs.map(_libraryToWireJson).toList(),
+      'assetItems': canon.wireAssets.map((e) => e.toJson()).toList(),
+      'assetPacks': localPacks.map((e) => e.toJson()).toList(),
+      if (settingsCopy != null) ...{
+        'settings': settingsCopy,
+        'settingsUpdatedAt': now,
+      },
+    };
+
+    return LocalSyncSnapshot(
+      manifest: manifest,
+      availableImageIds: syncIdToSourceId.keys.toSet(),
+      syncIdToSourceId: syncIdToSourceId,
+    );
+  }
+
+  /// 将对端合并完成的最终 manifest 落地写入本机（供局域网同步服务端在收到对端推送后即时合并）
+  Future<CloudSyncSummary> applyIncomingMergedManifest(
+    Map<String, dynamic> incomingManifest, {
+    required CloudSyncConfig options,
+  }) async {
+    final localTombstones = await _loadTombstones();
+    final remoteTombstones = _parseTombstones(incomingManifest['tombstones']);
+    final mergedTombstones = _mergeTombstones(localTombstones, remoteTombstones);
+
+    var mergedTaskCount = 0;
+    var mergedColCount = 0;
+    var mergedConvCount = 0;
+    var mergedLibCount = 0;
+    var mergedAssetCount = 0;
+    var mergedPackCount = 0;
+    var settingsUpdated = false;
+
+    if (options.syncTasksAndImages && incomingManifest['tasks'] is List) {
+      final localTasks = await db.loadTasks();
+      final remoteTasks = _parseTasks(incomingManifest['tasks']);
+      final mergedTasks = mergeTasks(localTasks, remoteTasks, mergedTombstones);
+      mergedTaskCount = mergedTasks.length;
+
+      final localCols = await db.loadFavoriteCollections();
+      final remoteCols = _parseCollections(incomingManifest['collections']);
+      final mergedCols = _mergeCollections(localCols, remoteCols, mergedTombstones);
+      mergedColCount = mergedCols.length;
+
+      final localConvs = await db.loadAgentConversations();
+      final remoteConvs = _parseConversations(incomingManifest['agentConversations']);
+      final mergedConvs = _mergeConversations(localConvs, remoteConvs, mergedTombstones);
+      mergedConvCount = mergedConvs.length;
+
+      await _persistGalleryData(mergedTasks, mergedCols, mergedConvs, mergedTombstones);
+    }
+
+    if (options.syncAssetLibraries && incomingManifest['assetLibraries'] is List) {
+      final localLibs = await _loadLocalAssetLibraries();
+      final localAssets = await _loadLocalAssetItems();
+      final localPacks = await _loadLocalAssetPacks();
+      final canon = await _canonicalizeLocalAssets(localAssets);
+
+      final remoteLibs = _parseAssetLibraries(incomingManifest['assetLibraries']);
+      final remoteAssets = _parseAssetItems(incomingManifest['assetItems']);
+      final remotePacks = _parseAssetPacks(incomingManifest['assetPacks']);
+
+      final merged = mergeAssetLibraryBundle(
+        localLibs: localLibs,
+        localAssets: canon.updatedLocalAssets,
+        localPacks: localPacks,
+        remoteLibs: remoteLibs,
+        remoteAssets: remoteAssets,
+        remotePacks: remotePacks,
+        tombstones: mergedTombstones,
+      );
+
+      // 若目标库为桌面直连文件夹，且新同步进来的图片已经在 ImageStore 中，则顺手落盘到直连文件夹
+      final hydratedAssets = await _materializeLinkedFolderAssets(
+        merged.libraries,
+        merged.localAssets,
+      );
+      await _saveLocalAssetData(merged.libraries, hydratedAssets, merged.packs);
+      mergedLibCount = merged.libraries.length;
+      mergedAssetCount = hydratedAssets.length;
+      mergedPackCount = merged.packs.length;
+    }
+
+    if (options.syncConfigs && incomingManifest['settings'] is Map) {
+      final currentSettings = await db.loadSettings();
+      final mergedSettings = AppSettings.fromJson(
+        Map<String, dynamic>.from(incomingManifest['settings'] as Map),
+      ).copyWith(cloudSync: currentSettings.cloudSync);
+      await db.saveSettings(mergedSettings);
+      settingsUpdated = true;
+    }
+
+    await db.putKv(_tombstonesKey, jsonEncode(mergedTombstones));
+    return CloudSyncSummary(
+      mergedTasks: mergedTaskCount,
+      mergedCollections: mergedColCount,
+      mergedConversations: mergedConvCount,
+      mergedAssetLibraries: mergedLibCount,
+      mergedAssetItems: mergedAssetCount,
+      mergedAssetPacks: mergedPackCount,
+      settingsUpdated: settingsUpdated,
+    );
+  }
+
+  /// 执行一次完整的云端（S3 / WebDAV）双向增量合并同步
   Future<CloudSyncSummary> syncNow(
     CloudSyncConfig config, {
     void Function(CloudSyncProgress progress)? onProgress,
@@ -233,11 +609,28 @@ class CloudSyncService {
       throw Exception('请先填写完整的云同步配置并启用同步');
     }
     final adapter = _adapterFor(config);
-    onProgress?.call(const CloudSyncProgress('正在连接云端存储…'));
+    return syncWithTransport(
+      adapter,
+      config,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+      updateLastSyncAt: true,
+    );
+  }
+
+  /// 使用任意远端传输通道（S3 / WebDAV / 局域网直连）执行完整双向增量合并同步
+  Future<CloudSyncSummary> syncWithTransport(
+    SyncRemoteTransport adapter,
+    CloudSyncConfig config, {
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+    bool updateLastSyncAt = true,
+  }) async {
+    onProgress?.call(const CloudSyncProgress('正在连接对端存储…'));
     await adapter.ensureBaseDir();
 
     // 1. 拉取远端 manifest
-    onProgress?.call(const CloudSyncProgress('正在拉取云端索引…'));
+    onProgress?.call(const CloudSyncProgress('正在拉取远端索引…'));
     Map<String, dynamic> remoteManifest = {};
     final remoteBytes = await adapter.getBytes(_manifestFileName, cancelToken: cancelToken);
     if (remoteBytes != null && remoteBytes.isNotEmpty) {
@@ -251,78 +644,126 @@ class CloudSyncService {
 
     // 2. 合并删除墓碑
     final localTombstones = await _loadTombstones();
-    final remoteTombstones = <String, int>{};
-    if (remoteManifest['tombstones'] is Map) {
-      (remoteManifest['tombstones'] as Map).forEach((k, v) {
-        remoteTombstones['$k'] = (v as num?)?.toInt() ?? 0;
-      });
-    }
-    final mergedTombstones = <String, int>{...localTombstones};
-    remoteTombstones.forEach((k, v) {
-      final prev = mergedTombstones[k] ?? 0;
-      if (v > prev) mergedTombstones[k] = v;
-    });
+    final remoteTombstones = _parseTombstones(remoteManifest['tombstones']);
+    final mergedTombstones = _mergeTombstones(localTombstones, remoteTombstones);
 
     var uploadedImages = 0;
     var downloadedImages = 0;
     var mergedTaskCount = 0;
     var mergedColCount = 0;
     var mergedConvCount = 0;
+    var mergedLibCount = 0;
+    var mergedAssetCount = 0;
+    var mergedPackCount = 0;
     var settingsUpdated = false;
 
     List<TaskRecord> mergedTasks = await db.loadTasks();
     List<FavoriteCollection> mergedCols = await db.loadFavoriteCollections();
     List<AgentConversation> mergedConvs = await db.loadAgentConversations();
 
-    // 3. 合并任务、收藏夹与 Agent 对话
+    final localImageIds = await imageStore.listImageIds();
+    final syncIdToSourceId = <String, String>{
+      for (final id in localImageIds) id: id,
+    };
+    final wantedImageIds = <String>{};
+
+    // 3. 合并画廊（任务、收藏夹、Agent 对话）
     if (config.syncTasksAndImages) {
-      final remoteTasks = (remoteManifest['tasks'] as List?)
-              ?.whereType<Map>()
-              .map((e) => TaskRecord.fromJson(Map<String, dynamic>.from(e)))
-              .toList() ??
-          const <TaskRecord>[];
+      final remoteTasks = _parseTasks(remoteManifest['tasks']);
       mergedTasks = mergeTasks(mergedTasks, remoteTasks, mergedTombstones);
       mergedTaskCount = mergedTasks.length;
 
-      final remoteCols = (remoteManifest['collections'] as List?)
-              ?.whereType<Map>()
-              .map((e) => FavoriteCollection.fromJson(Map<String, dynamic>.from(e)))
-              .toList() ??
-          const <FavoriteCollection>[];
+      final remoteCols = _parseCollections(remoteManifest['collections']);
       mergedCols = _mergeCollections(mergedCols, remoteCols, mergedTombstones);
       mergedColCount = mergedCols.length;
 
-      final remoteConvs = (remoteManifest['agentConversations'] as List?)
-              ?.whereType<Map>()
-              .map((e) => AgentConversation.fromJson(Map<String, dynamic>.from(e)))
-              .toList() ??
-          const <AgentConversation>[];
+      final remoteConvs = _parseConversations(remoteManifest['agentConversations']);
       mergedConvs = _mergeConversations(mergedConvs, remoteConvs, mergedTombstones);
       mergedConvCount = mergedConvs.length;
 
-      // 收集全部被引用的图片 ID
-      final referencedIds = _collectReferencedImageIds(mergedTasks, mergedConvs);
-      final localIds = await imageStore.listImageIds();
+      wantedImageIds.addAll(_collectReferencedImageIds(mergedTasks, mergedConvs));
+    }
+
+    // 4. 合并角色与风格资产库（含桌面直连文件夹无痛跨端桥接）
+    List<AssetLibrary> mergedLibs = const [];
+    List<ReferenceAssetItem> mergedLocalAssets = const [];
+    List<ReferenceAssetItem> mergedWireAssets = const [];
+    List<ReferenceAssetPack> mergedPacks = const [];
+
+    if (config.syncAssetLibraries) {
+      onProgress?.call(const CloudSyncProgress('正在整理与合并角色资产库…'));
+      final localLibs = await _loadLocalAssetLibraries();
+      final localAssets = await _loadLocalAssetItems();
+      final localPacks = await _loadLocalAssetPacks();
+      final canon = await _canonicalizeLocalAssets(localAssets);
+      syncIdToSourceId.addAll(canon.syncIdToSourceId);
+
+      final remoteLibs = _parseAssetLibraries(remoteManifest['assetLibraries']);
+      final remoteAssets = _parseAssetItems(remoteManifest['assetItems']);
+      final remotePacks = _parseAssetPacks(remoteManifest['assetPacks']);
+
+      final bundle = mergeAssetLibraryBundle(
+        localLibs: localLibs,
+        localAssets: canon.updatedLocalAssets,
+        localPacks: localPacks,
+        remoteLibs: remoteLibs,
+        remoteAssets: remoteAssets,
+        remotePacks: remotePacks,
+        tombstones: mergedTombstones,
+      );
+      mergedLibs = bundle.libraries;
+      mergedLocalAssets = bundle.localAssets;
+      mergedWireAssets = bundle.wireAssets;
+      mergedPacks = bundle.packs;
+
+      mergedLibCount = mergedLibs.length;
+      mergedAssetCount = mergedLocalAssets.length;
+      mergedPackCount = mergedPacks.length;
+
+      // 依据同步策略收集需要双向传输的资产库图片 ID
+      final packReferencedAssetIds = <String>{
+        for (final pack in mergedPacks) ...pack.assetIds,
+      };
+      for (final wireItem in mergedWireAssets) {
+        if (ImageStore.isLinkedFileId(wireItem.imageId)) continue;
+        final shouldSyncImage = config.assetSyncMode == AssetSyncMode.all ||
+            wireItem.selectedAsReference ||
+            packReferencedAssetIds.contains(wireItem.id);
+        if (shouldSyncImage) {
+          wantedImageIds.add(wireItem.imageId);
+        }
+      }
+    }
+
+    // 5. 并发增量上传 / 下载缺失图片（画廊 + 资产库统一按内容哈希去重）
+    if (wantedImageIds.isNotEmpty) {
+      onProgress?.call(const CloudSyncProgress('正在比对增量图片列表…'));
       final remoteImageKeys = await adapter.listImageNames(cancelToken: cancelToken);
 
-      final toUpload = referencedIds
-          .where((id) => localIds.contains(id) && !remoteImageKeys.contains(id))
+      final toUpload = wantedImageIds
+          .where((id) =>
+              syncIdToSourceId.containsKey(id) && !remoteImageKeys.contains(id))
           .toList();
-      final toDownload = referencedIds
-          .where((id) => !localIds.contains(id) && remoteImageKeys.contains(id))
+      final toDownload = wantedImageIds
+          .where((id) =>
+              !syncIdToSourceId.containsKey(id) && remoteImageKeys.contains(id))
           .toList();
 
-      // 并发增量上传缺失图片
       await _runPool(
         items: toUpload,
         concurrency: config.concurrency,
         cancelToken: cancelToken,
         worker: (id, idx) async {
           onProgress?.call(
-            CloudSyncProgress('上传增量图片 (${idx + 1}/${toUpload.length})', idx + 1, toUpload.length),
+            CloudSyncProgress(
+              '上传增量图片 (${idx + 1}/${toUpload.length})',
+              idx + 1,
+              toUpload.length,
+            ),
           );
-          final bytes = await imageStore.readBytes(id);
-          if (bytes == null) return;
+          final sourceId = syncIdToSourceId[id] ?? id;
+          final bytes = await imageStore.readBytes(sourceId);
+          if (bytes == null || bytes.isEmpty) return;
           await adapter.putBytes(
             'images/$id',
             bytes,
@@ -333,43 +774,40 @@ class CloudSyncService {
         },
       );
 
-      // 并发增量下载缺失图片
       await _runPool(
         items: toDownload,
         concurrency: config.concurrency,
         cancelToken: cancelToken,
         worker: (id, idx) async {
           onProgress?.call(
-            CloudSyncProgress('下载缺失图片 (${idx + 1}/${toDownload.length})', idx + 1, toDownload.length),
+            CloudSyncProgress(
+              '下载缺失图片 (${idx + 1}/${toDownload.length})',
+              idx + 1,
+              toDownload.length,
+            ),
           );
           final bytes = await adapter.getBytes('images/$id', cancelToken: cancelToken);
-          if (bytes == null) return;
+          if (bytes == null || bytes.isEmpty) return;
           await imageStore.saveRawWithId(id, bytes);
           downloadedImages++;
         },
       );
-
-      // 写入合并后的本地数据库
-      for (final t in mergedTasks) {
-        await db.putTask(t);
-      }
-      for (final entry in mergedTombstones.entries) {
-        if (entry.key.startsWith('task:')) {
-          final id = entry.key.substring(5);
-          if (!mergedTasks.any((t) => t.id == id)) {
-            await db.deleteTask(id);
-          }
-        }
-      }
-      for (final c in mergedCols) {
-        await db.putFavoriteCollection(c);
-      }
-      for (final conv in mergedConvs) {
-        await db.putAgentConversation(conv);
-      }
     }
 
-    // 4. 可选配置同步（保留本机 cloudSync 凭据不被覆盖）
+    // 6. 落盘合并后的画廊与资产库（桌面直连文件夹库自动把新下载图片写入对应本地目录）
+    if (config.syncTasksAndImages) {
+      await _persistGalleryData(mergedTasks, mergedCols, mergedConvs, mergedTombstones);
+    }
+    if (config.syncAssetLibraries) {
+      final hydratedAssets = await _materializeLinkedFolderAssets(
+        mergedLibs,
+        mergedLocalAssets,
+      );
+      await _saveLocalAssetData(mergedLibs, hydratedAssets, mergedPacks);
+      mergedAssetCount = hydratedAssets.length;
+    }
+
+    // 7. 可选配置同步（保留本机 cloudSync 凭据与局域网记忆不被覆盖）
     AppSettings currentSettings = await db.loadSettings();
     Map<String, dynamic>? syncedSettingsJson;
     if (config.syncConfigs) {
@@ -388,11 +826,11 @@ class CloudSyncService {
       syncedSettingsJson = copy;
     }
 
-    // 5. 上传最新合并 manifest
-    onProgress?.call(const CloudSyncProgress('正在写入云端索引…'));
+    // 8. 写回合并后的最新 manifest
+    onProgress?.call(const CloudSyncProgress('正在写入最新同步索引…'));
     final now = DateTime.now().millisecondsSinceEpoch;
     final nextManifest = <String, dynamic>{
-      'version': 1,
+      'version': 2,
       'updatedAt': now,
       'tombstones': mergedTombstones,
       if (config.syncTasksAndImages) ...{
@@ -401,9 +839,22 @@ class CloudSyncService {
         'agentConversations': mergedConvs.map((e) => e.toJson()).toList(),
       } else ...{
         if (remoteManifest['tasks'] != null) 'tasks': remoteManifest['tasks'],
-        if (remoteManifest['collections'] != null) 'collections': remoteManifest['collections'],
+        if (remoteManifest['collections'] != null)
+          'collections': remoteManifest['collections'],
         if (remoteManifest['agentConversations'] != null)
           'agentConversations': remoteManifest['agentConversations'],
+      },
+      if (config.syncAssetLibraries) ...{
+        'assetLibraries': mergedLibs.map(_libraryToWireJson).toList(),
+        'assetItems': mergedWireAssets.map((e) => e.toJson()).toList(),
+        'assetPacks': mergedPacks.map((e) => e.toJson()).toList(),
+      } else ...{
+        if (remoteManifest['assetLibraries'] != null)
+          'assetLibraries': remoteManifest['assetLibraries'],
+        if (remoteManifest['assetItems'] != null)
+          'assetItems': remoteManifest['assetItems'],
+        if (remoteManifest['assetPacks'] != null)
+          'assetPacks': remoteManifest['assetPacks'],
       },
       if (syncedSettingsJson != null) ...{
         'settings': syncedSettingsJson,
@@ -422,9 +873,11 @@ class CloudSyncService {
     );
 
     await db.putKv(_tombstonesKey, jsonEncode(mergedTombstones));
-    await db.saveSettings(
-      currentSettings.copyWith(cloudSync: config.copyWith(lastSyncAt: now)),
-    );
+    if (updateLastSyncAt) {
+      await db.saveSettings(
+        currentSettings.copyWith(cloudSync: config.copyWith(lastSyncAt: now)),
+      );
+    }
 
     return CloudSyncSummary(
       uploadedImages: uploadedImages,
@@ -432,27 +885,132 @@ class CloudSyncService {
       mergedTasks: mergedTaskCount,
       mergedCollections: mergedColCount,
       mergedConversations: mergedConvCount,
+      mergedAssetLibraries: mergedLibCount,
+      mergedAssetItems: mergedAssetCount,
+      mergedAssetPacks: mergedPackCount,
       settingsUpdated: settingsUpdated,
     );
   }
 
-  /// 清理云端不再被 manifest 引用的孤立原图
+  Future<void> _persistGalleryData(
+    List<TaskRecord> mergedTasks,
+    List<FavoriteCollection> mergedCols,
+    List<AgentConversation> mergedConvs,
+    Map<String, int> mergedTombstones,
+  ) async {
+    for (final t in mergedTasks) {
+      await db.putTask(t);
+    }
+    for (final entry in mergedTombstones.entries) {
+      if (entry.key.startsWith('task:')) {
+        final id = entry.key.substring(5);
+        if (!mergedTasks.any((t) => t.id == id)) {
+          await db.deleteTask(id);
+        }
+      } else if (entry.key.startsWith('col:')) {
+        final id = entry.key.substring(4);
+        if (!mergedCols.any((c) => c.id == id)) {
+          await db.deleteFavoriteCollection(id);
+        }
+      } else if (entry.key.startsWith('conv:')) {
+        final id = entry.key.substring(5);
+        if (!mergedConvs.any((c) => c.id == id)) {
+          await db.deleteAgentConversation(id);
+        }
+      }
+    }
+    for (final c in mergedCols) {
+      await db.putFavoriteCollection(c);
+    }
+    for (final conv in mergedConvs) {
+      await db.putAgentConversation(conv);
+    }
+  }
+
+  /// 对桌面端绑定了 `linkedFolderPath` 的资产库：
+  /// 若新同步进来的条目目前指向 `ImageStore` 标准 ID，则自动将其落盘到关联本地目录并改写为 `local:` 直连引用
+  Future<List<ReferenceAssetItem>> _materializeLinkedFolderAssets(
+    List<AssetLibrary> libraries,
+    List<ReferenceAssetItem> assets,
+  ) async {
+    final linkedById = <String, AssetLibrary>{
+      for (final l in libraries)
+        if (l.isLinkedFolder) l.id: l,
+    };
+    if (linkedById.isEmpty) return assets;
+
+    final out = <ReferenceAssetItem>[];
+    for (final a in assets) {
+      final lib = linkedById[a.libraryId];
+      if (lib == null || ImageStore.isLinkedFileId(a.imageId)) {
+        out.add(a);
+        continue;
+      }
+      final dir = Directory(lib.linkedFolderPath!);
+      if (!await dir.exists()) {
+        out.add(a);
+        continue;
+      }
+      try {
+        final bytes = await imageStore.readBytes(a.imageId);
+        if (bytes == null || bytes.isEmpty) {
+          out.add(a);
+          continue;
+        }
+        final mime = ImageUtils.detectMimeFromBytes(bytes);
+        final ext = ImageUtils.extensionFromMime(mime);
+        final safeBase = a.name
+            .trim()
+            .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
+            .replaceAll(RegExp(r'\.+$'), '')
+            .trim();
+        final base = safeBase.isEmpty ? 'synced_asset' : safeBase;
+        var target = p.join(dir.path, '$base.$ext');
+        var suffix = 1;
+        while (await File(target).exists()) {
+          target = p.join(dir.path, '${base}_$suffix.$ext');
+          suffix++;
+        }
+        await File(target).writeAsBytes(bytes, flush: true);
+        out.add(
+          ReferenceAssetItem(
+            id: a.id,
+            libraryId: a.libraryId,
+            name: a.name,
+            hasCustomName: a.hasCustomName,
+            imageId: ImageStore.makeLinkedFileId(target),
+            mimeType: mime,
+            role: a.role,
+            note: a.note,
+            selectedAsReference: a.selectedAsReference,
+            isGeneratedOutput: a.isGeneratedOutput,
+            contentHash: a.imageId,
+            createdAt: a.createdAt,
+            lastUsedAt: a.lastUsedAt,
+          ),
+        );
+      } catch (_) {
+        out.add(a);
+      }
+    }
+    return out;
+  }
+
+  /// 清理云端不再被 manifest 引用的孤立原图（同时保留画廊与资产库引用的图片）
   Future<int> cleanRemoteOrphanImages(CloudSyncConfig config) async {
     final adapter = _adapterFor(config);
     final remoteBytes = await adapter.getBytes(_manifestFileName);
     if (remoteBytes == null || remoteBytes.isEmpty) return 0;
     final decoded = jsonDecode(utf8.decode(remoteBytes)) as Map<String, dynamic>;
-    final tasks = (decoded['tasks'] as List?)
-            ?.whereType<Map>()
-            .map((e) => TaskRecord.fromJson(Map<String, dynamic>.from(e)))
-            .toList() ??
-        const <TaskRecord>[];
-    final convs = (decoded['agentConversations'] as List?)
-            ?.whereType<Map>()
-            .map((e) => AgentConversation.fromJson(Map<String, dynamic>.from(e)))
-            .toList() ??
-        const <AgentConversation>[];
-    final referenced = _collectReferencedImageIds(tasks, convs);
+    final tasks = _parseTasks(decoded['tasks']);
+    final convs = _parseConversations(decoded['agentConversations']);
+    final assetItems = _parseAssetItems(decoded['assetItems']);
+    final referenced = _collectReferencedImageIds(tasks, convs)
+      ..addAll(
+        assetItems
+            .map((a) => a.imageId)
+            .where((id) => !ImageStore.isLinkedFileId(id)),
+      );
     final remoteNames = await adapter.listImageNames();
     var removed = 0;
     for (final name in remoteNames) {
@@ -480,6 +1038,259 @@ class CloudSyncService {
     return count;
   }
 
+  /// 合并双端资产库、资产条目与套组：
+  /// 1. 同名库自动归并（避免手机相册「芙莉莲」与电脑直连文件夹「芙莉莲」分成两个重复库）；
+  /// 2. 本机私有绑定字段（`linkedFolderPath` / `sourceAlbumName` / `syncToAlbum`）完整保留在本机；
+  /// 3. 按 `(libraryId, canonicalSyncId)` 与 `id` 去重，并遵守 `assetLib:` / `assetItem:` / `assetPack:` 墓碑。
+  static ({
+    List<AssetLibrary> libraries,
+    List<ReferenceAssetItem> localAssets,
+    List<ReferenceAssetItem> wireAssets,
+    List<ReferenceAssetPack> packs,
+  }) mergeAssetLibraryBundle({
+    required List<AssetLibrary> localLibs,
+    required List<ReferenceAssetItem> localAssets,
+    required List<ReferenceAssetPack> localPacks,
+    required List<AssetLibrary> remoteLibs,
+    required List<ReferenceAssetItem> remoteAssets,
+    required List<ReferenceAssetPack> remotePacks,
+    required Map<String, int> tombstones,
+  }) {
+    final localLibById = {for (final l in localLibs) l.id: l};
+    final mergedLibById = <String, AssetLibrary>{};
+    final canonicalIdByLowerName = <String, String>{};
+    final libIdRemap = <String, String>{};
+
+    bool isDeletedLib(AssetLibrary l) {
+      final delAt = tombstones['assetLib:${l.id}'] ?? 0;
+      return delAt > l.updatedAt;
+    }
+
+    // 先处理本机库，确保本机私有路径/相册绑定作为基准保留
+    for (final l in localLibs) {
+      if (isDeletedLib(l)) continue;
+      mergedLibById[l.id] = l;
+      final nameKey = l.name.trim().toLowerCase();
+      if (nameKey.isNotEmpty) {
+        canonicalIdByLowerName.putIfAbsent(nameKey, () => l.id);
+      }
+    }
+
+    for (final r in remoteLibs) {
+      if (isDeletedLib(r)) continue;
+      final nameKey = r.name.trim().toLowerCase();
+      final existingById = mergedLibById[r.id];
+      if (existingById != null) {
+        if (r.updatedAt > existingById.updatedAt) {
+          mergedLibById[r.id] = existingById.copyWith(
+            name: r.name,
+            defaultRole: r.defaultRole,
+            roleNote: r.roleNote,
+            clearRoleNote: r.roleNote == null,
+            defaultPromptSuffix: r.defaultPromptSuffix,
+            clearPromptSuffix: r.defaultPromptSuffix == null,
+            autoSaveGenerated: r.autoSaveGenerated,
+            updatedAt: r.updatedAt,
+          );
+        }
+        continue;
+      }
+
+      // 同名库智能归并（例如手机导入的「角色A」与电脑直连文件夹「角色A」）
+      final sameNameId = nameKey.isNotEmpty ? canonicalIdByLowerName[nameKey] : null;
+      if (sameNameId != null && mergedLibById.containsKey(sameNameId)) {
+        libIdRemap[r.id] = sameNameId;
+        final existing = mergedLibById[sameNameId]!;
+        if (r.updatedAt > existing.updatedAt) {
+          mergedLibById[sameNameId] = existing.copyWith(
+            defaultRole: r.defaultRole,
+            roleNote: r.roleNote ?? existing.roleNote,
+            defaultPromptSuffix:
+                r.defaultPromptSuffix ?? existing.defaultPromptSuffix,
+            autoSaveGenerated: r.autoSaveGenerated || existing.autoSaveGenerated,
+            updatedAt: r.updatedAt,
+          );
+        }
+        continue;
+      }
+
+      mergedLibById[r.id] = AssetLibrary(
+        id: r.id,
+        name: r.name,
+        defaultRole: r.defaultRole,
+        roleNote: r.roleNote,
+        defaultPromptSuffix: r.defaultPromptSuffix,
+        autoSaveGenerated: r.autoSaveGenerated,
+        sourceAlbumName: localLibById[r.id]?.sourceAlbumName,
+        syncToAlbum: localLibById[r.id]?.syncToAlbum ?? false,
+        linkedFolderPath: localLibById[r.id]?.linkedFolderPath,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      );
+      if (nameKey.isNotEmpty) {
+        canonicalIdByLowerName.putIfAbsent(nameKey, () => r.id);
+      }
+    }
+
+    String remapLibId(String id) => libIdRemap[id] ?? id;
+
+    String? canonicalSyncIdOf(ReferenceAssetItem item) {
+      if (!ImageStore.isLinkedFileId(item.imageId)) return item.imageId;
+      if (item.contentHash != null &&
+          _canonicalImageIdRe.hasMatch(item.contentHash!.trim())) {
+        return item.contentHash!.trim();
+      }
+      return null;
+    }
+
+    bool isDeletedItem(ReferenceAssetItem a) {
+      final delAt = tombstones['assetItem:${a.id}'] ?? 0;
+      final ver = a.lastUsedAt > a.createdAt ? a.lastUsedAt : a.createdAt;
+      if (delAt > ver) return true;
+      final libId = remapLibId(a.libraryId);
+      if (!mergedLibById.containsKey(libId)) return true;
+      return false;
+    }
+
+    // 合并条目：同时按 id 与 (libraryId, canonicalSyncId) 去重，保留本机直连 local: 路径
+    final localByKey = <String, ReferenceAssetItem>{};
+    final wireByKey = <String, ReferenceAssetItem>{};
+    final assetIdRemap = <String, String>{};
+
+    void upsertItem(ReferenceAssetItem item, {required bool isLocal}) {
+      if (isDeletedItem(item)) return;
+      final targetLibId = remapLibId(item.libraryId);
+      final normalizedItem = targetLibId == item.libraryId
+          ? item
+          : item.copyWith(libraryId: targetLibId);
+      final syncId = canonicalSyncIdOf(normalizedItem);
+      final dedupKey = syncId != null ? '$targetLibId::$syncId' : 'id::${normalizedItem.id}';
+
+      final wireCopy = syncId != null
+          ? ReferenceAssetItem(
+              id: normalizedItem.id,
+              libraryId: targetLibId,
+              name: normalizedItem.name,
+              hasCustomName: normalizedItem.hasCustomName,
+              imageId: syncId,
+              mimeType: normalizedItem.mimeType,
+              role: normalizedItem.role,
+              note: normalizedItem.note,
+              selectedAsReference: normalizedItem.selectedAsReference,
+              isGeneratedOutput: normalizedItem.isGeneratedOutput,
+              contentHash: syncId,
+              createdAt: normalizedItem.createdAt,
+              lastUsedAt: normalizedItem.lastUsedAt,
+            )
+          : normalizedItem;
+
+      final existingLocal = localByKey[dedupKey];
+      if (existingLocal == null) {
+        localByKey[dedupKey] = normalizedItem;
+        wireByKey[dedupKey] = wireCopy;
+        return;
+      }
+
+      final exVer = existingLocal.lastUsedAt > existingLocal.createdAt
+          ? existingLocal.lastUsedAt
+          : existingLocal.createdAt;
+      final newVer = normalizedItem.lastUsedAt > normalizedItem.createdAt
+          ? normalizedItem.lastUsedAt
+          : normalizedItem.createdAt;
+
+      // 优先保留已有直连 local: 文件路径，仅用较新记录更新元数据（角色/备注/勾选状态/自定义名）
+      final winnerMeta = newVer > exVer ? normalizedItem : existingLocal;
+      final preferredImageId = ImageStore.isLinkedFileId(existingLocal.imageId)
+          ? existingLocal.imageId
+          : (isLocal ? normalizedItem.imageId : existingLocal.imageId);
+      final keepId = existingLocal.id;
+      if (normalizedItem.id != keepId) {
+        assetIdRemap[normalizedItem.id] = keepId;
+      }
+
+      localByKey[dedupKey] = ReferenceAssetItem(
+        id: keepId,
+        libraryId: targetLibId,
+        name: winnerMeta.name,
+        hasCustomName: winnerMeta.hasCustomName,
+        imageId: preferredImageId,
+        mimeType: winnerMeta.mimeType,
+        role: winnerMeta.role,
+        note: winnerMeta.note,
+        selectedAsReference: winnerMeta.selectedAsReference,
+        isGeneratedOutput:
+            existingLocal.isGeneratedOutput || normalizedItem.isGeneratedOutput,
+        contentHash: syncId ?? existingLocal.contentHash ?? normalizedItem.contentHash,
+        createdAt: existingLocal.createdAt < normalizedItem.createdAt
+            ? existingLocal.createdAt
+            : normalizedItem.createdAt,
+        lastUsedAt: newVer > exVer ? newVer : exVer,
+      );
+
+      if (syncId != null) {
+        wireByKey[dedupKey] = ReferenceAssetItem(
+          id: keepId,
+          libraryId: targetLibId,
+          name: winnerMeta.name,
+          hasCustomName: winnerMeta.hasCustomName,
+          imageId: syncId,
+          mimeType: winnerMeta.mimeType,
+          role: winnerMeta.role,
+          note: winnerMeta.note,
+          selectedAsReference: winnerMeta.selectedAsReference,
+          isGeneratedOutput:
+              existingLocal.isGeneratedOutput || normalizedItem.isGeneratedOutput,
+          contentHash: syncId,
+          createdAt: existingLocal.createdAt < normalizedItem.createdAt
+              ? existingLocal.createdAt
+              : normalizedItem.createdAt,
+          lastUsedAt: newVer > exVer ? newVer : exVer,
+        );
+      }
+    }
+
+    for (final a in localAssets) {
+      upsertItem(a, isLocal: true);
+    }
+    for (final a in remoteAssets) {
+      upsertItem(a, isLocal: false);
+    }
+
+    final mergedLocalList = localByKey.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final mergedWireList = wireByKey.values
+        .where((a) => !ImageStore.isLinkedFileId(a.imageId))
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final validAssetIds = mergedLocalList.map((e) => e.id).toSet();
+
+    // 合并跨库套组
+    final packById = <String, ReferenceAssetPack>{};
+    for (final pack in [...remotePacks, ...localPacks]) {
+      final delAt = tombstones['assetPack:${pack.id}'] ?? 0;
+      if (delAt > pack.createdAt) continue;
+      final remappedIds = pack.assetIds
+          .map((id) => assetIdRemap[id] ?? id)
+          .where(validAssetIds.contains)
+          .toSet()
+          .toList();
+      if (remappedIds.isEmpty) continue;
+      packById[pack.id] = pack.copyWith(assetIds: remappedIds);
+    }
+
+    final mergedLibsList = mergedLibById.values.toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final mergedPacksList = packById.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    return (
+      libraries: mergedLibsList,
+      localAssets: mergedLocalList,
+      wireAssets: mergedWireList,
+      packs: mergedPacksList,
+    );
+  }
+
   /// 按记录时间戳与墓碑合并本地和远端任务列表
   static List<TaskRecord> mergeTasks(
     List<TaskRecord> local,
@@ -505,6 +1316,73 @@ class CloudSyncService {
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return list;
   }
+
+  static Map<String, int> _parseTombstones(dynamic raw) {
+    final out = <String, int>{};
+    if (raw is Map) {
+      raw.forEach((k, v) {
+        out['$k'] = (v as num?)?.toInt() ?? 0;
+      });
+    }
+    return out;
+  }
+
+  static Map<String, int> _mergeTombstones(
+    Map<String, int> local,
+    Map<String, int> remote,
+  ) {
+    final merged = <String, int>{...local};
+    remote.forEach((k, v) {
+      final prev = merged[k] ?? 0;
+      if (v > prev) merged[k] = v;
+    });
+    return merged;
+  }
+
+  static List<TaskRecord> _parseTasks(dynamic raw) =>
+      (raw as List?)
+          ?.whereType<Map>()
+          .map((e) => TaskRecord.fromJson(Map<String, dynamic>.from(e)))
+          .toList() ??
+      const <TaskRecord>[];
+
+  static List<FavoriteCollection> _parseCollections(dynamic raw) =>
+      (raw as List?)
+          ?.whereType<Map>()
+          .map((e) => FavoriteCollection.fromJson(Map<String, dynamic>.from(e)))
+          .toList() ??
+      const <FavoriteCollection>[];
+
+  static List<AgentConversation> _parseConversations(dynamic raw) =>
+      (raw as List?)
+          ?.whereType<Map>()
+          .map((e) => AgentConversation.fromJson(Map<String, dynamic>.from(e)))
+          .toList() ??
+      const <AgentConversation>[];
+
+  static List<AssetLibrary> _parseAssetLibraries(dynamic raw) =>
+      (raw as List?)
+          ?.whereType<Map>()
+          .map((e) => AssetLibrary.fromJson(Map<String, dynamic>.from(e)))
+          .where((l) => l.id.isNotEmpty)
+          .toList() ??
+      const <AssetLibrary>[];
+
+  static List<ReferenceAssetItem> _parseAssetItems(dynamic raw) =>
+      (raw as List?)
+          ?.whereType<Map>()
+          .map((e) => ReferenceAssetItem.fromJson(Map<String, dynamic>.from(e)))
+          .where((a) => a.id.isNotEmpty && a.imageId.isNotEmpty)
+          .toList() ??
+      const <ReferenceAssetItem>[];
+
+  static List<ReferenceAssetPack> _parseAssetPacks(dynamic raw) =>
+      (raw as List?)
+          ?.whereType<Map>()
+          .map((e) => ReferenceAssetPack.fromJson(Map<String, dynamic>.from(e)))
+          .where((p) => p.id.isNotEmpty)
+          .toList() ??
+      const <ReferenceAssetPack>[];
 
   static List<FavoriteCollection> _mergeCollections(
     List<FavoriteCollection> local,
@@ -547,18 +1425,25 @@ class CloudSyncService {
   ) {
     final ids = <String>{};
     for (final t in tasks) {
-      ids.addAll(t.outputImageIds);
-      ids.addAll(t.inputImageIds);
-      if (t.maskImageId != null) ids.add(t.maskImageId!);
-      if (t.markupImageId != null) ids.add(t.markupImageId!);
+      ids.addAll(t.outputImageIds.where((id) => !ImageStore.isLinkedFileId(id)));
+      ids.addAll(t.inputImageIds.where((id) => !ImageStore.isLinkedFileId(id)));
+      ids.addAll(
+        t.transparentOriginalImages.where((id) => !ImageStore.isLinkedFileId(id)),
+      );
+      if (t.maskImageId != null && !ImageStore.isLinkedFileId(t.maskImageId!)) {
+        ids.add(t.maskImageId!);
+      }
+      if (t.markupImageId != null && !ImageStore.isLinkedFileId(t.markupImageId!)) {
+        ids.add(t.markupImageId!);
+      }
     }
     for (final c in convs) {
       for (final m in c.messages) {
-        ids.addAll(m.imageIds);
+        ids.addAll(m.imageIds.where((id) => !ImageStore.isLinkedFileId(id)));
       }
       for (final branch in c.branches) {
         for (final m in branch) {
-          ids.addAll(m.imageIds);
+          ids.addAll(m.imageIds.where((id) => !ImageStore.isLinkedFileId(id)));
         }
       }
     }
@@ -582,24 +1467,13 @@ class CloudSyncService {
       }
     }
 
-    await Future.wait(List.generate(limit < items.length ? limit : items.length, (_) => runWorker()));
+    await Future.wait(
+      List.generate(limit < items.length ? limit : items.length, (_) => runWorker()),
+    );
   }
 }
 
-abstract class _RemoteAdapter {
-  Future<void> ensureBaseDir();
-  Future<Uint8List?> getBytes(String relativeKey, {CancelToken? cancelToken});
-  Future<void> putBytes(
-    String relativeKey,
-    Uint8List bytes, {
-    required String contentType,
-    CancelToken? cancelToken,
-  });
-  Future<void> deleteObject(String relativeKey);
-  Future<Set<String>> listImageNames({CancelToken? cancelToken});
-}
-
-class _S3Adapter implements _RemoteAdapter {
+class _S3Adapter implements SyncRemoteTransport {
   final CloudSyncConfig config;
   final Dio dio;
 
@@ -713,7 +1587,7 @@ class _S3Adapter implements _RemoteAdapter {
   }
 }
 
-class _WebDavAdapter implements _RemoteAdapter {
+class _WebDavAdapter implements SyncRemoteTransport {
   final CloudSyncConfig config;
   final Dio dio;
 

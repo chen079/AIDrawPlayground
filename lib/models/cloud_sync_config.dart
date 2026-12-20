@@ -7,7 +7,19 @@ enum CloudSyncProtocol {
   }
 }
 
-/// 多设备增量云同步配置（支持 S3 兼容存储与标准 WebDAV）
+/// 资产库图片同步策略
+enum AssetSyncMode {
+  /// 同步资产库内的全部图片（双端完整镜像）
+  all,
+  /// 仅同步已勾选为「参考资产」的核心图（大幅节省空间与流量）
+  pinnedOnly;
+
+  static AssetSyncMode fromString(String? value) {
+    return value == 'pinnedOnly' ? AssetSyncMode.pinnedOnly : AssetSyncMode.all;
+  }
+}
+
+/// 多设备增量同步配置（支持 S3 兼容存储、标准 WebDAV 与局域网直连记忆）
 class CloudSyncConfig {
   final bool enabled;
   final CloudSyncProtocol protocol;
@@ -27,12 +39,18 @@ class CloudSyncConfig {
   final String webdavPassword;
   final String webdavPrefix;
 
-  // 同步策略
+  // 同步内容与策略
   final bool syncConfigs;
   final bool syncTasksAndImages;
+  final bool syncAssetLibraries;
+  final AssetSyncMode assetSyncMode;
   final bool autoSyncOnStartup;
   final int concurrency;
   final int? lastSyncAt;
+
+  // 局域网直连上次连接记忆（方便一键重连）
+  final String lastLanHost;
+  final int lastLanPort;
 
   const CloudSyncConfig({
     this.enabled = false,
@@ -50,9 +68,13 @@ class CloudSyncConfig {
     this.webdavPrefix = 'ai-draw-playground',
     this.syncConfigs = false,
     this.syncTasksAndImages = true,
+    this.syncAssetLibraries = true,
+    this.assetSyncMode = AssetSyncMode.all,
     this.autoSyncOnStartup = false,
     this.concurrency = 4,
     this.lastSyncAt,
+    this.lastLanHost = '',
+    this.lastLanPort = 47921,
   });
 
   bool get isConfigured {
@@ -82,9 +104,13 @@ class CloudSyncConfig {
     String? webdavPrefix,
     bool? syncConfigs,
     bool? syncTasksAndImages,
+    bool? syncAssetLibraries,
+    AssetSyncMode? assetSyncMode,
     bool? autoSyncOnStartup,
     int? concurrency,
     int? lastSyncAt,
+    String? lastLanHost,
+    int? lastLanPort,
   }) {
     return CloudSyncConfig(
       enabled: enabled ?? this.enabled,
@@ -102,9 +128,13 @@ class CloudSyncConfig {
       webdavPrefix: webdavPrefix ?? this.webdavPrefix,
       syncConfigs: syncConfigs ?? this.syncConfigs,
       syncTasksAndImages: syncTasksAndImages ?? this.syncTasksAndImages,
+      syncAssetLibraries: syncAssetLibraries ?? this.syncAssetLibraries,
+      assetSyncMode: assetSyncMode ?? this.assetSyncMode,
       autoSyncOnStartup: autoSyncOnStartup ?? this.autoSyncOnStartup,
       concurrency: (concurrency ?? this.concurrency).clamp(1, 16),
       lastSyncAt: lastSyncAt ?? this.lastSyncAt,
+      lastLanHost: lastLanHost ?? this.lastLanHost,
+      lastLanPort: (lastLanPort ?? this.lastLanPort).clamp(1024, 65535),
     );
   }
 
@@ -125,9 +155,13 @@ class CloudSyncConfig {
       webdavPrefix: json['webdavPrefix'] as String? ?? 'ai-draw-playground',
       syncConfigs: json['syncConfigs'] as bool? ?? false,
       syncTasksAndImages: json['syncTasksAndImages'] as bool? ?? true,
+      syncAssetLibraries: json['syncAssetLibraries'] as bool? ?? true,
+      assetSyncMode: AssetSyncMode.fromString(json['assetSyncMode'] as String?),
       autoSyncOnStartup: json['autoSyncOnStartup'] as bool? ?? false,
       concurrency: (json['concurrency'] as num?)?.toInt().clamp(1, 16) ?? 4,
       lastSyncAt: (json['lastSyncAt'] as num?)?.toInt(),
+      lastLanHost: json['lastLanHost'] as String? ?? '',
+      lastLanPort: ((json['lastLanPort'] as num?)?.toInt() ?? 47921).clamp(1024, 65535),
     );
   }
 
@@ -147,8 +181,12 @@ class CloudSyncConfig {
         'webdavPrefix': webdavPrefix,
         'syncConfigs': syncConfigs,
         'syncTasksAndImages': syncTasksAndImages,
+        'syncAssetLibraries': syncAssetLibraries,
+        'assetSyncMode': assetSyncMode.name,
         'autoSyncOnStartup': autoSyncOnStartup,
         'concurrency': concurrency,
         if (lastSyncAt != null) 'lastSyncAt': lastSyncAt,
+        if (lastLanHost.isNotEmpty) 'lastLanHost': lastLanHost,
+        'lastLanPort': lastLanPort,
       };
 }

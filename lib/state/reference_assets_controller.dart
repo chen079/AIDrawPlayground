@@ -196,9 +196,12 @@ class ReferenceAssetsState {
 class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
   static const _uuid = Uuid();
   static const String defaultLibraryId = 'default';
-  static const String _librariesKvKey = 'reference_asset_libraries_v1';
-  static const String _assetsKvKey = 'reference_assets_v1';
-  static const String _packsKvKey = 'reference_asset_packs_v1';
+  static const String librariesKvKey = 'reference_asset_libraries_v1';
+  static const String assetsKvKey = 'reference_assets_v1';
+  static const String packsKvKey = 'reference_asset_packs_v1';
+  static const String _librariesKvKey = librariesKvKey;
+  static const String _assetsKvKey = assetsKvKey;
+  static const String _packsKvKey = packsKvKey;
 
   @override
   ReferenceAssetsState build() => ReferenceAssetsState();
@@ -364,6 +367,11 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       packs: nextPacks,
     );
     await _persist();
+    final syncSvc = ref.read(cloudSyncServiceProvider);
+    await syncSvc.recordTombstone('assetLib', libraryId);
+    for (final aid in removedAssetIds) {
+      await syncSvc.recordTombstone('assetItem', aid);
+    }
   }
 
   static String _pathKey(String path) {
@@ -1055,6 +1063,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
         .toList();
     state = state.copyWith(assets: nextAssets, packs: nextPacks);
     await _persist();
+    await ref.read(cloudSyncServiceProvider).recordTombstone('assetItem', assetId);
   }
 
   /// 将单张资产转为 Composer 参考图草稿（携带来源资产库 ID，支持成图自动回存）
@@ -1171,6 +1180,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       packs: state.packs.where((p) => p.id != packId).toList(),
     );
     await _persist();
+    await ref.read(cloudSyncServiceProvider).recordTombstone('assetPack', packId);
   }
 
   /// 将整套套组挂载到 Composer，返回挂载成功的图片数

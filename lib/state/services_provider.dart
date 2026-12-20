@@ -8,6 +8,7 @@ import '../services/app_update_service.dart';
 import '../services/background_keepalive_service.dart';
 import '../services/cloud_sync_service.dart';
 import '../services/image_host_service.dart';
+import '../services/lan_sync_service.dart';
 import '../services/notification_service.dart';
 import '../services/share_intent_service.dart';
 import '../services/tag_autocomplete_service.dart';
@@ -43,6 +44,16 @@ final cloudSyncServiceProvider = Provider<CloudSyncService>((ref) {
     db: ref.watch(localDatabaseProvider),
     imageStore: ref.watch(imageStoreProvider),
   );
+});
+
+final lanSyncServiceProvider = Provider<LanSyncService>((ref) {
+  final service = LanSyncService(
+    cloudSyncService: ref.watch(cloudSyncServiceProvider),
+  );
+  ref.onDispose(() {
+    service.stopServer();
+  });
+  return service;
 });
 
 final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {

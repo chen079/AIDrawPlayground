@@ -367,7 +367,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final release = await ref.read(appUpdateServiceProvider).checkForUpdate();
       if (!mounted) return;
       if (release == null) {
-        AppToast.success(context, '当前已是最新版本 (v1.6.3)');
+        AppToast.success(context, '当前已是最新版本 (v1.7.0)');
         return;
       }
       await showDialog(
@@ -1263,13 +1263,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 child: const Icon(Icons.cloud_sync_outlined, size: 20),
               ),
               title: Text(
-                str.cloudSync,
+                str.isEnglish ? 'Multi-Device Sync' : '多端同步（云同步 & 局域网直连）',
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: Text(
                 settings.cloudSync.isConfigured
-                    ? '已启用 · ${settings.cloudSync.protocol == CloudSyncProtocol.s3 ? 'S3 兼容存储' : 'WebDAV'}'
-                    : '未启用 · 跨手机/电脑增量同步历史图片与任务',
+                    ? '云同步已启用 (${settings.cloudSync.protocol == CloudSyncProtocol.s3 ? 'S3' : 'WebDAV'}) · 同步画廊与角色资产库 · 支持局域网直连'
+                    : '跨手机/电脑同步画廊、角色资产库与配置（支持 S3/WebDAV 与局域网 Wi-Fi 直连）',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12),
@@ -1910,7 +1910,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'v1.6.3 · Flutter Android & Windows AI 绘画客户端',
+                          'v1.7.0 · Flutter Android & Windows AI 绘画客户端',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
@@ -1954,7 +1954,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'AI Draw Playground',
-                  applicationVersion: '1.6.3',
+                  applicationVersion: '1.7.0',
                 ),
               ),
             ],
