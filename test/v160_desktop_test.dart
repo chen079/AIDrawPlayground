@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:ai_draw_playground/services/app_update_service.dart';
+import 'package:ai_draw_playground/services/gallery_album_service.dart';
 import 'package:ai_draw_playground/services/gallery_saver_service.dart';
 import 'package:ai_draw_playground/state/services_provider.dart';
 import 'package:ai_draw_playground/storage/image_store.dart';
@@ -87,6 +88,38 @@ void main() {
         expect(p.basename(saved2), 'sample_1.png');
       } finally {
         tempRoot.deleteSync(recursive: true);
+      }
+    });
+
+    test('GalleryAlbumService.scanDirectoriesAsAlbums 支持多文件夹并行扫描、按目录分库并自动去重', () async {
+      final root = Directory.systemTemp.createTempSync('aidraw_multi_dir_');
+      try {
+        final dirA = Directory(p.join(root.path, '角色A'))..createSync();
+        final dirB = Directory(p.join(root.path, '画风B'))..createSync();
+        final subC = Directory(p.join(root.path, '合集', '场景C'))
+          ..createSync(recursive: true);
+
+        File(p.join(dirA.path, 'a1.png')).writeAsBytesSync(const [1, 2, 3]);
+        File(p.join(dirA.path, 'a2.jpg')).writeAsBytesSync(const [1, 2, 3]);
+        File(p.join(dirA.path, 'notes.txt')).writeAsStringSync('ignore me');
+        File(p.join(dirB.path, 'b1.webp')).writeAsBytesSync(const [1, 2, 3]);
+        File(p.join(subC.path, 'c1.png')).writeAsBytesSync(const [1, 2, 3]);
+
+        // 同时传入多个独立目录 + 重叠父目录，验证不重复统计且按目录名分 3 个库
+        final albums = await GalleryAlbumService.scanDirectoriesAsAlbums([
+          dirA.path,
+          dirB.path,
+          p.join(root.path, '合集'),
+          dirA.path,
+        ]);
+
+        expect(albums.length, 3);
+        final byName = {for (final a in albums) a.name: a};
+        expect(byName['角色A']?.count, 2);
+        expect(byName['画风B']?.count, 1);
+        expect(byName['场景C']?.count, 1);
+      } finally {
+        root.deleteSync(recursive: true);
       }
     });
 

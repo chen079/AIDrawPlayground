@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +10,7 @@ import '../../models/reference_asset.dart';
 import '../../models/task_models.dart';
 import '../../services/gallery_album_service.dart';
 import '../../services/gallery_saver_service.dart';
+import '../../services/share_intent_service.dart';
 import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
@@ -1138,32 +1138,336 @@ class _ReferenceAssetsSheetBodyState
     }
   }
 
-  /// 从文件夹导入（兼容桌面/文件管理器目录，子文件夹自动分库）
+  /// 桌面端/本地文件夹批量导入：
+  /// 1. 在 Windows 上调用原生多选文件夹对话框，支持按住 Ctrl / Shift 一次选中多个文件夹；
+  /// 2. 自动扫描所选文件夹及其子文件夹并按目录分组，弹出预览勾选列表（支持「+ 继续添加文件夹」跨目录累加与默认角色选择）。
   Future<void> _importFromDirectory() async {
     try {
-      final dirUri = await FilePicker.pickDirectory(
-        dialogTitle: '选择包含参考图的相册文件夹',
+      final pickedDirs = await GalleryAlbumService.pickMultipleDirectories(
+        title: '选择一个或多个文件夹（按住 Ctrl / Shift 可多选）',
       );
-      if (dirUri == null || !mounted) return;
-      final dirPath = dirUri.scheme == 'file' ? dirUri.toFilePath() : dirUri.path;
-      if (dirPath.trim().isEmpty) return;
+      if (pickedDirs.isEmpty || !mounted) return;
+
       setState(() => _importing = true);
-      final items = await GalleryAlbumService.scanDirectoryImages(dirPath);
-      if (items.isEmpty) {
-        if (mounted) AppToast.info(context, '所选文件夹内未找到图片文件');
+      final initialAlbums =
+          await GalleryAlbumService.scanDirectoriesAsAlbums(pickedDirs);
+      if (!mounted) return;
+      setState(() => _importing = false);
+
+      if (initialAlbums.isEmpty) {
+        AppToast.info(context, '所选文件夹内未找到图片文件');
         return;
       }
+
+      await _openDesktopFolderBatchImportSheet(initialAlbums);
+    } catch (e) {
+      if (mounted) AppToast.error(context, '读取文件夹失败：$e');
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  /// 桌面端批量文件夹勾选与确认导入弹窗（支持继续追加多个文件夹、搜索、全选/反选与设置默认角色）
+  Future<void> _openDesktopFolderBatchImportSheet(
+    List<LocalFolderAlbum> initialAlbums,
+  ) async {
+    final albumMap = <String, LocalFolderAlbum>{
+      for (final a in initialAlbums) a.dirPath.toLowerCase(): a,
+    };
+    final selectedKeys = <String>{...albumMap.keys};
+    var defaultRole = ReferenceImageRole.subject;
+    var query = '';
+    var addingMore = false;
+
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 820),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final theme = Theme.of(ctx);
+          final allAlbums = albumMap.values.toList()
+            ..sort(
+              (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+            );
+          final kw = query.trim().toLowerCase();
+          final filtered = kw.isEmpty
+              ? allAlbums
+              : allAlbums
+                  .where(
+                    (a) =>
+                        a.name.toLowerCase().contains(kw) ||
+                        a.dirPath.toLowerCase().contains(kw),
+                  )
+                  .toList();
+          final totalSelectedPhotos = allAlbums
+              .where((a) => selectedKeys.contains(a.dirPath.toLowerCase()))
+              .fold<int>(0, (sum, a) => sum + a.count);
+
+          Future<void> addMoreFolders() async {
+            setModalState(() => addingMore = true);
+            try {
+              final moreDirs =
+                  await GalleryAlbumService.pickMultipleDirectories(
+                title: '继续添加更多文件夹（按住 Ctrl / Shift 可多选）',
+              );
+              if (moreDirs.isEmpty) return;
+              final scanned =
+                  await GalleryAlbumService.scanDirectoriesAsAlbums(moreDirs);
+              if (scanned.isEmpty) {
+                if (ctx.mounted) {
+                  AppToast.info(ctx, '新选择的文件夹内未找到图片文件');
+                }
+                return;
+              }
+              setModalState(() {
+                for (final a in scanned) {
+                  final key = a.dirPath.toLowerCase();
+                  albumMap[key] = a;
+                  selectedKeys.add(key);
+                }
+              });
+            } finally {
+              if (ctx.mounted) {
+                setModalState(() => addingMore = false);
+              }
+            }
+          }
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.82,
+            minChildSize: 0.5,
+            maxChildSize: 0.94,
+            builder: (_, sc) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '批量导入文件夹 (${allAlbums.length})',
+                              style: theme.textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              '每个勾选文件夹将自动按文件夹名分别建库，支持跨目录继续添加',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        onPressed: addingMore ? null : addMoreFolders,
+                        icon: addingMore
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.create_new_folder_outlined,
+                                size: 16),
+                        label: const Text(
+                          '继续添加',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (v) => setModalState(() => query = v),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            prefixIcon: Icon(Icons.search_rounded, size: 18),
+                            hintText: '搜索文件夹名称或路径…',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        onPressed: () {
+                          setModalState(() {
+                            if (selectedKeys.length == allAlbums.length) {
+                              selectedKeys.clear();
+                            } else {
+                              selectedKeys
+                                ..clear()
+                                ..addAll(albumMap.keys);
+                            }
+                          });
+                        },
+                        child: Text(
+                          selectedKeys.length == allAlbums.length
+                              ? '取消全选'
+                              : '全选',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 34,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    children: [
+                      const Center(
+                        child: Text('默认角色：', style: TextStyle(fontSize: 12)),
+                      ),
+                      for (final r in ReferenceImageRole.values) ...[
+                        ChoiceChip(
+                          avatar: Icon(r.icon, size: 14),
+                          label: Text(r.shortLabelZh,
+                              style: const TextStyle(fontSize: 12)),
+                          selected: defaultRole == r,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              setModalState(() => defaultRole = r),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView.builder(
+                    controller: sc,
+                    itemCount: filtered.length,
+                    itemBuilder: (_, idx) {
+                      final album = filtered[idx];
+                      final key = album.dirPath.toLowerCase();
+                      final checked = selectedKeys.contains(key);
+                      return CheckboxListTile(
+                        value: checked,
+                        onChanged: (v) => setModalState(() {
+                          if (v == true) {
+                            selectedKeys.add(key);
+                          } else {
+                            selectedKeys.remove(key);
+                          }
+                        }),
+                        secondary: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: Image.file(
+                              File(album.coverPath),
+                              fit: BoxFit.cover,
+                              cacheWidth: 120,
+                              errorBuilder: (_, _, _) => Container(
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
+                                child: const Icon(Icons.folder_outlined,
+                                    size: 20),
+                              ),
+                            ),
+                          ),
+                        ),
+                        title: Text(
+                          album.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          '${album.count} 张图片 · ${album.dirPath}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: selectedKeys.isEmpty
+                            ? null
+                            : () => Navigator.of(ctx).pop(true),
+                        icon: const Icon(Icons.folder_copy_outlined, size: 18),
+                        label: Text(
+                          selectedKeys.isEmpty
+                              ? '请勾选要导入的文件夹'
+                              : '批量导入 ${selectedKeys.length} 个文件夹（共 $totalSelectedPhotos 张图）',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    if (confirmed != true || selectedKeys.isEmpty || !mounted) return;
+
+    setState(() => _importing = true);
+    try {
+      final selectedItems = <SharedImageItem>[];
+      for (final key in selectedKeys) {
+        final album = albumMap[key];
+        if (album != null) {
+          selectedItems.addAll(album.items);
+        }
+      }
+      if (selectedItems.isEmpty) return;
+
       final summary = await ref
           .read(referenceAssetsProvider.notifier)
-          .importGroupedByAlbum(items, cleanupTempFiles: false);
+          .importGroupedByAlbum(
+            selectedItems,
+            defaultRole: defaultRole,
+            cleanupTempFiles: false,
+          );
       if (mounted) {
+        final dupMsg = summary.skippedDuplicates > 0
+            ? '，已跳过 ${summary.skippedDuplicates} 张重复图'
+            : '';
         AppToast.success(
           context,
-          '已导入 ${summary.librariesAffected} 个资产库（${summary.addedCount} 张图片）',
+          '已批量导入 ${summary.librariesAffected} 个资产库（共 ${summary.addedCount} 张$dupMsg）',
         );
       }
     } catch (e) {
-      if (mounted) AppToast.error(context, '读取文件夹失败：$e');
+      if (mounted) AppToast.error(context, '批量导入失败：$e');
     } finally {
       if (mounted) setState(() => _importing = false);
     }
@@ -2159,7 +2463,7 @@ class _ReferenceAssetsSheetBodyState
                   size: 16,
                 ),
                 label: Text(
-                  GallerySaverService.isDesktop ? '导入文件夹' : '导入相册',
+                  GallerySaverService.isDesktop ? '批量导入' : '导入相册',
                   maxLines: 1,
                   softWrap: false,
                 ),
@@ -2242,7 +2546,7 @@ class _ReferenceAssetsSheetBodyState
                           const SizedBox(height: 6),
                           Text(
                             GallerySaverService.isDesktop
-                                ? '点击右上角「导入文件夹」可选择本地图片文件夹（含子目录），自动按文件夹名分别建库。'
+                                ? '点击右上角「批量导入」可按住 Ctrl / Shift 一次多选多个文件夹（或选父目录自动识别子文件夹），并支持继续追加跨目录批量建库。'
                                 : '点击右上角「导入相册」可一次勾选整册或多个相册自动按相册名建库；也可直接从系统相册通过分享按钮批量导入。',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(

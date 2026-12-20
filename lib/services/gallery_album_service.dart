@@ -1,6 +1,9 @@
 import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
 import 'share_intent_service.dart';
@@ -20,10 +23,38 @@ class DevicePhotoAlbum {
   });
 }
 
-/// Android MediaStore 本机相册列表与整册导入服务
+/// 桌面端本地文件夹分组摘要（用于批量多选导入资产库）
+class LocalFolderAlbum {
+  final String dirPath;
+  final String name;
+  final String coverPath;
+  final List<SharedImageItem> items;
+
+  const LocalFolderAlbum({
+    required this.dirPath,
+    required this.name,
+    required this.coverPath,
+    required this.items,
+  });
+
+  int get count => items.length;
+}
+
+/// 本机相册 / 本地多文件夹扫描与批量导入服务
 class GalleryAlbumService {
   static const MethodChannel _channel =
       MethodChannel('com.chen079.ai_draw_playground/gallery_albums');
+  static const MethodChannel _desktopPickerChannel =
+      MethodChannel('com.chen079.ai_draw_playground/desktop_picker');
+
+  static const Set<String> _imageExtensions = {
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.webp',
+    '.gif',
+    '.bmp',
+  };
 
   static bool get isSupported => !kIsWeb && Platform.isAndroid;
 
@@ -89,36 +120,105 @@ class GalleryAlbumService {
     return out;
   }
 
+  /// 桌面端选择一个或多个本地文件夹：
+  /// - Windows：优先调用原生 Win32 `IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT`)，
+  ///   支持在资源管理器弹窗中按住 Ctrl / Shift / 框选一次选中多个文件夹
+  /// - 其他桌面平台 / 回退：调用 `FilePicker.pickDirectory`
+  static Future<List<String>> pickMultipleDirectories({String? title}) async {
+    final dialogTitle = title ?? '选择一个或多个文件夹（按住 Ctrl / Shift 可多选）';
+    if (!kIsWeb && Platform.isWindows) {
+      try {
+        final raw = await _desktopPickerChannel.invokeMethod<List<dynamic>>(
+          'pickMultipleDirectories',
+          {'title': dialogTitle},
+        );
+        if (raw != null) {
+          return raw
+              .map((e) => '$e'.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {
+        // 通道不可用时（例如测试环境）回退到单目录选择器
+      }
+    }
+
+    final dirUri = await FilePicker.pickDirectory(dialogTitle: dialogTitle);
+    if (dirUri == null) return const [];
+    final dirPath = dirUri.scheme == 'file' ? dirUri.toFilePath() : dirUri.path;
+    if (dirPath.trim().isEmpty) return const [];
+    return [dirPath];
+  }
+
   /// 扫描用户选择的本地文件夹（跨平台后备方案，支持导入本地目录及子目录按文件夹名分库）
   static Future<List<SharedImageItem>> scanDirectoryImages(
     String dirPath,
   ) async {
-    final root = Directory(dirPath);
-    if (!await root.exists()) return const [];
-    final exts = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'};
-    final rootName = root.path
-        .replaceAll('\\', '/')
-        .split('/')
-        .where((s) => s.isNotEmpty)
-        .lastOrNull ??
-        '本地相册';
-    final out = <SharedImageItem>[];
-    await for (final entity in root.list(recursive: true, followLinks: false)) {
-      if (entity is! File) continue;
-      final lower = entity.path.toLowerCase();
-      if (!exts.any(lower.endsWith)) continue;
-      final normalized = entity.path.replaceAll('\\', '/');
-      final parts = normalized.split('/');
-      final fileName = parts.isNotEmpty ? parts.last : 'image';
-      final parentName = parts.length >= 2 ? parts[parts.length - 2] : rootName;
-      out.add(
-        SharedImageItem(
-          path: entity.path,
-          albumName: parentName.isEmpty ? rootName : parentName,
-          displayName: fileName,
+    final albums = await scanDirectoriesAsAlbums([dirPath]);
+    return [for (final a in albums) ...a.items];
+  }
+
+  /// 扫描一个或多个本地文件夹（递归包含子目录），按直接父文件夹自动分组并去重，供桌面端批量勾选建库
+  static Future<List<LocalFolderAlbum>> scanDirectoriesAsAlbums(
+    List<String> dirPaths,
+  ) async {
+    final grouped = <String, List<SharedImageItem>>{};
+    final displayNames = <String, String>{};
+    final originalDirPaths = <String, String>{};
+    final seenFileKeys = <String>{};
+
+    for (final rawDir in dirPaths) {
+      final root = Directory(rawDir);
+      if (!await root.exists()) continue;
+      final rootName = p.basename(p.normalize(root.path)).trim();
+      final fallbackName = rootName.isEmpty ? '本地文件夹' : rootName;
+
+      await for (final entity in root.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final lowerExt = p.extension(entity.path).toLowerCase();
+        if (!_imageExtensions.contains(lowerExt)) continue;
+
+        final normalizedFile = p.normalize(entity.path);
+        final fileKey =
+            Platform.isWindows ? normalizedFile.toLowerCase() : normalizedFile;
+        if (!seenFileKeys.add(fileKey)) continue;
+
+        final parentDir = p.normalize(p.dirname(normalizedFile));
+        final parentKey =
+            Platform.isWindows ? parentDir.toLowerCase() : parentDir;
+        final parentBase = p.basename(parentDir).trim();
+        final albumName = parentBase.isEmpty ? fallbackName : parentBase;
+
+        originalDirPaths.putIfAbsent(parentKey, () => parentDir);
+        displayNames.putIfAbsent(parentKey, () => albumName);
+        grouped.putIfAbsent(parentKey, () => <SharedImageItem>[]).add(
+              SharedImageItem(
+                path: normalizedFile,
+                albumName: albumName,
+                displayName: p.basename(normalizedFile),
+              ),
+            );
+      }
+    }
+
+    final albums = <LocalFolderAlbum>[];
+    for (final entry in grouped.entries) {
+      final items = entry.value;
+      if (items.isEmpty) continue;
+      items.sort(
+        (a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
+      );
+      albums.add(
+        LocalFolderAlbum(
+          dirPath: originalDirPaths[entry.key]!,
+          name: displayNames[entry.key]!,
+          coverPath: items.first.path,
+          items: items,
         ),
       );
     }
-    return out;
+
+    albums.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return albums;
   }
 }
