@@ -388,3 +388,71 @@ class ReferenceAssetPack {
         'updatedAt': updatedAt,
       };
 }
+
+/// 回收站中被软删除的资产条目（仅本机持久保留，支持一键恢复到原资料库或彻底清理）
+class TrashedAssetItem {
+  final String id;
+  final ReferenceAssetItem item;
+  final String originalLibraryName;
+  final ReferenceImageRole originalLibraryRole;
+  final int deletedAt;
+
+  const TrashedAssetItem({
+    required this.id,
+    required this.item,
+    required this.originalLibraryName,
+    this.originalLibraryRole = ReferenceImageRole.subject,
+    required this.deletedAt,
+  });
+
+  TrashedAssetItem copyWith({
+    ReferenceAssetItem? item,
+    String? originalLibraryName,
+    ReferenceImageRole? originalLibraryRole,
+    int? deletedAt,
+  }) {
+    return TrashedAssetItem(
+      id: id,
+      item: item ?? this.item,
+      originalLibraryName: originalLibraryName ?? this.originalLibraryName,
+      originalLibraryRole: originalLibraryRole ?? this.originalLibraryRole,
+      deletedAt: deletedAt ?? this.deletedAt,
+    );
+  }
+
+  factory TrashedAssetItem.fromJson(Map<String, dynamic> json) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final rawItem = json['item'];
+    final parsedItem = rawItem is Map
+        ? ReferenceAssetItem.fromJson(Map<String, dynamic>.from(rawItem))
+        : ReferenceAssetItem(
+            id: json['id'] as String? ?? '',
+            name: '未命名资产',
+            imageId: '',
+            createdAt: now,
+            lastUsedAt: now,
+          );
+    return TrashedAssetItem(
+      id: (json['id'] as String?)?.isNotEmpty == true
+          ? json['id'] as String
+          : parsedItem.id,
+      item: parsedItem,
+      originalLibraryName:
+          (json['originalLibraryName'] as String?)?.trim().isNotEmpty == true
+              ? (json['originalLibraryName'] as String).trim()
+              : '默认资产库',
+      originalLibraryRole: ReferenceImageRole.fromString(
+        json['originalLibraryRole'] as String? ?? parsedItem.role.name,
+      ),
+      deletedAt: (json['deletedAt'] as num?)?.toInt() ?? now,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'item': item.toJson(),
+        'originalLibraryName': originalLibraryName,
+        'originalLibraryRole': originalLibraryRole.name,
+        'deletedAt': deletedAt,
+      };
+}

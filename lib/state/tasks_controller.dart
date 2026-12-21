@@ -1397,8 +1397,9 @@ class TasksNotifier extends Notifier<TasksState> {
     final ids = <String>{
       ...ref.read(referenceAssetsProvider).referencedImageIds,
     };
+    final db = ref.read(localDatabaseProvider);
     try {
-      final raw = await ref.read(localDatabaseProvider).getKv('reference_assets_v1');
+      final raw = await db.getKv('reference_assets_v1');
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List) {
@@ -1406,6 +1407,24 @@ class TasksNotifier extends Notifier<TasksState> {
             if (entry is Map) {
               final imgId = entry['imageId'];
               if (imgId is String && imgId.isNotEmpty) ids.add(imgId);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    // 纳入回收站中资产引用的图片，防止误删图片在恢复前被 GC 清理
+    try {
+      final rawTrash = await db.getKv('reference_assets_trash_v1');
+      if (rawTrash != null && rawTrash.isNotEmpty) {
+        final decoded = jsonDecode(rawTrash);
+        if (decoded is List) {
+          for (final entry in decoded) {
+            if (entry is Map) {
+              final item = entry['item'];
+              if (item is Map) {
+                final imgId = item['imageId'];
+                if (imgId is String && imgId.isNotEmpty) ids.add(imgId);
+              }
             }
           }
         }

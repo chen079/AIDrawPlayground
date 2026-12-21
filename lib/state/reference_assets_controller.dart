@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
@@ -8,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../domain/image_utils.dart';
 import '../models/reference_asset.dart';
 import '../models/task_models.dart';
+import '../services/cloud_sync_service.dart';
 import '../services/gallery_album_service.dart';
 import '../services/gallery_saver_service.dart';
 import '../services/image_transcode_service.dart';
@@ -33,11 +35,13 @@ class ReferenceAssetsState {
   final List<AssetLibrary> libraries;
   final List<ReferenceAssetItem> assets;
   final List<ReferenceAssetPack> packs;
+  final List<TrashedAssetItem> trash;
   final bool loaded;
 
   // 惰性 O(1) 内存索引：避免 50+ 人设库 × 上千张资产在高速滚动时反复 O(N) 线性过滤
   Map<String, AssetLibrary>? _libraryByIdCache;
   Map<String, ReferenceAssetItem>? _assetByIdCache;
+  Map<String, TrashedAssetItem>? _trashedByIdCache;
   Map<String, List<ReferenceAssetItem>>? _assetsByLibraryCache;
   Map<String, List<ReferenceAssetItem>>? _selectedByLibraryCache;
   Map<String, List<String>>? _coverImageIdsByLibraryCache;
@@ -49,6 +53,7 @@ class ReferenceAssetsState {
     this.libraries = const [],
     this.assets = const [],
     this.packs = const [],
+    this.trash = const [],
     this.loaded = false,
   });
 
@@ -89,6 +94,12 @@ class ReferenceAssetsState {
           final canonical = dot > 0 ? ch : '$hex.$fallbackExt';
           canonicalByHash.putIfAbsent(hex.toLowerCase(), () => canonical);
         }
+      }
+    }
+
+    for (final t in trash) {
+      if (t.item.imageId.isNotEmpty) {
+        refImgIds.add(t.item.imageId);
       }
     }
 
@@ -143,6 +154,13 @@ class ReferenceAssetsState {
   ReferenceAssetItem? assetById(String id) {
     _ensureAssetIndexes();
     return _assetByIdCache![id];
+  }
+
+  TrashedAssetItem? trashedById(String id) {
+    final map = _trashedByIdCache ??= {
+      for (final t in trash) t.id: t,
+    };
+    return map[id];
   }
 
   List<ReferenceAssetItem> assetsInLibrary(String libraryId) {
@@ -232,12 +250,14 @@ class ReferenceAssetsState {
     List<AssetLibrary>? libraries,
     List<ReferenceAssetItem>? assets,
     List<ReferenceAssetPack>? packs,
+    List<TrashedAssetItem>? trash,
     bool? loaded,
   }) {
     return ReferenceAssetsState(
       libraries: libraries ?? this.libraries,
       assets: assets ?? this.assets,
       packs: packs ?? this.packs,
+      trash: trash ?? this.trash,
       loaded: loaded ?? this.loaded,
     );
   }
@@ -249,9 +269,11 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
   static const String librariesKvKey = 'reference_asset_libraries_v1';
   static const String assetsKvKey = 'reference_assets_v1';
   static const String packsKvKey = 'reference_asset_packs_v1';
+  static const String trashKvKey = 'reference_assets_trash_v1';
   static const String _librariesKvKey = librariesKvKey;
   static const String _assetsKvKey = assetsKvKey;
   static const String _packsKvKey = packsKvKey;
+  static const String _trashKvKey = trashKvKey;
 
   @override
   ReferenceAssetsState build() => ReferenceAssetsState();
@@ -261,6 +283,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     var libraries = <AssetLibrary>[];
     var assets = <ReferenceAssetItem>[];
     var packs = <ReferenceAssetPack>[];
+    var trash = <TrashedAssetItem>[];
     try {
       final rawLibs = await db.getKv(_librariesKvKey);
       if (rawLibs != null && rawLibs.isNotEmpty) {
@@ -295,6 +318,18 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
               .toList();
         }
       }
+      final rawTrash = await db.getKv(_trashKvKey);
+      if (rawTrash != null && rawTrash.isNotEmpty) {
+        final decoded = jsonDecode(rawTrash);
+        if (decoded is List) {
+          trash = decoded
+              .whereType<Map>()
+              .map((e) => TrashedAssetItem.fromJson(Map<String, dynamic>.from(e)))
+              .where((t) => t.id.isNotEmpty && t.item.imageId.isNotEmpty)
+              .toList()
+            ..sort((a, b) => b.deletedAt.compareTo(a.deletedAt));
+        }
+      }
     } catch (_) {}
 
     // 兼容历史资产：若存在引用了未登记 libraryId 的资产，自动补建对应库
@@ -319,6 +354,7 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       libraries: libraries,
       assets: assets,
       packs: packs,
+      trash: trash,
       loaded: true,
     );
   }
@@ -336,6 +372,10 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     await db.putKv(
       _packsKvKey,
       jsonEncode(state.packs.map((e) => e.toJson()).toList()),
+    );
+    await db.putKv(
+      _trashKvKey,
+      jsonEncode(state.trash.map((e) => e.toJson()).toList()),
     );
   }
 
@@ -394,11 +434,24 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     await _persist();
   }
 
-  /// 删除资产库（同时移除库内资产条目并批量记录墓碑，不删除仍被历史任务引用的图片或电脑原文件）
-  Future<void> deleteLibrary(String libraryId) async {
+  /// 删除资产库（默认将库内资产移入本机回收站方便误删找回，同时记录墓碑；绝不删除仍被历史任务引用的图片或电脑原文件）
+  Future<void> deleteLibrary(
+    String libraryId, {
+    bool moveToTrash = true,
+  }) async {
+    final targetLib = state.libraryById(libraryId);
     final removedAssets =
         state.assets.where((a) => a.libraryId == libraryId).toList();
     final removedAssetIds = removedAssets.map((a) => a.id).toSet();
+    var deleteTs = DateTime.now().millisecondsSinceEpoch;
+    if (targetLib != null && targetLib.updatedAt >= deleteTs) {
+      deleteTs = targetLib.updatedAt + 1;
+    }
+    for (final a in removedAssets) {
+      final ver = a.updatedAt > a.createdAt ? a.updatedAt : a.createdAt;
+      if (ver >= deleteTs) deleteTs = ver + 1;
+    }
+
     final nextLibs = state.libraries.where((l) => l.id != libraryId).toList();
     final nextAssets =
         state.assets.where((a) => a.libraryId != libraryId).toList();
@@ -410,23 +463,44 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
           ),
         )
         .toList();
+    final nextTrash = moveToTrash && removedAssets.isNotEmpty
+        ? _prependToTrash(
+            state.trash,
+            removedAssets.map(
+              (a) => TrashedAssetItem(
+                id: a.id,
+                item: a,
+                originalLibraryName: targetLib?.name ?? '默认资产库',
+                originalLibraryRole: targetLib?.defaultRole ?? a.role,
+                deletedAt: deleteTs,
+              ),
+            ),
+          )
+        : state.trash;
+
     state = state.copyWith(
       libraries: nextLibs,
       assets: nextAssets,
       packs: nextPacks,
+      trash: nextTrash,
     );
     await _persist();
+
+    final libNameLower = targetLib?.name.trim().toLowerCase();
     final tombstones = <(String, String)>[
       ('assetLib', libraryId),
-      for (final a in removedAssets) ...[
-        ('assetItem', a.id),
-        if (!ImageStore.isLinkedFileId(a.imageId))
-          ('assetContent', '${a.libraryId}::${a.imageId}')
-        else if (a.contentHash != null && a.contentHash!.isNotEmpty)
-          ('assetContent', '${a.libraryId}::${a.contentHash!}'),
-      ],
+      ..._buildTombstonesForAssets(
+        removedAssets,
+        fallbackLibNameLower:
+            (libNameLower != null && libNameLower.isNotEmpty) ? libNameLower : null,
+      ),
     ];
-    await ref.read(cloudSyncServiceProvider).recordTombstonesBatch(tombstones);
+    await ref
+        .read(cloudSyncServiceProvider)
+        .recordTombstonesBatch(tombstones, timestampMs: deleteTs);
+    if (!moveToTrash && removedAssets.isNotEmpty) {
+      await _cleanupUnreferencedLocalImages(removedAssets.map((a) => a.imageId));
+    }
   }
 
   static String _pathKey(String path) {
@@ -1152,26 +1226,337 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     await _persist();
   }
 
-  Future<void> deleteAsset(String assetId) async {
-    final target = state.assetById(assetId);
-    final nextAssets = state.assets.where((a) => a.id != assetId).toList();
-    final nextPacks = state.packs
-        .map((p) => p.copyWith(
-              assetIds: p.assetIds.where((id) => id != assetId).toList(),
-            ))
-        .toList();
-    state = state.copyWith(assets: nextAssets, packs: nextPacks);
-    await _persist();
-    final tombstones = <(String, String)>[
-      ('assetItem', assetId),
-      if (target != null && !ImageStore.isLinkedFileId(target.imageId))
-        ('assetContent', '${target.libraryId}::${target.imageId}')
-      else if (target != null &&
-          target.contentHash != null &&
-          target.contentHash!.isNotEmpty)
-        ('assetContent', '${target.libraryId}::${target.contentHash!}'),
+  List<TrashedAssetItem> _prependToTrash(
+    List<TrashedAssetItem> existing,
+    Iterable<TrashedAssetItem> additions,
+  ) {
+    final addedList = additions.toList();
+    if (addedList.isEmpty) return existing;
+    final addedIds = addedList.map((t) => t.id).toSet();
+    return [
+      ...addedList,
+      ...existing.where((t) => !addedIds.contains(t.id)),
     ];
-    await ref.read(cloudSyncServiceProvider).recordTombstonesBatch(tombstones);
+  }
+
+  List<(String, String)> _buildTombstonesForAssets(
+    Iterable<ReferenceAssetItem> items, {
+    String? fallbackLibNameLower,
+  }) {
+    final out = <(String, String)>[];
+    for (final a in items) {
+      out.add(('assetItem', a.id));
+      final syncId = !ImageStore.isLinkedFileId(a.imageId)
+          ? a.imageId
+          : (a.contentHash != null && a.contentHash!.trim().isNotEmpty
+              ? a.contentHash!.trim()
+              : null);
+      if (syncId != null && syncId.isNotEmpty) {
+        out.add(('assetContent', '${a.libraryId}::$syncId'));
+        final libNameLower =
+            state.libraryById(a.libraryId)?.name.trim().toLowerCase() ??
+                fallbackLibNameLower;
+        if (libNameLower != null && libNameLower.isNotEmpty) {
+          out.add(('assetContentName', '$libNameLower::$syncId'));
+        }
+      }
+    }
+    return out;
+  }
+
+  /// 安全清理不再被任何活跃资产、回收站、画廊任务或 Agent 对话引用的本机图片（绝不删 `local:` 电脑原文件）
+  Future<int> _cleanupUnreferencedLocalImages(
+    Iterable<String> candidateImageIds,
+  ) async {
+    final candidates = candidateImageIds
+        .where((id) => id.isNotEmpty && !ImageStore.isLinkedFileId(id))
+        .toSet();
+    if (candidates.isEmpty) return 0;
+
+    final stillUsed = <String>{
+      ...state.referencedImageIds,
+    };
+    final db = ref.read(localDatabaseProvider);
+    try {
+      final tasks = await db.loadTasks();
+      for (final t in tasks) {
+        stillUsed.addAll(t.outputImageIds);
+        stillUsed.addAll(t.transparentOriginalImages);
+        stillUsed.addAll(t.streamPartialImageIds);
+        stillUsed.addAll(t.inputImageIds);
+        if (t.maskImageId != null) stillUsed.add(t.maskImageId!);
+        if (t.markupImageId != null) stillUsed.add(t.markupImageId!);
+        if (t.partialPreviewImageId != null) {
+          stillUsed.add(t.partialPreviewImageId!);
+        }
+      }
+    } catch (_) {}
+    try {
+      final convs = await db.loadAgentConversations();
+      for (final c in convs) {
+        for (final m in c.messages) {
+          stillUsed.addAll(m.imageIds);
+        }
+        for (final branch in c.branches) {
+          for (final m in branch) {
+            stillUsed.addAll(m.imageIds);
+          }
+        }
+      }
+    } catch (_) {}
+
+    final removable = candidates.where((id) => !stillUsed.contains(id)).toList();
+    if (removable.isEmpty) return 0;
+    await ref.read(imageStoreProvider).deleteIfUnreferenced(removable, stillUsed);
+    return removable.length;
+  }
+
+  Future<void> deleteAsset(
+    String assetId, {
+    bool moveToTrash = true,
+  }) async {
+    await deleteAssetsBatch([assetId], moveToTrash: moveToTrash);
+  }
+
+  /// 批量删除资产（默认移入本机回收站方便误删找回；moveToTrash=false 时跳过回收站直接本机移除）
+  Future<int> deleteAssetsBatch(
+    Iterable<String> assetIds, {
+    bool moveToTrash = true,
+  }) async {
+    final idSet = assetIds.where((id) => id.isNotEmpty).toSet();
+    if (idSet.isEmpty) return 0;
+
+    final removed = state.assets.where((a) => idSet.contains(a.id)).toList();
+    if (removed.isEmpty) return 0;
+
+    var deleteTs = DateTime.now().millisecondsSinceEpoch;
+    for (final a in removed) {
+      final ver = a.updatedAt > a.createdAt ? a.updatedAt : a.createdAt;
+      if (ver >= deleteTs) deleteTs = ver + 1;
+    }
+
+    final tombstones = _buildTombstonesForAssets(removed);
+    final nextAssets = state.assets.where((a) => !idSet.contains(a.id)).toList();
+    final nextPacks = state.packs
+        .map(
+          (p) => p.assetIds.any(idSet.contains)
+              ? p.copyWith(
+                  assetIds:
+                      p.assetIds.where((id) => !idSet.contains(id)).toList(),
+                )
+              : p,
+        )
+        .toList();
+    final nextTrash = moveToTrash
+        ? _prependToTrash(
+            state.trash,
+            removed.map((a) {
+              final lib = state.libraryById(a.libraryId);
+              return TrashedAssetItem(
+                id: a.id,
+                item: a,
+                originalLibraryName: lib?.name ?? '默认资产库',
+                originalLibraryRole: lib?.defaultRole ?? a.role,
+                deletedAt: deleteTs,
+              );
+            }),
+          )
+        : state.trash;
+
+    state = state.copyWith(
+      assets: nextAssets,
+      packs: nextPacks,
+      trash: nextTrash,
+    );
+    await _persist();
+    await ref
+        .read(cloudSyncServiceProvider)
+        .recordTombstonesBatch(tombstones, timestampMs: deleteTs);
+    if (!moveToTrash) {
+      await _cleanupUnreferencedLocalImages(removed.map((a) => a.imageId));
+    }
+    return removed.length;
+  }
+
+  /// 从回收站恢复指定资产（若原资料库已被删除，自动按原名重建资料库并刷新时间戳确保跨端同步正常复活）
+  Future<int> restoreFromTrash(Iterable<String> trashIds) async {
+    final idSet = trashIds.where((id) => id.isNotEmpty).toSet();
+    if (idSet.isEmpty) return 0;
+    final toRestore = state.trash.where((t) => idSet.contains(t.id)).toList();
+    if (toRestore.isEmpty) return 0;
+
+    var restoreTs = DateTime.now().millisecondsSinceEpoch;
+    for (final t in toRestore) {
+      if (t.deletedAt >= restoreTs) restoreTs = t.deletedAt + 1;
+      final ver = t.item.updatedAt > t.item.createdAt
+          ? t.item.updatedAt
+          : t.item.createdAt;
+      if (ver >= restoreTs) restoreTs = ver + 1;
+    }
+
+    final nextLibs = [...state.libraries];
+    final libById = <String, AssetLibrary>{
+      for (final l in nextLibs) l.id: l,
+    };
+    final libByLowerName = <String, AssetLibrary>{
+      for (final l in nextLibs) l.name.trim().toLowerCase(): l,
+    };
+
+    final existingAssetIds = state.assets.map((a) => a.id).toSet();
+    final restoredItems = <ReferenceAssetItem>[];
+
+    for (final t in toRestore) {
+      var targetLibId = t.item.libraryId;
+      if (!libById.containsKey(targetLibId)) {
+        final lowerName = t.originalLibraryName.trim().toLowerCase();
+        final sameName = lowerName.isNotEmpty ? libByLowerName[lowerName] : null;
+        if (sameName != null) {
+          targetLibId = sameName.id;
+        } else {
+          final recreated = AssetLibrary(
+            id: targetLibId.isNotEmpty ? targetLibId : _uuid.v4(),
+            name: t.originalLibraryName.trim().isEmpty
+                ? '已恢复资产库'
+                : t.originalLibraryName.trim(),
+            defaultRole: t.originalLibraryRole,
+            createdAt: restoreTs,
+            updatedAt: restoreTs,
+          );
+          targetLibId = recreated.id;
+          nextLibs.insert(0, recreated);
+          libById[recreated.id] = recreated;
+          libByLowerName[recreated.name.trim().toLowerCase()] = recreated;
+        }
+      }
+
+      if (!existingAssetIds.contains(t.item.id)) {
+        existingAssetIds.add(t.item.id);
+        restoredItems.add(
+          t.item.copyWith(
+            libraryId: targetLibId,
+            updatedAt: restoreTs,
+          ),
+        );
+      }
+    }
+
+    final nextTrash = state.trash.where((t) => !idSet.contains(t.id)).toList();
+    state = state.copyWith(
+      libraries: nextLibs,
+      assets: [...restoredItems, ...state.assets],
+      trash: nextTrash,
+    );
+    await _persist();
+    return restoredItems.length;
+  }
+
+  /// 一键恢复回收站中的所有资产
+  Future<int> restoreAllTrash() =>
+      restoreFromTrash(state.trash.map((t) => t.id));
+
+  /// 从回收站彻底删除选中资产（仅清理本机记录与不再被引用的本机原图，不触碰电脑直连原文件）
+  Future<int> permanentlyDeleteFromTrash(Iterable<String> trashIds) async {
+    final idSet = trashIds.where((id) => id.isNotEmpty).toSet();
+    if (idSet.isEmpty) return 0;
+    final removed = state.trash.where((t) => idSet.contains(t.id)).toList();
+    if (removed.isEmpty) return 0;
+
+    state = state.copyWith(
+      trash: state.trash.where((t) => !idSet.contains(t.id)).toList(),
+    );
+    await _persist();
+    await _cleanupUnreferencedLocalImages(removed.map((t) => t.item.imageId));
+    return removed.length;
+  }
+
+  /// 清空回收站
+  Future<int> emptyTrash() =>
+      permanentlyDeleteFromTrash(state.trash.map((t) => t.id));
+
+  /// 从云端彻底删除选中资产（同时移除本机活跃资产/回收站记录、删除云端未引用原图，并广播删除墓碑使所有同步设备下次同步时自动删除）
+  Future<CloudAssetDeleteResult> deleteAssetsFromCloudAndLocal({
+    Iterable<String> assetIds = const [],
+    Iterable<String> trashIds = const [],
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+    SyncRemoteTransport? transportOverride,
+  }) async {
+    final activeIdSet = assetIds.where((id) => id.isNotEmpty).toSet();
+    final trashIdSet = trashIds.where((id) => id.isNotEmpty).toSet();
+    final allIdSet = {...activeIdSet, ...trashIdSet};
+    if (allIdSet.isEmpty) return const CloudAssetDeleteResult();
+
+    final targets = <({ReferenceAssetItem item, String? libraryName})>[];
+    final seenTargetIds = <String>{};
+
+    for (final a in state.assets) {
+      if (allIdSet.contains(a.id) && seenTargetIds.add(a.id)) {
+        targets.add((item: a, libraryName: state.libraryById(a.libraryId)?.name));
+      }
+    }
+    for (final t in state.trash) {
+      if ((trashIdSet.contains(t.id) || allIdSet.contains(t.item.id)) &&
+          seenTargetIds.add(t.item.id)) {
+        targets.add((item: t.item, libraryName: t.originalLibraryName));
+      }
+    }
+    if (targets.isEmpty) return const CloudAssetDeleteResult();
+
+    final syncService = ref.read(cloudSyncServiceProvider);
+    final CloudAssetDeleteResult remoteResult;
+    if (transportOverride != null) {
+      remoteResult = await syncService.deleteAssetsFromTransport(
+        transportOverride,
+        targets: targets,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    } else {
+      final cloudConfig = ref.read(settingsProvider).cloudSync;
+      if (!cloudConfig.isConfigured) {
+        throw Exception('请先在「设置 → 云同步」中完成云同步配置并启用后再从云端删除');
+      }
+      remoteResult = await syncService.deleteAssetsFromCloud(
+        config: cloudConfig,
+        targets: targets,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    }
+
+    // 云端删除成功后同步清理本机活跃资产、套组引用、回收站及孤立原图（不进回收站）
+    final nextAssets =
+        state.assets.where((a) => !seenTargetIds.contains(a.id)).toList();
+    final nextPacks = state.packs
+        .map(
+          (p) => p.assetIds.any(seenTargetIds.contains)
+              ? p.copyWith(
+                  assetIds: p.assetIds
+                      .where((id) => !seenTargetIds.contains(id))
+                      .toList(),
+                )
+              : p,
+        )
+        .toList();
+    final nextTrash = state.trash
+        .where((t) =>
+            !trashIdSet.contains(t.id) && !seenTargetIds.contains(t.item.id))
+        .toList();
+
+    state = state.copyWith(
+      assets: nextAssets,
+      packs: nextPacks,
+      trash: nextTrash,
+    );
+    await _persist();
+    await _cleanupUnreferencedLocalImages(targets.map((t) => t.item.imageId));
+
+    return CloudAssetDeleteResult(
+      deletedLocalAssets: targets.length,
+      deletedRemoteItems: remoteResult.deletedRemoteItems,
+      deletedRemoteImages: remoteResult.deletedRemoteImages,
+      recordedTombstones: remoteResult.recordedTombstones,
+    );
   }
 
   /// 将单张资产转为 Composer 参考图草稿（携带来源资产库 ID，支持成图自动回存）

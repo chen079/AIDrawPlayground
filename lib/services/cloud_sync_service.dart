@@ -56,6 +56,20 @@ class CloudSyncSummary {
   });
 }
 
+class CloudAssetDeleteResult {
+  final int deletedLocalAssets;
+  final int deletedRemoteItems;
+  final int deletedRemoteImages;
+  final int recordedTombstones;
+
+  const CloudAssetDeleteResult({
+    this.deletedLocalAssets = 0,
+    this.deletedRemoteItems = 0,
+    this.deletedRemoteImages = 0,
+    this.recordedTombstones = 0,
+  });
+}
+
 /// 统一远端同步传输接口（S3 / WebDAV / 局域网直连共用一套合并引擎）
 abstract class SyncRemoteTransport {
   Future<void> ensureBaseDir();
@@ -181,15 +195,20 @@ class CloudSyncService {
   }
 
   /// 原子批量写入多条删除墓碑（串行互斥锁保护，避免并发读-改-写丢失墓碑）
-  Future<void> recordTombstonesBatch(Iterable<(String kind, String id)> entries) async {
+  Future<void> recordTombstonesBatch(
+    Iterable<(String kind, String id)> entries, {
+    int? timestampMs,
+  }) async {
     final list = entries.toList();
     if (list.isEmpty) return;
     await _withTombstoneLock(() async {
       final map = await _loadTombstones();
-      final now = DateTime.now().millisecondsSinceEpoch;
+      final now = timestampMs ?? DateTime.now().millisecondsSinceEpoch;
       for (final (kind, id) in list) {
         if (id.trim().isEmpty) continue;
-        map['$kind:$id'] = now;
+        final key = '$kind:$id';
+        final prev = map[key] ?? 0;
+        map[key] = now > prev ? now : prev;
       }
       _pruneExpiredTombstones(map, now);
       await db.putKv(_tombstonesKey, jsonEncode(map));
@@ -2092,6 +2111,407 @@ class CloudSyncService {
     return out;
   }
 
+  /// 从云端删除指定资产并写入跨端墓碑，使所有其他已同步设备在下次同步时自动删除这些资产；
+  /// 同时自动清理云端不再被任何画廊任务、Agent 对话或其余资产引用的原图文件。
+  Future<CloudAssetDeleteResult> deleteAssetsFromCloud({
+    required CloudSyncConfig config,
+    required List<({ReferenceAssetItem item, String? libraryName})> targets,
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    if (!config.isConfigured) {
+      throw Exception('请先填写完整的云同步配置并启用同步');
+    }
+    final adapter = _adapterFor(config);
+    try {
+      return await deleteAssetsFromTransport(
+        adapter,
+        targets: targets,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    } finally {
+      if (adapter is EtagAwareSyncTransport) {
+        adapter.close();
+      }
+    }
+  }
+
+  /// 使用任意远端传输通道从云端删除指定资产条目与未引用原图，并广播删除墓碑
+  Future<CloudAssetDeleteResult> deleteAssetsFromTransport(
+    SyncRemoteTransport adapter, {
+    required List<({ReferenceAssetItem item, String? libraryName})> targets,
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    return _withSyncLock(() => _deleteAssetsFromTransportLocked(
+          adapter,
+          targets: targets,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+        ));
+  }
+
+  Future<CloudAssetDeleteResult> _deleteAssetsFromTransportLocked(
+    SyncRemoteTransport adapter, {
+    required List<({ReferenceAssetItem item, String? libraryName})> targets,
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    if (targets.isEmpty) {
+      return const CloudAssetDeleteResult();
+    }
+
+    onProgress?.call(const CloudSyncProgress('正在准备云端删除清单…'));
+    await adapter.ensureBaseDir();
+
+    // 1. 解析每个待删资产的标准同步文件名（支持本机 ImageStore ID 与桌面直连 local: 文件）
+    final targetIds = <String>{};
+    final targetLibSyncPairs = <String>{};
+    final targetLibNameSyncPairs = <String>{};
+    final candidateRemoteImageIds = <String>{};
+    final resolvedTargets =
+        <({ReferenceAssetItem item, String? syncId, String? lowerLibName})>[];
+
+    var baseTs = DateTime.now().millisecondsSinceEpoch;
+    for (final t in targets) {
+      final item = t.item;
+      targetIds.add(item.id);
+      final ver = item.updatedAt > item.createdAt ? item.updatedAt : item.createdAt;
+      if (ver >= baseTs) baseTs = ver + 1;
+
+      String? syncId;
+      if (!ImageStore.isLinkedFileId(item.imageId)) {
+        syncId = item.imageId;
+      } else if (item.contentHash != null &&
+          _canonicalImageIdRe.hasMatch(item.contentHash!.trim())) {
+        syncId = item.contentHash!.trim();
+      } else {
+        try {
+          final bytes = await imageStore.readBytes(item.imageId);
+          if (bytes != null && bytes.isNotEmpty) {
+            final hash = sha256.convert(bytes).toString();
+            final ext = ImageUtils.extensionFromMime(
+              ImageUtils.detectMimeFromBytes(bytes),
+            );
+            syncId = '$hash.$ext';
+          }
+        } catch (_) {}
+      }
+
+      final lowerLibName = t.libraryName?.trim().toLowerCase();
+      if (syncId != null && syncId.isNotEmpty) {
+        candidateRemoteImageIds.add(syncId);
+        targetLibSyncPairs.add('${item.libraryId}::$syncId');
+        if (lowerLibName != null && lowerLibName.isNotEmpty) {
+          targetLibNameSyncPairs.add('$lowerLibName::$syncId');
+        }
+      }
+      resolvedTargets.add((
+        item: item,
+        syncId: syncId,
+        lowerLibName:
+            (lowerLibName != null && lowerLibName.isNotEmpty) ? lowerLibName : null,
+      ));
+    }
+
+    bool isStrongEtag(String? etag) {
+      if (etag == null) return false;
+      final t = etag.trim();
+      if (t.isEmpty) return false;
+      if (t.startsWith('W/') || t.startsWith('w/')) return false;
+      return true;
+    }
+
+    String? canonicalSyncIdOf(ReferenceAssetItem item) {
+      if (!ImageStore.isLinkedFileId(item.imageId)) return item.imageId;
+      if (item.contentHash != null &&
+          _canonicalImageIdRe.hasMatch(item.contentHash!.trim())) {
+        return item.contentHash!.trim();
+      }
+      return null;
+    }
+
+    ({
+      Map<String, dynamic> nextManifest,
+      Map<String, int> nextTombstones,
+      int deletedItems,
+      Set<String> remainingReferencedImages,
+      int recordedTombstoneCount,
+    }) applyDeletionToManifest(Map<String, dynamic> remoteManifest) {
+      final remoteTombstones = _parseTombstones(remoteManifest['tombstones']);
+      final remoteLibs = _parseAssetLibraries(remoteManifest['assetLibraries']);
+      final remoteAssets = _parseAssetItems(remoteManifest['assetItems']);
+      final remotePacks = _parseAssetPacks(remoteManifest['assetPacks']);
+      final remoteTasks = _parseTasks(remoteManifest['tasks']);
+      final remoteConvs = _parseConversations(remoteManifest['agentConversations']);
+
+      final remoteLibNameById = <String, String>{
+        for (final l in remoteLibs) l.id: l.name.trim().toLowerCase(),
+      };
+      final remoteLibIdsByName = <String, List<String>>{};
+      for (final l in remoteLibs) {
+        final key = l.name.trim().toLowerCase();
+        if (key.isNotEmpty) {
+          remoteLibIdsByName.putIfAbsent(key, () => []).add(l.id);
+        }
+      }
+
+      var ts = baseTs;
+      final matchedRemoteAssets = <ReferenceAssetItem>[];
+      final keptRemoteAssets = <ReferenceAssetItem>[];
+
+      for (final r in remoteAssets) {
+        final rSyncId = canonicalSyncIdOf(r);
+        final rLowerName = remoteLibNameById[r.libraryId];
+        final isMatch = targetIds.contains(r.id) ||
+            (rSyncId != null &&
+                targetLibSyncPairs.contains('${r.libraryId}::$rSyncId')) ||
+            (rSyncId != null &&
+                rLowerName != null &&
+                rLowerName.isNotEmpty &&
+                targetLibNameSyncPairs.contains('$rLowerName::$rSyncId'));
+        if (isMatch) {
+          matchedRemoteAssets.add(r);
+          final ver = r.updatedAt > r.createdAt ? r.updatedAt : r.createdAt;
+          if (ver >= ts) ts = ver + 1;
+          if (rSyncId != null && rSyncId.isNotEmpty) {
+            candidateRemoteImageIds.add(rSyncId);
+          }
+        } else {
+          keptRemoteAssets.add(r);
+        }
+      }
+
+      final newTombstones = <String, int>{};
+      void markTombstone(String key) {
+        final prev = newTombstones[key] ?? 0;
+        if (ts > prev) newTombstones[key] = ts;
+      }
+
+      for (final t in resolvedTargets) {
+        markTombstone('assetItem:${t.item.id}');
+        final sid = t.syncId;
+        if (sid != null && sid.isNotEmpty) {
+          markTombstone('assetContent:${t.item.libraryId}::$sid');
+          if (t.lowerLibName != null) {
+            markTombstone('assetContentName:${t.lowerLibName}::$sid');
+            final sameNameRemoteIds = remoteLibIdsByName[t.lowerLibName!] ?? const [];
+            for (final rid in sameNameRemoteIds) {
+              markTombstone('assetContent:$rid::$sid');
+            }
+          }
+        }
+      }
+      for (final r in matchedRemoteAssets) {
+        markTombstone('assetItem:${r.id}');
+        final rSyncId = canonicalSyncIdOf(r);
+        if (rSyncId != null && rSyncId.isNotEmpty) {
+          markTombstone('assetContent:${r.libraryId}::$rSyncId');
+          final rLowerName = remoteLibNameById[r.libraryId];
+          if (rLowerName != null && rLowerName.isNotEmpty) {
+            markTombstone('assetContentName:$rLowerName::$rSyncId');
+          }
+        }
+      }
+
+      final mergedTombstones = _mergeTombstones(remoteTombstones, newTombstones);
+      _pruneExpiredTombstones(mergedTombstones, ts);
+
+      final removedIds = <String>{
+        ...targetIds,
+        for (final r in matchedRemoteAssets) r.id,
+      };
+      final keptPacks = remotePacks
+          .map(
+            (p) => p.assetIds.any(removedIds.contains)
+                ? p.copyWith(
+                    assetIds:
+                        p.assetIds.where((id) => !removedIds.contains(id)).toList(),
+                    updatedAt: ts,
+                  )
+                : p,
+          )
+          .toList();
+
+      final nextManifest = Map<String, dynamic>.from(remoteManifest);
+      nextManifest['version'] = remoteManifest['version'] ?? 2;
+      nextManifest['updatedAt'] = ts;
+      nextManifest['tombstones'] = mergedTombstones;
+      nextManifest['assetItems'] =
+          keptRemoteAssets.map((e) => e.toJson()).toList();
+      if (remoteManifest.containsKey('assetPacks')) {
+        nextManifest['assetPacks'] = keptPacks.map((e) => e.toJson()).toList();
+      }
+
+      final remainingRef = _collectReferencedImageIds(remoteTasks, remoteConvs)
+        ..addAll(
+          keptRemoteAssets
+              .map(canonicalSyncIdOf)
+              .whereType<String>()
+              .where((id) => id.isNotEmpty),
+        );
+
+      return (
+        nextManifest: nextManifest,
+        nextTombstones: mergedTombstones,
+        deletedItems: matchedRemoteAssets.length,
+        remainingReferencedImages: remainingRef,
+        recordedTombstoneCount: newTombstones.length,
+      );
+    }
+
+    onProgress?.call(const CloudSyncProgress('正在读取云端索引…'));
+    Uint8List? remoteBytes;
+    String? activeEtag;
+    if (adapter is EtagAwareSyncTransport) {
+      final fetched = await adapter.getBytesWithEtag(
+        _manifestFileName,
+        cancelToken: cancelToken,
+      );
+      remoteBytes = fetched.bytes;
+      activeEtag = fetched.etag;
+    } else {
+      remoteBytes = await adapter.getBytes(
+        _manifestFileName,
+        cancelToken: cancelToken,
+      );
+    }
+
+    if (remoteBytes == null || remoteBytes.isEmpty) {
+      // 云端尚无 manifest.json：仍写入本地删除墓碑，确保未来同步不会复活
+      final localTombstones = <(String, String)>[];
+      for (final t in resolvedTargets) {
+        localTombstones.add(('assetItem', t.item.id));
+        if (t.syncId != null && t.syncId!.isNotEmpty) {
+          localTombstones.add(('assetContent', '${t.item.libraryId}::${t.syncId!}'));
+          if (t.lowerLibName != null) {
+            localTombstones
+                .add(('assetContentName', '${t.lowerLibName!}::${t.syncId!}'));
+          }
+        }
+      }
+      await recordTombstonesBatch(localTombstones, timestampMs: baseTs);
+      return CloudAssetDeleteResult(
+        deletedRemoteItems: 0,
+        deletedRemoteImages: 0,
+        recordedTombstones: localTombstones.length,
+      );
+    }
+
+    Map<String, dynamic> decodeManifestOrThrow(Uint8List bytes) {
+      try {
+        final decoded = jsonDecode(utf8.decode(bytes));
+        if (decoded is! Map) {
+          throw const FormatException('manifest 根节点不是 JSON 对象');
+        }
+        return Map<String, dynamic>.from(decoded);
+      } catch (e) {
+        throw FormatException('云端同步索引 manifest.json 损坏或格式异常，已中止云端删除：$e');
+      }
+    }
+
+    var activeManifest = decodeManifestOrThrow(remoteBytes);
+    var activeHash = sha256.convert(remoteBytes).toString();
+    var applied = applyDeletionToManifest(activeManifest);
+    var payload = Uint8List.fromList(utf8.encode(jsonEncode(applied.nextManifest)));
+
+    onProgress?.call(const CloudSyncProgress('正在更新云端索引并广播删除记录…'));
+    if (adapter is EtagAwareSyncTransport && isStrongEtag(activeEtag)) {
+      var written = false;
+      for (var attempt = 0; attempt < 3 && !written; attempt++) {
+        try {
+          await adapter.putBytesWithEtag(
+            _manifestFileName,
+            payload,
+            contentType: 'application/json',
+            ifMatchEtag: activeEtag,
+            cancelToken: cancelToken,
+          );
+          written = true;
+        } on SyncPreconditionFailedException {
+          final latest = await adapter.getBytesWithEtag(
+            _manifestFileName,
+            cancelToken: cancelToken,
+          );
+          final latestBytes = latest.bytes;
+          final latestHash =
+              latestBytes != null ? sha256.convert(latestBytes).toString() : null;
+          if (latestHash == activeHash ||
+              latestBytes == null ||
+              latestBytes.isEmpty) {
+            await adapter.putBytes(
+              _manifestFileName,
+              payload,
+              contentType: 'application/json',
+              cancelToken: cancelToken,
+            );
+            written = true;
+            break;
+          }
+          activeManifest = decodeManifestOrThrow(latestBytes);
+          activeHash = latestHash!;
+          activeEtag = latest.etag;
+          applied = applyDeletionToManifest(activeManifest);
+          payload =
+              Uint8List.fromList(utf8.encode(jsonEncode(applied.nextManifest)));
+          if (!isStrongEtag(activeEtag) || attempt == 2) {
+            await adapter.putBytes(
+              _manifestFileName,
+              payload,
+              contentType: 'application/json',
+              cancelToken: cancelToken,
+            );
+            written = true;
+          }
+        }
+      }
+    } else {
+      await adapter.putBytes(
+        _manifestFileName,
+        payload,
+        contentType: 'application/json',
+        cancelToken: cancelToken,
+      );
+    }
+
+    // 2. 删除云端已无任何引用的原图对象（仍被画廊任务、Agent 对话或其他资产引用的图片予以保留）
+    final toDeleteImages = candidateRemoteImageIds
+        .where((id) => !applied.remainingReferencedImages.contains(id))
+        .toList();
+    var deletedRemoteImages = 0;
+    if (toDeleteImages.isNotEmpty) {
+      for (var i = 0; i < toDeleteImages.length; i++) {
+        if (cancelToken?.isCancelled == true) break;
+        final name = toDeleteImages[i];
+        onProgress?.call(
+          CloudSyncProgress(
+            '正在清理云端原图 (${i + 1}/${toDeleteImages.length})…',
+            i + 1,
+            toDeleteImages.length,
+          ),
+        );
+        try {
+          await adapter.deleteObject('images/$name');
+          deletedRemoteImages++;
+        } catch (_) {}
+      }
+    }
+
+    // 3. 将包含新墓碑的完整墓碑表持久化到本机
+    await _withTombstoneLock(() async {
+      final latestLocal = await _loadTombstones();
+      final combined = _mergeTombstones(latestLocal, applied.nextTombstones);
+      await db.putKv(_tombstonesKey, jsonEncode(combined));
+    });
+
+    return CloudAssetDeleteResult(
+      deletedRemoteItems: applied.deletedItems,
+      deletedRemoteImages: deletedRemoteImages,
+      recordedTombstones: applied.recordedTombstoneCount,
+    );
+  }
+
   /// 清理云端不再被 manifest 引用的孤立原图（同时保留画廊与资产库引用的图片）
   Future<int> cleanRemoteOrphanImages(CloudSyncConfig config) async {
     final adapter = _adapterFor(config);
@@ -2156,6 +2576,7 @@ class CloudSyncService {
     final mergedLibById = <String, AssetLibrary>{};
     final canonicalIdByLowerName = <String, String>{};
     final libIdRemap = <String, String>{};
+    final aliasLibIdsByCanonical = <String, Set<String>>{};
 
     bool isDeletedLib(AssetLibrary l) {
       final delAt = tombstones['assetLib:${l.id}'] ?? 0;
@@ -2196,6 +2617,7 @@ class CloudSyncService {
       final sameNameId = nameKey.isNotEmpty ? canonicalIdByLowerName[nameKey] : null;
       if (sameNameId != null && mergedLibById.containsKey(sameNameId)) {
         libIdRemap[r.id] = sameNameId;
+        aliasLibIdsByCanonical.putIfAbsent(sameNameId, () => <String>{}).add(r.id);
         final existing = mergedLibById[sameNameId]!;
         if (r.updatedAt > existing.updatedAt) {
           mergedLibById[sameNameId] = existing.copyWith(
@@ -2244,7 +2666,8 @@ class CloudSyncService {
       final ver = a.updatedAt > a.createdAt ? a.updatedAt : a.createdAt;
       if (delAt > ver) return true;
       final libId = remapLibId(a.libraryId);
-      if (!mergedLibById.containsKey(libId)) return true;
+      final mergedLib = mergedLibById[libId];
+      if (mergedLib == null) return true;
       final syncId = canonicalSyncIdOf(a);
       if (syncId != null) {
         final contentDelAt = tombstones['assetContent:$libId::$syncId'] ?? 0;
@@ -2253,6 +2676,19 @@ class CloudSyncService {
           final origContentDelAt =
               tombstones['assetContent:${a.libraryId}::$syncId'] ?? 0;
           if (origContentDelAt > ver) return true;
+        }
+        final aliases = aliasLibIdsByCanonical[libId];
+        if (aliases != null) {
+          for (final aliasId in aliases) {
+            final aliasDelAt = tombstones['assetContent:$aliasId::$syncId'] ?? 0;
+            if (aliasDelAt > ver) return true;
+          }
+        }
+        final lowerLibName = mergedLib.name.trim().toLowerCase();
+        if (lowerLibName.isNotEmpty) {
+          final nameContentDelAt =
+              tombstones['assetContentName:$lowerLibName::$syncId'] ?? 0;
+          if (nameContentDelAt > ver) return true;
         }
       }
       return false;

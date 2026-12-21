@@ -12,6 +12,7 @@ import '../../services/gallery_album_service.dart';
 import '../../services/gallery_saver_service.dart';
 import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
+import '../../storage/image_store.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/stored_image_view.dart';
@@ -834,9 +835,15 @@ class _ReferenceAssetsSheetBodyState
   final ImagePicker _picker = ImagePicker();
   late final ScrollController _librariesScrollCtrl;
   final ScrollController _detailScrollCtrl = ScrollController();
+  final ScrollController _trashScrollCtrl = ScrollController();
   int _tab = 0; // 0 = 角色/风格资产库, 1 = 组合套组
   String? _openedLibraryId;
+  bool _showingTrash = false;
   bool _onlyPinnedInDetail = false;
+  bool _managingDetailAssets = false;
+  final Set<String> _managedAssetIds = <String>{};
+  final Set<String> _selectedTrashIds = <String>{};
+  bool _deletingFromCloud = false;
   bool _importing = false;
   String _search = '';
 
@@ -865,7 +872,10 @@ class _ReferenceAssetsSheetBodyState
     }
     setState(() {
       _openedLibraryId = libId;
+      _showingTrash = false;
       _onlyPinnedInDetail = false;
+      _managingDetailAssets = false;
+      _managedAssetIds.clear();
     });
     // 若为桌面直连文件夹，打开详情时自动静默增量同步新增/已删除的图片
     final lib = ref.read(referenceAssetsProvider).libraryById(libId);
@@ -919,7 +929,136 @@ class _ReferenceAssetsSheetBodyState
     setState(() {
       _openedLibraryId = null;
       _onlyPinnedInDetail = false;
+      _managingDetailAssets = false;
+      _managedAssetIds.clear();
     });
+  }
+
+  void _openTrashView() {
+    if (_trashScrollCtrl.hasClients) {
+      _trashScrollCtrl.jumpTo(0);
+    }
+    setState(() {
+      _showingTrash = true;
+      _openedLibraryId = null;
+      _managingDetailAssets = false;
+      _managedAssetIds.clear();
+      _selectedTrashIds.clear();
+    });
+  }
+
+  void _closeTrashView() {
+    setState(() {
+      _showingTrash = false;
+      _selectedTrashIds.clear();
+    });
+  }
+
+  void _toggleDetailManagementMode() {
+    setState(() {
+      _managingDetailAssets = !_managingDetailAssets;
+      _managedAssetIds.clear();
+    });
+  }
+
+  Future<void> _confirmAndMoveSelectedToTrash(List<String> assetIds) async {
+    if (assetIds.isEmpty) return;
+    final ok = await ConfirmDialog.show(
+      context,
+      title: '移入回收站',
+      content: '确定将选中的 ${assetIds.length} 张资产移入回收站吗？\n\n可在资产库右上角「回收站」中随时找回恢复。',
+      confirmLabel: '移入回收站',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    final moved = await ref
+        .read(referenceAssetsProvider.notifier)
+        .deleteAssetsBatch(assetIds, moveToTrash: true);
+    if (!mounted) return;
+    setState(() {
+      _managedAssetIds.removeAll(assetIds);
+      if (_managedAssetIds.isEmpty) {
+        _managingDetailAssets = false;
+      }
+    });
+    AppToast.success(context, '已将 $moved 张资产移入回收站，可随时找回');
+  }
+
+  Future<void> _confirmAndDeleteFromCloud({
+    Iterable<String> assetIds = const [],
+    Iterable<String> trashIds = const [],
+    bool hasLinkedFiles = false,
+  }) async {
+    final activeList = assetIds.toList();
+    final trashList = trashIds.toList();
+    final totalCount = {...activeList, ...trashList}.length;
+    if (totalCount == 0 || _deletingFromCloud) return;
+
+    final cloudConfig = ref.read(settingsProvider).cloudSync;
+    if (!cloudConfig.isConfigured) {
+      AppToast.info(
+        context,
+        '请先在「设置 → 云同步」中配置并启用云同步后，再使用从云端删除',
+      );
+      return;
+    }
+
+    final linkedNote = hasLinkedFiles
+        ? '\n• 桌面直连文件夹中的电脑原文件不会被删除'
+        : '';
+    final ok = await ConfirmDialog.show(
+      context,
+      title: '从云端删除资产',
+      content: '确定从云端永久删除选中的 $totalCount 张资产吗？\n\n'
+          '• 本机记录及本机孤立原图将立即删除（不进入回收站）\n'
+          '• 云端同步索引与未引用的云端原图将被删除\n'
+          '• 所有其他已同步设备在下次同步时也会自动删除这些资产$linkedNote\n\n'
+          '此操作不可撤销！',
+      confirmLabel: '从云端删除',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+
+    setState(() => _deletingFromCloud = true);
+    try {
+      final res = await ref
+          .read(referenceAssetsProvider.notifier)
+          .deleteAssetsFromCloudAndLocal(
+            assetIds: activeList,
+            trashIds: trashList,
+          );
+      if (!mounted) return;
+      setState(() {
+        _managedAssetIds.removeAll(activeList);
+        _selectedTrashIds.removeAll(trashList);
+        if (_managedAssetIds.isEmpty) {
+          _managingDetailAssets = false;
+        }
+      });
+      final remoteImgHint = res.deletedRemoteImages > 0
+          ? '（清理云端原图 ${res.deletedRemoteImages} 张）'
+          : '';
+      AppToast.success(
+        context,
+        '已从云端删除 ${res.deletedLocalAssets} 张资产$remoteImgHint，其他设备下次同步将自动移除',
+      );
+    } catch (e) {
+      if (mounted) {
+        AppToast.error(context, '从云端删除失败：$e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _deletingFromCloud = false);
+      }
+    }
+  }
+
+  String _formatRelativeDeleteTime(int timestampMs) {
+    final diff = DateTime.now().millisecondsSinceEpoch - timestampMs;
+    if (diff < 60 * 1000) return '刚刚';
+    if (diff < 60 * 60 * 1000) return '${diff ~/ (60 * 1000)}分钟前';
+    if (diff < 24 * 60 * 60 * 1000) return '${diff ~/ (60 * 60 * 1000)}小时前';
+    return '${diff ~/ (24 * 60 * 60 * 1000)}天前';
   }
 
   @override
@@ -927,6 +1066,7 @@ class _ReferenceAssetsSheetBodyState
     _librariesScrollCtrl.removeListener(_onLibrariesScrolled);
     _librariesScrollCtrl.dispose();
     _detailScrollCtrl.dispose();
+    _trashScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -1773,22 +1913,32 @@ class _ReferenceAssetsSheetBodyState
         context,
         title: existing.isLinkedFolder ? '取消关联文件夹' : '删除资产库',
         content: existing.isLinkedFolder
-            ? '确定取消关联「${existing.name}」吗？\n仅移除本应用中的引用记录，不会删除电脑上的原始文件夹和图片。'
-            : '确定删除资产库「${existing.name}」及其所有库内记录吗？（已生成任务中的图片不受影响）',
+            ? '确定取消关联「${existing.name}」吗？\n仅移除本应用中的引用记录（移入回收站），不会删除电脑上的原始文件夹和图片。'
+            : '确定删除资产库「${existing.name}」吗？\n库内资产会移入本机「回收站」，可随时找回恢复（已生成任务中的图片不受影响）。',
         confirmLabel: existing.isLinkedFolder ? '取消关联' : '删除',
         destructive: true,
       );
       if (ok && mounted) {
+        final hadAssets = ref
+            .read(referenceAssetsProvider)
+            .assetsInLibrary(existing.id)
+            .isNotEmpty;
         await ref
             .read(referenceAssetsProvider.notifier)
             .deleteLibrary(existing.id);
         if (_openedLibraryId == existing.id) {
-          setState(() => _openedLibraryId = null);
+          setState(() {
+            _openedLibraryId = null;
+            _managingDetailAssets = false;
+            _managedAssetIds.clear();
+          });
         }
         if (mounted) {
           AppToast.success(
             context,
-            existing.isLinkedFolder ? '已取消文件夹关联（原文件保留）' : '已删除资产库',
+            existing.isLinkedFolder
+                ? '已取消文件夹关联（原文件保留）'
+                : (hadAssets ? '已删除资产库，库内资产已移入回收站' : '已删除资产库'),
           );
         }
       }
@@ -2207,45 +2357,134 @@ class _ReferenceAssetsSheetBodyState
 
         // 快捷筛选与勾选操作条
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: Text('全部 (${allItems.length})',
-                    style: const TextStyle(fontSize: 12)),
-                selected: !_onlyPinnedInDetail,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) => setState(() => _onlyPinnedInDetail = false),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: Text('参考图 (${pinnedItems.length})',
-                    style: const TextStyle(fontSize: 12)),
-                selected: _onlyPinnedInDetail,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) => setState(() => _onlyPinnedInDetail = true),
-              ),
-              const Spacer(),
-              TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                onPressed: allItems.isEmpty
-                    ? null
-                    : () => ref
-                        .read(referenceAssetsProvider.notifier)
-                        .setLibraryReferenceSelection(
-                          lib.id,
-                          selectAll: pinnedItems.length < allItems.length,
+          padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+          child: _managingDetailAssets
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '已选 ${_managedAssetIds.length} / ${visibleItems.length} 张',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
-                child: Text(
-                  pinnedItems.length < allItems.length ? '全选参考' : '清空勾选',
-                  style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    if (pinnedItems.isNotEmpty && !_onlyPinnedInDetail)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _managedAssetIds
+                              ..clear()
+                              ..addAll(pinnedItems.map((a) => a.id));
+                          });
+                        },
+                        child: const Text('选参考图', style: TextStyle(fontSize: 12)),
+                      ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: visibleItems.isEmpty
+                          ? null
+                          : () {
+                              setState(() {
+                                final allVisibleSelected = visibleItems
+                                    .every((a) => _managedAssetIds.contains(a.id));
+                                if (allVisibleSelected) {
+                                  _managedAssetIds.clear();
+                                } else {
+                                  _managedAssetIds
+                                    ..clear()
+                                    ..addAll(visibleItems.map((a) => a.id));
+                                }
+                              });
+                            },
+                      child: Text(
+                        visibleItems.isNotEmpty &&
+                                visibleItems.every(
+                                    (a) => _managedAssetIds.contains(a.id))
+                            ? '取消全选'
+                            : '全选',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: _deletingFromCloud
+                          ? null
+                          : _toggleDetailManagementMode,
+                      child: const Text('完成', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            ChoiceChip(
+                              label: Text('全部 (${allItems.length})',
+                                  style: const TextStyle(fontSize: 12)),
+                              selected: !_onlyPinnedInDetail,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) =>
+                                  setState(() => _onlyPinnedInDetail = false),
+                            ),
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              label: Text('参考图 (${pinnedItems.length})',
+                                  style: const TextStyle(fontSize: 12)),
+                              selected: _onlyPinnedInDetail,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) =>
+                                  setState(() => _onlyPinnedInDetail = true),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: allItems.isEmpty
+                          ? null
+                          : () => ref
+                              .read(referenceAssetsProvider.notifier)
+                              .setLibraryReferenceSelection(
+                                lib.id,
+                                selectAll: pinnedItems.length < allItems.length,
+                              ),
+                      child: Text(
+                        pinnedItems.length < allItems.length ? '全选参考' : '清空勾选',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed:
+                          allItems.isEmpty ? null : _toggleDetailManagementMode,
+                      icon: const Icon(Icons.checklist_rounded, size: 15),
+                      label: const Text('管理', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          ),
         ),
 
         Expanded(
@@ -2280,21 +2519,48 @@ class _ReferenceAssetsSheetBodyState
                       itemBuilder: (_, idx) {
                         final asset = visibleItems[idx];
                         final selected = asset.selectedAsReference;
+                        final managedSelected =
+                            _managedAssetIds.contains(asset.id);
+                        final isHighlighted = _managingDetailAssets
+                            ? managedSelected
+                            : selected;
+                        final highlightColor = _managingDetailAssets
+                            ? theme.colorScheme.error
+                            : theme.colorScheme.primary;
+                        final highlightFg = _managingDetailAssets
+                            ? theme.colorScheme.onError
+                            : theme.colorScheme.onPrimary;
                         return RepaintBoundary(
                           child: GestureDetector(
-                            onTap: () => ref
-                                .read(referenceAssetsProvider.notifier)
-                                .toggleSelectedAsReference(asset.id),
-                            onLongPress: () => _showAssetContextMenu(asset),
-                            onSecondaryTap: () => _showAssetContextMenu(asset),
+                            onTap: () {
+                              if (_managingDetailAssets) {
+                                setState(() {
+                                  if (managedSelected) {
+                                    _managedAssetIds.remove(asset.id);
+                                  } else {
+                                    _managedAssetIds.add(asset.id);
+                                  }
+                                });
+                              } else {
+                                ref
+                                    .read(referenceAssetsProvider.notifier)
+                                    .toggleSelectedAsReference(asset.id);
+                              }
+                            },
+                            onLongPress: _managingDetailAssets
+                                ? null
+                                : () => _showAssetContextMenu(asset),
+                            onSecondaryTap: _managingDetailAssets
+                                ? null
+                                : () => _showAssetContextMenu(asset),
                         child: Container(
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
-                              color: selected
-                                  ? theme.colorScheme.primary
+                              color: isHighlighted
+                                  ? highlightColor
                                   : theme.dividerColor,
-                              width: selected ? 2.2 : 1,
+                              width: isHighlighted ? 2.2 : 1,
                             ),
                           ),
                           clipBehavior: Clip.antiAlias,
@@ -2306,7 +2572,7 @@ class _ReferenceAssetsSheetBodyState
                                 fit: BoxFit.cover,
                                 memCacheWidth: 260,
                               ),
-                            // 右上角参考勾选角标
+                            // 右上角勾选角标（普通模式=参考勾选；管理模式=批量管理选中）
                             Positioned(
                               top: 5,
                               right: 5,
@@ -2314,8 +2580,8 @@ class _ReferenceAssetsSheetBodyState
                                 width: 22,
                                 height: 22,
                                 decoration: BoxDecoration(
-                                  color: selected
-                                      ? theme.colorScheme.primary
+                                  color: isHighlighted
+                                      ? highlightColor
                                       : Colors.black.withValues(alpha: 0.55),
                                   shape: BoxShape.circle,
                                   border: Border.all(
@@ -2323,11 +2589,11 @@ class _ReferenceAssetsSheetBodyState
                                     width: 1.5,
                                   ),
                                 ),
-                                child: selected
+                                child: isHighlighted
                                     ? Icon(
                                         Icons.check_rounded,
                                         size: 14,
-                                        color: theme.colorScheme.onPrimary,
+                                        color: highlightFg,
                                       )
                                     : null,
                               ),
@@ -2388,7 +2654,7 @@ class _ReferenceAssetsSheetBodyState
             ),
         ),
 
-        // 底部固定引用栏
+        // 底部固定栏：批量管理模式显示「移入回收站 / 从云端删除」，普通模式显示「引用库」
         SafeArea(
           top: false,
           child: Container(
@@ -2397,44 +2663,129 @@ class _ReferenceAssetsSheetBodyState
               color: theme.cardColor,
               border: Border(top: BorderSide(color: theme.dividerColor)),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (lib.autoSaveGenerated)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.auto_mode_rounded, size: 13),
-                        const SizedBox(width: 4),
-                        Text(
-                          '已开启自动存入：引用本库生成的成图将自动归档到此库',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+            child: _managingDetailAssets
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _managedAssetIds.isEmpty ||
+                                      _deletingFromCloud
+                                  ? null
+                                  : () => _confirmAndMoveSelectedToTrash(
+                                        _managedAssetIds.toList(),
+                                      ),
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 17),
+                              label: Text(
+                                _managedAssetIds.isEmpty
+                                    ? '移入回收站'
+                                    : '回收站 (${_managedAssetIds.length})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: theme.colorScheme.error,
+                                foregroundColor: theme.colorScheme.onError,
+                              ),
+                              onPressed: _managedAssetIds.isEmpty ||
+                                      _deletingFromCloud
+                                  ? null
+                                  : () {
+                                      final ids = _managedAssetIds.toList();
+                                      final hasLinked = allItems.any((a) =>
+                                          ids.contains(a.id) &&
+                                          ImageStore.isLinkedFileId(a.imageId));
+                                      _confirmAndDeleteFromCloud(
+                                        assetIds: ids,
+                                        hasLinkedFiles: hasLinked,
+                                      );
+                                    },
+                              icon: _deletingFromCloud
+                                  ? SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: theme.colorScheme.onError,
+                                      ),
+                                    )
+                                  : const Icon(Icons.cloud_off_rounded,
+                                      size: 17),
+                              label: Text(
+                                _deletingFromCloud
+                                    ? '正在删除…'
+                                    : (_managedAssetIds.isEmpty
+                                        ? '从云端删除'
+                                        : '从云端删除 (${_managedAssetIds.length})'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '从云端删除将移除云端文件，并同步删除所有已同步设备上的选中资产',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (lib.autoSaveGenerated)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.auto_mode_rounded, size: 13),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  '已开启自动存入：引用本库生成的成图将自动归档到此库',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: pinnedItems.isEmpty
+                              ? null
+                              : () => _mountLibrary(lib),
+                          icon: const Icon(Icons.auto_awesome_motion_rounded,
+                              size: 17),
+                          label: Text(
+                            pinnedItems.isEmpty
+                                ? '点击上方图片勾选参考资产后即可引用'
+                                : '引用「${lib.name}」（附带已选 ${pinnedItems.length} 张参考图）',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: pinnedItems.isEmpty
-                        ? null
-                        : () => _mountLibrary(lib),
-                    icon: const Icon(Icons.auto_awesome_motion_rounded, size: 17),
-                    label: Text(
-                      pinnedItems.isEmpty
-                          ? '点击上方图片勾选参考资产后即可引用'
-                          : '引用「${lib.name}」（附带已选 ${pinnedItems.length} 张参考图）',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
       ],
@@ -2485,34 +2836,572 @@ class _ReferenceAssetsSheetBodyState
               },
             ),
             ListTile(
+              leading: const Icon(Icons.delete_outline_rounded),
+              title: const Text('移入回收站（可找回）'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final ok = await ConfirmDialog.show(
+                  context,
+                  title: '移入回收站',
+                  content: '确定将「${asset.name}」移入回收站吗？\n可在资产库右上角「回收站」中随时恢复。',
+                  confirmLabel: '移入回收站',
+                  destructive: true,
+                );
+                if (ok && mounted) {
+                  await ref
+                      .read(referenceAssetsProvider.notifier)
+                      .deleteAsset(asset.id, moveToTrash: true);
+                  if (mounted) {
+                    AppToast.success(context, '已移入回收站，可在回收站中找回');
+                  }
+                }
+              },
+            ),
+            ListTile(
               leading: Icon(
-                Icons.delete_outline_rounded,
+                Icons.cloud_off_rounded,
                 color: Theme.of(ctx).colorScheme.error,
               ),
               title: Text(
-                '从资产库移除',
+                '从云端删除（同步删除所有设备）',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _confirmAndDeleteFromCloud(
+                  assetIds: [asset.id],
+                  hasLinkedFiles: ImageStore.isLinkedFileId(asset.imageId),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showTrashItemContextMenu(TrashedAssetItem entry) async {
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.restore_rounded),
+              title: Text('恢复到「${entry.originalLibraryName}」'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                final restored = await ref
+                    .read(referenceAssetsProvider.notifier)
+                    .restoreFromTrash([entry.id]);
+                if (mounted && restored > 0) {
+                  setState(() => _selectedTrashIds.remove(entry.id));
+                  AppToast.success(
+                    context,
+                    '已恢复到「${entry.originalLibraryName}」',
+                  );
+                }
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_forever_outlined,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                '彻底删除（仅清理本机）',
                 style: TextStyle(color: Theme.of(ctx).colorScheme.error),
               ),
               onTap: () async {
                 Navigator.of(ctx).pop();
                 final ok = await ConfirmDialog.show(
                   context,
-                  title: '移除资产',
-                  content: '确定从该库移除「${asset.name}」吗？',
-                  confirmLabel: '移除',
+                  title: '彻底删除资产',
+                  content: '确定彻底删除「${entry.item.name}」吗？删除后将无法再从回收站找回。',
+                  confirmLabel: '彻底删除',
                   destructive: true,
                 );
                 if (ok && mounted) {
                   await ref
                       .read(referenceAssetsProvider.notifier)
-                      .deleteAsset(asset.id);
-                  if (mounted) AppToast.success(context, '已移除');
+                      .permanentlyDeleteFromTrash([entry.id]);
+                  if (mounted) {
+                    setState(() => _selectedTrashIds.remove(entry.id));
+                    AppToast.success(context, '已彻底删除');
+                  }
                 }
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.cloud_off_rounded,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                '从云端删除（同步删除所有设备）',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _confirmAndDeleteFromCloud(
+                  trashIds: [entry.id],
+                  hasLinkedFiles: ImageStore.isLinkedFileId(entry.item.imageId),
+                );
               },
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildTrashView(BuildContext context, ReferenceAssetsState state) {
+    final theme = Theme.of(context);
+    final trash = state.trash;
+    final validSelected = _selectedTrashIds
+        .where((id) => trash.any((t) => t.id == id))
+        .toList();
+
+    return Column(
+      children: [
+        Center(
+          child: Container(
+            width: 38,
+            height: 4,
+            margin: const EdgeInsets.only(top: 10, bottom: 6),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 12, 6),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: '返回资料库列表',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: _closeTrashView,
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '回收站',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      trash.isEmpty
+                          ? '误删的资产会暂存于此，方便随时找回'
+                          : '共 ${trash.length} 张 · 仅本机保留，可恢复或同步删除云端',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (trash.isNotEmpty) ...[
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: _deletingFromCloud
+                      ? null
+                      : () async {
+                          final ok = await ConfirmDialog.show(
+                            context,
+                            title: '全部恢复',
+                            content:
+                                '确定将回收站内的全部 ${trash.length} 张资产恢复回各自原资产库吗？（若原库已删将自动按原名重建）',
+                            confirmLabel: '全部恢复',
+                          );
+                          if (ok && mounted) {
+                            final count = await ref
+                                .read(referenceAssetsProvider.notifier)
+                                .restoreAllTrash();
+                            if (context.mounted) {
+                              setState(() => _selectedTrashIds.clear());
+                              AppToast.success(context, '已恢复 $count 张资产');
+                            }
+                          }
+                        },
+                  child: const Text('全部恢复', style: TextStyle(fontSize: 12)),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    foregroundColor: theme.colorScheme.error,
+                  ),
+                  onPressed: _deletingFromCloud
+                      ? null
+                      : () async {
+                          final ok = await ConfirmDialog.show(
+                            context,
+                            title: '清空回收站',
+                            content:
+                                '确定彻底清空回收站内的全部 ${trash.length} 张本机记录吗？清空后无法再找回（不会删除任务历史图片或电脑原文件）。',
+                            confirmLabel: '清空',
+                            destructive: true,
+                          );
+                          if (ok && mounted) {
+                            final count = await ref
+                                .read(referenceAssetsProvider.notifier)
+                                .emptyTrash();
+                            if (context.mounted) {
+                              setState(() => _selectedTrashIds.clear());
+                              AppToast.success(context, '已清空回收站 ($count 张)');
+                            }
+                          }
+                        },
+                  child: const Text('清空', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (trash.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    validSelected.isEmpty
+                        ? '点击图片勾选要恢复或删除的资产'
+                        : '已选 ${validSelected.length} / ${trash.length} 张',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: validSelected.isNotEmpty
+                          ? FontWeight.w700
+                          : FontWeight.normal,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      if (validSelected.length == trash.length) {
+                        _selectedTrashIds.clear();
+                      } else {
+                        _selectedTrashIds
+                          ..clear()
+                          ..addAll(trash.map((t) => t.id));
+                      }
+                    });
+                  },
+                  child: Text(
+                    validSelected.length == trash.length ? '取消全选' : '全选',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: trash.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.delete_outline_rounded,
+                          size: 42,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(height: 10),
+                        Text('回收站为空', style: theme.textTheme.titleSmall),
+                        const SizedBox(height: 6),
+                        Text(
+                          '误删的资产或资料库内图片会暂存在这里，支持随时一键找回恢复，或选择彻底清理 / 从云端同步删除。',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.45,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = constraints.maxWidth >= 780
+                        ? 5
+                        : (constraints.maxWidth >= 520 ? 4 : 3);
+                    return GridView.builder(
+                      controller: _trashScrollCtrl,
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
+                        childAspectRatio: 0.84,
+                      ),
+                      itemCount: trash.length,
+                      itemBuilder: (_, idx) {
+                        final entry = trash[idx];
+                        final selected = _selectedTrashIds.contains(entry.id);
+                        return RepaintBoundary(
+                          child: GestureDetector(
+                            onTap: () {
+                              setState(() {
+                                if (selected) {
+                                  _selectedTrashIds.remove(entry.id);
+                                } else {
+                                  _selectedTrashIds.add(entry.id);
+                                }
+                              });
+                            },
+                            onLongPress: () =>
+                                _showTrashItemContextMenu(entry),
+                            onSecondaryTap: () =>
+                                _showTrashItemContextMenu(entry),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: selected
+                                      ? theme.colorScheme.primary
+                                      : theme.dividerColor,
+                                  width: selected ? 2.2 : 1,
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  StoredImageView(
+                                    imageId: entry.item.imageId,
+                                    fit: BoxFit.cover,
+                                    memCacheWidth: 260,
+                                  ),
+                                  Positioned(
+                                    top: 5,
+                                    right: 5,
+                                    child: Container(
+                                      width: 22,
+                                      height: 22,
+                                      decoration: BoxDecoration(
+                                        color: selected
+                                            ? theme.colorScheme.primary
+                                            : Colors.black
+                                                .withValues(alpha: 0.55),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Colors.white,
+                                          width: 1.5,
+                                        ),
+                                      ),
+                                      child: selected
+                                          ? Icon(
+                                              Icons.check_rounded,
+                                              size: 14,
+                                              color:
+                                                  theme.colorScheme.onPrimary,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    child: Container(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          6, 12, 6, 5),
+                                      decoration: BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            Colors.transparent,
+                                            Colors.black
+                                                .withValues(alpha: 0.82),
+                                          ],
+                                        ),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            entry.originalLibraryName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          Text(
+                                            _formatRelativeDeleteTime(
+                                                entry.deletedAt),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 9,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+        ),
+        if (trash.isNotEmpty)
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              decoration: BoxDecoration(
+                color: theme.cardColor,
+                border: Border(top: BorderSide(color: theme.dividerColor)),
+              ),
+              child: validSelected.isEmpty
+                  ? Center(
+                      child: Text(
+                        '点击上方图片勾选后可批量恢复、彻底删除或从云端删除',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  : Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: _deletingFromCloud
+                                ? null
+                                : () async {
+                                    final count = await ref
+                                        .read(referenceAssetsProvider.notifier)
+                                        .restoreFromTrash(validSelected);
+                                    if (context.mounted) {
+                                      setState(() => _selectedTrashIds
+                                          .removeAll(validSelected));
+                                      AppToast.success(
+                                        context,
+                                        '已恢复 $count 张资产',
+                                      );
+                                    }
+                                  },
+                            icon: const Icon(Icons.restore_rounded, size: 16),
+                            label: Text(
+                              '恢复 (${validSelected.length})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              foregroundColor: theme.colorScheme.error,
+                            ),
+                            onPressed: _deletingFromCloud
+                                ? null
+                                : () async {
+                                    final ok = await ConfirmDialog.show(
+                                      context,
+                                      title: '彻底删除资产',
+                                      content:
+                                          '确定彻底删除选中的 ${validSelected.length} 张回收站记录吗？删除后将无法再找回。',
+                                      confirmLabel: '彻底删除',
+                                      destructive: true,
+                                    );
+                                    if (ok && mounted) {
+                                      final count = await ref
+                                          .read(
+                                              referenceAssetsProvider.notifier)
+                                          .permanentlyDeleteFromTrash(
+                                              validSelected);
+                                      if (context.mounted) {
+                                        setState(() => _selectedTrashIds
+                                            .removeAll(validSelected));
+                                        AppToast.success(
+                                            context, '已彻底删除 $count 张资产');
+                                      }
+                                    }
+                                  },
+                            child: const Text(
+                              '彻底删除',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              backgroundColor: theme.colorScheme.error,
+                              foregroundColor: theme.colorScheme.onError,
+                            ),
+                            onPressed: _deletingFromCloud
+                                ? null
+                                : () {
+                                    final hasLinked = trash.any((t) =>
+                                        validSelected.contains(t.id) &&
+                                        ImageStore.isLinkedFileId(
+                                            t.item.imageId));
+                                    _confirmAndDeleteFromCloud(
+                                      trashIds: validSelected,
+                                      hasLinkedFiles: hasLinked,
+                                    );
+                                  },
+                            child: Text(
+                              _deletingFromCloud ? '删除中…' : '删云端',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -2608,6 +3497,19 @@ class _ReferenceAssetsSheetBodyState
                   GallerySaverService.isDesktop ? '批量导入' : '导入相册',
                   maxLines: 1,
                   softWrap: false,
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filledTonal(
+                visualDensity: VisualDensity.compact,
+                tooltip: state.trash.isEmpty
+                    ? '回收站'
+                    : '回收站 (${state.trash.length})',
+                onPressed: _openTrashView,
+                icon: Badge.count(
+                  isLabelVisible: state.trash.isNotEmpty,
+                  count: state.trash.length,
+                  child: const Icon(Icons.delete_outline_rounded, size: 18),
                 ),
               ),
               const SizedBox(width: 6),
@@ -3135,19 +4037,31 @@ class _ReferenceAssetsSheetBodyState
       ],
     );
 
+    final activeIndex = _showingTrash ? 2 : (openedLib != null ? 1 : 0);
+
     return PopScope(
-      canPop: openedLib == null,
+      canPop:
+          openedLib == null && !_showingTrash && !_managingDetailAssets,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && openedLib != null) {
+        if (didPop) return;
+        if (_managingDetailAssets) {
+          _toggleDetailManagementMode();
+        } else if (_showingTrash) {
+          _closeTrashView();
+        } else if (openedLib != null) {
           _closeLibraryDetail();
         }
       },
       child: IndexedStack(
-        index: openedLib != null ? 1 : 0,
+        index: activeIndex,
         children: [
           listBody,
           if (openedLib != null)
             _buildLibraryDetail(context, state, openedLib)
+          else
+            const SizedBox.shrink(),
+          if (_showingTrash)
+            _buildTrashView(context, state)
           else
             const SizedBox.shrink(),
         ],
