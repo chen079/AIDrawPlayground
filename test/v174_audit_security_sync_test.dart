@@ -116,6 +116,96 @@ class _CorruptManifestTransport implements SyncRemoteTransport {
   Future<Set<String>> listImageNames({CancelToken? cancelToken}) async => {};
 }
 
+class _MockEtag412Transport implements EtagAwareSyncTransport {
+  Uint8List? manifestBytes;
+  String? currentEtag;
+  final bool rejectAllIfMatch;
+  final Uint8List? concurrentUpdatePayload;
+  bool simulatedConcurrentWrite = false;
+  int conditionalPutAttempts = 0;
+  int unconditionalPutAttempts = 0;
+
+  _MockEtag412Transport({
+    required this.manifestBytes,
+    required this.currentEtag,
+    this.rejectAllIfMatch = false,
+    this.concurrentUpdatePayload,
+  });
+
+  @override
+  void close() {}
+
+  @override
+  Future<void> ensureBaseDir() async {}
+
+  @override
+  Future<({Uint8List? bytes, String? etag})> getBytesWithEtag(
+    String relativeKey, {
+    CancelToken? cancelToken,
+  }) async {
+    if (relativeKey == 'manifest.json') {
+      return (bytes: manifestBytes, etag: currentEtag);
+    }
+    return (bytes: null, etag: null);
+  }
+
+  @override
+  Future<Uint8List?> getBytes(String relativeKey, {CancelToken? cancelToken}) async =>
+      (await getBytesWithEtag(relativeKey, cancelToken: cancelToken)).bytes;
+
+  @override
+  Future<void> putBytesWithEtag(
+    String relativeKey,
+    Uint8List bytes, {
+    required String contentType,
+    String? ifMatchEtag,
+    CancelToken? cancelToken,
+  }) async {
+    if (relativeKey == 'manifest.json' && ifMatchEtag != null) {
+      conditionalPutAttempts++;
+      if (rejectAllIfMatch) {
+        throw const SyncPreconditionFailedException('412');
+      }
+      if (!simulatedConcurrentWrite && concurrentUpdatePayload != null) {
+        simulatedConcurrentWrite = true;
+        manifestBytes = concurrentUpdatePayload;
+        currentEtag = '"etag-v2"';
+        throw const SyncPreconditionFailedException('412');
+      }
+      if (ifMatchEtag != currentEtag) {
+        throw const SyncPreconditionFailedException('412');
+      }
+      manifestBytes = Uint8List.fromList(bytes);
+      currentEtag = '"etag-v3"';
+      return;
+    }
+    unconditionalPutAttempts++;
+    if (relativeKey == 'manifest.json') {
+      manifestBytes = Uint8List.fromList(bytes);
+    }
+  }
+
+  @override
+  Future<void> putBytes(
+    String relativeKey,
+    Uint8List bytes, {
+    required String contentType,
+    CancelToken? cancelToken,
+  }) =>
+      putBytesWithEtag(
+        relativeKey,
+        bytes,
+        contentType: contentType,
+        cancelToken: cancelToken,
+      );
+
+  @override
+  Future<void> deleteObject(String relativeKey) async {}
+
+  @override
+  Future<Set<String>> listImageNames({CancelToken? cancelToken}) async => {};
+}
+
 void main() {
   group('1. 独立 R2 公开图床 Bucket 隔离与并发取消安全', () {
     test('独立 r2Bucket 上传与查重完全隔离私有同步桶，且不继承私有同步桶 s3PublicUrl', () async {
@@ -409,6 +499,80 @@ void main() {
           throwsA(isA<FormatException>()),
         );
         expect(htmlTransport.putManifestCalled, isFalse);
+      } finally {
+        await db.close();
+        try {
+          tempDir.deleteSync(recursive: true);
+        } catch (_) {}
+      }
+    });
+
+    test('S3/R2 假性 412（远端未变更但服务端拒收 If-Match）自动降级无条件写入；真实并发修改自动二次合并', () async {
+      final tempDir = Directory.systemTemp.createTempSync('aidraw_etag_412_');
+      final db = LocalDatabase(customPath: p.join(tempDir.path, 'test.db'));
+      final store = ImageStore(
+        customDir: Directory(p.join(tempDir.path, 'imgs'))..createSync(),
+      );
+      final sync = CloudSyncService(db: db, imageStore: store);
+
+      try {
+        await db.putTask(
+          const TaskRecord(
+            id: 'local_t1',
+            prompt: 'local',
+            params: TaskParams(),
+            status: TaskStatus.done,
+            createdAt: 1000,
+          ),
+        );
+
+        // 场景 A：远端内容未变但服务端一直拒收 If-Match 返回 412 -> 自动降级无条件写入成功
+        final initialManifest = Uint8List.fromList(utf8.encode(jsonEncode({
+          'version': 2,
+          'tombstones': <String, int>{},
+          'tasks': const [],
+        })));
+        final falsePositiveTransport = _MockEtag412Transport(
+          manifestBytes: initialManifest,
+          currentEtag: '"etag-v1"',
+          rejectAllIfMatch: true,
+        );
+        final resA = await sync.syncWithTransport(
+          falsePositiveTransport,
+          const CloudSyncConfig(enabled: true, syncAssetLibraries: false),
+          updateLastSyncAt: false,
+        );
+        expect(resA.mergedTasks, 1);
+        expect(falsePositiveTransport.conditionalPutAttempts, 1);
+        expect(falsePositiveTransport.unconditionalPutAttempts, 1);
+
+        // 场景 B：写入期间另一台设备真正写入了 remote_t2 触发 412 -> 自动拉取二次合并并保留双方任务
+        final concurrentManifest = Uint8List.fromList(utf8.encode(jsonEncode({
+          'version': 2,
+          'tombstones': <String, int>{},
+          'tasks': [
+            const TaskRecord(
+              id: 'remote_t2',
+              prompt: 'from device B',
+              params: TaskParams(),
+              status: TaskStatus.done,
+              createdAt: 2000,
+            ).toJson(),
+          ],
+        })));
+        final realConflictTransport = _MockEtag412Transport(
+          manifestBytes: initialManifest,
+          currentEtag: '"etag-v1"',
+          concurrentUpdatePayload: concurrentManifest,
+        );
+        final resB = await sync.syncWithTransport(
+          realConflictTransport,
+          const CloudSyncConfig(enabled: true, syncAssetLibraries: false),
+          updateLastSyncAt: false,
+        );
+        expect(resB.mergedTasks, 2);
+        final savedIds = (await db.loadTasks()).map((t) => t.id).toSet();
+        expect(savedIds, {'local_t1', 'remote_t2'});
       } finally {
         await db.close();
         try {

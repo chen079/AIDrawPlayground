@@ -70,6 +70,14 @@ abstract class SyncRemoteTransport {
   Future<Set<String>> listImageNames({CancelToken? cancelToken});
 }
 
+/// 远端条件写入（If-Match）返回 HTTP 412 冲突信号
+class SyncPreconditionFailedException implements Exception {
+  final String message;
+  const SyncPreconditionFailedException(this.message);
+  @override
+  String toString() => message;
+}
+
 /// 可选扩展接口：支持 ETag / If-Match 乐观并发控制与资源释放
 abstract class EtagAwareSyncTransport implements SyncRemoteTransport {
   Future<({Uint8List? bytes, String? etag})> getBytesWithEtag(
@@ -1413,54 +1421,206 @@ class CloudSyncService {
       syncedSettingsJson = copy;
     }
 
-    // 8. 写回合并后的最新 manifest（支持 S3 ETag If-Match 乐观并发保护）
+    // 8. 写回合并后的最新 manifest（支持 ETag If-Match 乐观并发保护：
+    //    - 遇到真实多端并发冲突（412 且远端内容确已变化）时自动拉取最新远端重新合并重试；
+    //    - 遇到 R2/S3/WebDAV 服务端不兼容 PutObject If-Match 或弱 ETag 导致的假性 412（远端内容未变）时自动降级为无条件写入）
     onProgress?.call(const CloudSyncProgress('正在写入最新同步索引…'));
     final now = DateTime.now().millisecondsSinceEpoch;
-    final nextManifest = <String, dynamic>{
-      'version': 2,
-      'updatedAt': now,
-      'tombstones': finalMergedTombstones,
-      if (config.syncTasksAndImages) ...{
-        'tasks': mergedTasks.map((e) => e.toJson()).toList(),
-        'collections': mergedCols.map((e) => e.toJson()).toList(),
-        'agentConversations': mergedConvs.map((e) => e.toJson()).toList(),
-      } else ...{
-        if (remoteManifest['tasks'] != null) 'tasks': remoteManifest['tasks'],
-        if (remoteManifest['collections'] != null)
-          'collections': remoteManifest['collections'],
-        if (remoteManifest['agentConversations'] != null)
-          'agentConversations': remoteManifest['agentConversations'],
-      },
-      if (config.syncAssetLibraries) ...{
-        'assetLibraries': mergedLibs.map(_libraryToWireJson).toList(),
-        'assetItems': mergedWireAssets.map((e) => e.toJson()).toList(),
-        'assetPacks': mergedPacks.map((e) => e.toJson()).toList(),
-      } else ...{
-        if (remoteManifest['assetLibraries'] != null)
-          'assetLibraries': remoteManifest['assetLibraries'],
-        if (remoteManifest['assetItems'] != null)
-          'assetItems': remoteManifest['assetItems'],
-        if (remoteManifest['assetPacks'] != null)
-          'assetPacks': remoteManifest['assetPacks'],
-      },
-      if (syncedSettingsJson != null) ...{
-        'settings': syncedSettingsJson,
-        'settingsUpdatedAt': now,
-      } else if (remoteManifest['settings'] != null) ...{
-        'settings': remoteManifest['settings'],
-        'settingsUpdatedAt': remoteManifest['settingsUpdatedAt'],
-      },
-    };
+    final initialRemoteHash =
+        remoteBytes != null ? sha256.convert(remoteBytes).toString() : null;
 
-    final manifestPayload = Uint8List.fromList(utf8.encode(jsonEncode(nextManifest)));
-    if (adapter is EtagAwareSyncTransport && remoteManifestEtag != null) {
-      await adapter.putBytesWithEtag(
-        _manifestFileName,
-        manifestPayload,
-        contentType: 'application/json',
-        ifMatchEtag: remoteManifestEtag,
-        cancelToken: cancelToken,
-      );
+    Uint8List buildManifestBytes(
+      Map<String, dynamic> baseRemote,
+      Map<String, int> tombstonesToWrite,
+      List<TaskRecord> tasksToWrite,
+      List<FavoriteCollection> colsToWrite,
+      List<AgentConversation> convsToWrite,
+      List<AssetLibrary> libsToWrite,
+      List<ReferenceAssetItem> wireAssetsToWrite,
+      List<ReferenceAssetPack> packsToWrite,
+    ) {
+      final nextManifest = <String, dynamic>{
+        'version': 2,
+        'updatedAt': now,
+        'tombstones': tombstonesToWrite,
+        if (config.syncTasksAndImages) ...{
+          'tasks': tasksToWrite.map((e) => e.toJson()).toList(),
+          'collections': colsToWrite.map((e) => e.toJson()).toList(),
+          'agentConversations': convsToWrite.map((e) => e.toJson()).toList(),
+        } else ...{
+          if (baseRemote['tasks'] != null) 'tasks': baseRemote['tasks'],
+          if (baseRemote['collections'] != null)
+            'collections': baseRemote['collections'],
+          if (baseRemote['agentConversations'] != null)
+            'agentConversations': baseRemote['agentConversations'],
+        },
+        if (config.syncAssetLibraries) ...{
+          'assetLibraries': libsToWrite.map(_libraryToWireJson).toList(),
+          'assetItems': wireAssetsToWrite.map((e) => e.toJson()).toList(),
+          'assetPacks': packsToWrite.map((e) => e.toJson()).toList(),
+        } else ...{
+          if (baseRemote['assetLibraries'] != null)
+            'assetLibraries': baseRemote['assetLibraries'],
+          if (baseRemote['assetItems'] != null)
+            'assetItems': baseRemote['assetItems'],
+          if (baseRemote['assetPacks'] != null)
+            'assetPacks': baseRemote['assetPacks'],
+        },
+        if (syncedSettingsJson != null) ...{
+          'settings': syncedSettingsJson,
+          'settingsUpdatedAt': now,
+        } else if (baseRemote['settings'] != null) ...{
+          'settings': baseRemote['settings'],
+          'settingsUpdatedAt': baseRemote['settingsUpdatedAt'],
+        },
+      };
+      return Uint8List.fromList(utf8.encode(jsonEncode(nextManifest)));
+    }
+
+    var activeRemoteManifest = remoteManifest;
+    var activeRemoteHash = initialRemoteHash;
+    var activeEtag = remoteManifestEtag;
+    var activeTombstones = finalMergedTombstones;
+    var manifestPayload = buildManifestBytes(
+      activeRemoteManifest,
+      activeTombstones,
+      mergedTasks,
+      mergedCols,
+      mergedConvs,
+      mergedLibs,
+      mergedWireAssets,
+      mergedPacks,
+    );
+
+    bool isStrongEtag(String? etag) {
+      if (etag == null) return false;
+      final t = etag.trim();
+      if (t.isEmpty) return false;
+      // RFC 9110 §13.1.1：弱 ETag (W/"...") 永远无法通过 If-Match 强比较，绝不能发送
+      if (t.startsWith('W/') || t.startsWith('w/')) return false;
+      return true;
+    }
+
+    if (adapter is EtagAwareSyncTransport && isStrongEtag(activeEtag)) {
+      var written = false;
+      for (var attempt = 0; attempt < 3 && !written; attempt++) {
+        try {
+          await adapter.putBytesWithEtag(
+            _manifestFileName,
+            manifestPayload,
+            contentType: 'application/json',
+            ifMatchEtag: activeEtag,
+            cancelToken: cancelToken,
+          );
+          written = true;
+        } on SyncPreconditionFailedException {
+          // 收到 412 时重新拉取远端 manifest 判断是「假性 412（服务端不支持/不匹配 If-Match）」还是「真实并发修改」
+          final latest = await adapter.getBytesWithEtag(
+            _manifestFileName,
+            cancelToken: cancelToken,
+          );
+          final latestBytes = latest.bytes;
+          final latestHash =
+              latestBytes != null ? sha256.convert(latestBytes).toString() : null;
+          if (latestHash == activeRemoteHash) {
+            // 远端内容分毫未变：说明服务端拒绝了 PutObject 的 If-Match 条件头（如 R2/部分 S3/WebDAV 兼容差异），直接无条件写回
+            await adapter.putBytes(
+              _manifestFileName,
+              manifestPayload,
+              contentType: 'application/json',
+              cancelToken: cancelToken,
+            );
+            written = true;
+            break;
+          }
+          if (latestBytes == null || latestBytes.isEmpty) {
+            await adapter.putBytes(
+              _manifestFileName,
+              manifestPayload,
+              contentType: 'application/json',
+              cancelToken: cancelToken,
+            );
+            written = true;
+            break;
+          }
+          // 远端内容确实已被其他设备更新：自动二次合并后再提交，用户无感解决并发冲突
+          final decodedLatest = jsonDecode(utf8.decode(latestBytes));
+          if (decodedLatest is! Map) {
+            throw const FormatException('远端同步索引 manifest.json 损坏或格式异常，已中止同步');
+          }
+          activeRemoteManifest = Map<String, dynamic>.from(decodedLatest);
+          activeRemoteHash = latestHash;
+          activeEtag = latest.etag;
+          activeTombstones = _mergeTombstones(
+            activeTombstones,
+            _parseTombstones(activeRemoteManifest['tombstones']),
+          );
+          if (config.syncTasksAndImages) {
+            mergedTasks = mergeTasks(
+              mergedTasks,
+              _parseTasks(activeRemoteManifest['tasks']),
+              activeTombstones,
+            );
+            mergedCols = _mergeCollections(
+              mergedCols,
+              _parseCollections(activeRemoteManifest['collections']),
+              activeTombstones,
+            );
+            mergedConvs = _mergeConversations(
+              mergedConvs,
+              _parseConversations(activeRemoteManifest['agentConversations']),
+              activeTombstones,
+            );
+            mergedTaskCount = mergedTasks.length;
+            mergedColCount = mergedCols.length;
+            mergedConvCount = mergedConvs.length;
+            await _persistGalleryData(
+              mergedTasks,
+              mergedCols,
+              mergedConvs,
+              activeTombstones,
+            );
+          }
+          if (config.syncAssetLibraries) {
+            final reMerged = mergeAssetLibraryBundle(
+              localLibs: mergedLibs,
+              localAssets: mergedLocalAssets,
+              localPacks: mergedPacks,
+              remoteLibs: _parseAssetLibraries(activeRemoteManifest['assetLibraries']),
+              remoteAssets: _parseAssetItems(activeRemoteManifest['assetItems']),
+              remotePacks: _parseAssetPacks(activeRemoteManifest['assetPacks']),
+              tombstones: activeTombstones,
+            );
+            mergedLibs = reMerged.libraries;
+            mergedLocalAssets = reMerged.localAssets;
+            mergedWireAssets = reMerged.wireAssets;
+            mergedPacks = reMerged.packs;
+            mergedLibCount = mergedLibs.length;
+            mergedAssetCount = mergedLocalAssets.length;
+            mergedPackCount = mergedPacks.length;
+            await _saveLocalAssetData(mergedLibs, mergedLocalAssets, mergedPacks);
+          }
+          manifestPayload = buildManifestBytes(
+            activeRemoteManifest,
+            activeTombstones,
+            mergedTasks,
+            mergedCols,
+            mergedConvs,
+            mergedLibs,
+            mergedWireAssets,
+            mergedPacks,
+          );
+          if (!isStrongEtag(activeEtag) || attempt == 2) {
+            await adapter.putBytes(
+              _manifestFileName,
+              manifestPayload,
+              contentType: 'application/json',
+              cancelToken: cancelToken,
+            );
+            written = true;
+          }
+        }
+      }
     } else {
       await adapter.putBytes(
         _manifestFileName,
@@ -1472,7 +1632,7 @@ class CloudSyncService {
 
     await _withTombstoneLock(() async {
       final latestLocal = await _loadTombstones();
-      final combined = _mergeTombstones(latestLocal, finalMergedTombstones);
+      final combined = _mergeTombstones(latestLocal, activeTombstones);
       await db.putKv(_tombstonesKey, jsonEncode(combined));
     });
     if (updateLastSyncAt) {
@@ -2283,16 +2443,29 @@ class _S3Adapter implements EtagAwareSyncTransport {
     final resp = await dio.getUri<List<int>>(
       uri,
       cancelToken: cancelToken,
-      options: Options(headers: headers, responseType: ResponseType.bytes),
+      options: Options(
+        headers: {
+          ...headers,
+          // 禁止中间层对 manifest.json 透明 gzip 导致 Cloudflare R2 返回弱 ETag (W/"...")
+          'Accept-Encoding': 'identity',
+        },
+        responseType: ResponseType.bytes,
+      ),
     );
     if (resp.statusCode == 404) return (bytes: null, etag: null);
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
       throw Exception('S3 读取失败 (HTTP ${resp.statusCode})');
     }
-    final etag = resp.headers.value('etag')?.trim();
+    final rawEtag = resp.headers.value('etag')?.trim();
+    final strongEtag = (rawEtag != null &&
+            rawEtag.isNotEmpty &&
+            !rawEtag.startsWith('W/') &&
+            !rawEtag.startsWith('w/'))
+        ? rawEtag
+        : null;
     return (
       bytes: Uint8List.fromList(resp.data ?? const []),
-      etag: (etag != null && etag.isNotEmpty) ? etag : null,
+      etag: strongEtag,
     );
   }
 
@@ -2318,6 +2491,10 @@ class _S3Adapter implements EtagAwareSyncTransport {
       payload: bytes,
       contentType: contentType,
     );
+    final sendIfMatch = ifMatchEtag != null &&
+        ifMatchEtag.trim().isNotEmpty &&
+        !ifMatchEtag.trim().startsWith('W/') &&
+        !ifMatchEtag.trim().startsWith('w/');
     final resp = await dio.putUri(
       uri,
       data: Stream.fromIterable([bytes]),
@@ -2326,13 +2503,14 @@ class _S3Adapter implements EtagAwareSyncTransport {
         headers: {
           ...headers,
           'Content-Length': '${bytes.length}',
-          if (ifMatchEtag != null && ifMatchEtag.isNotEmpty)
-            'If-Match': ifMatchEtag,
+          if (sendIfMatch) 'If-Match': ifMatchEtag.trim(),
         },
       ),
     );
     if (resp.statusCode == 412) {
-      throw Exception('云端索引已被其他设备更新（并发写入冲突），请重试同步以合并最新变更');
+      throw const SyncPreconditionFailedException(
+        '云端索引已被其他设备更新（并发写入冲突），请重试同步以合并最新变更',
+      );
     }
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
       throw Exception('S3 写入失败 (HTTP ${resp.statusCode})：${resp.data}');
@@ -2507,7 +2685,9 @@ class _WebDavAdapter implements EtagAwareSyncTransport {
       ),
     );
     if (resp.statusCode == 412) {
-      throw Exception('WebDAV 远端索引已被其他设备更新（并发冲突），请重试同步');
+      throw const SyncPreconditionFailedException(
+        'WebDAV 远端索引已被其他设备更新（并发冲突），请重试同步',
+      );
     }
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
       throw Exception('WebDAV 写入失败 (HTTP ${resp.statusCode})');
