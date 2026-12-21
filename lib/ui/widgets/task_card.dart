@@ -23,6 +23,7 @@ class TaskCard extends ConsumerStatefulWidget {
   final bool selectionMode;
   final bool selected;
   final bool alwaysShowRetry;
+  final String? retryHint;
 
   const TaskCard({
     super.key,
@@ -40,6 +41,7 @@ class TaskCard extends ConsumerStatefulWidget {
     this.selectionMode = false,
     this.selected = false,
     this.alwaysShowRetry = false,
+    this.retryHint,
   });
 
   @override
@@ -166,7 +168,9 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                                       ),
                                       const SizedBox(height: 10),
                                       Text(
-                                        task.asyncJob != null ? '队列绘制中' : '生成中',
+                                        widget.retryHint != null
+                                            ? '自动重试中'
+                                            : (task.asyncJob != null ? '队列绘制中' : '生成中'),
                                         style: theme.textTheme.labelSmall?.copyWith(
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -327,6 +331,20 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                             ),
                           ),
                           const SizedBox(height: 6),
+                          if (isRunning && widget.retryHint != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                widget.retryHint!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: Colors.amber.shade400,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
                           if (isError && task.error != null)
                             Text(
                               task.error!,

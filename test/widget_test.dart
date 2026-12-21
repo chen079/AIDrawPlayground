@@ -573,7 +573,7 @@ void main() {
     expect(deleted, isTrue);
   });
 
-  testWidgets('SettingsScreen backup buttons render single-line 导出备份 & 导入备份 on narrow width',
+  testWidgets('SettingsScreen data subpage renders single-line 导出备份 & 导入备份 on narrow width',
       (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -591,10 +591,15 @@ void main() {
 
     final listFinder = find.byType(Scrollable).first;
     await tester.scrollUntilVisible(
-      find.text('导出备份'),
+      find.text('本地存储与数据管理'),
       250,
       scrollable: listFinder,
     );
+    await tester.ensureVisible(find.text('本地存储与数据管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本地存储与数据管理'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('导出 ZIP 备份'), findsNothing);
     expect(find.text('导出备份'), findsOneWidget);
@@ -686,7 +691,7 @@ void main() {
     expect(toastText, findsNothing);
   });
 
-  testWidgets('SettingsScreen buffers edits until explicit 保存 button is pressed',
+  testWidgets('SettingsScreen persists preference toggles immediately without save button',
       (tester) async {
     final container = ProviderContainer();
     addTearDown(() {
@@ -705,19 +710,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('保存'), findsOneWidget);
-    expect(find.text('未保存'), findsNothing);
+    expect(find.text('保存'), findsNothing);
     expect(container.read(settingsProvider).autoSaveToGallery, isFalse);
 
-    // 切换开关：仅更新草稿，未点击保存前不立即写入 settingsProvider
+    // 切换开关：即时生效并写入 settingsProvider，无需额外点击保存
     final autoSaveLabel = find.textContaining('生成完成自动保存到');
-    await tester.tap(autoSaveLabel.first);
+    await tester.scrollUntilVisible(
+      autoSaveLabel.first,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(autoSaveLabel.first);
     await tester.pumpAndSettle();
-    expect(find.text('未保存'), findsOneWidget);
-    expect(container.read(settingsProvider).autoSaveToGallery, isFalse);
-
-    // 点击「保存」后写入 settingsProvider 并弹出顶部确认提示
-    await tester.tap(find.text('保存'));
+    await tester.tap(autoSaveLabel.first);
     await tester.pumpAndSettle();
     expect(container.read(settingsProvider).autoSaveToGallery, isTrue);
   });

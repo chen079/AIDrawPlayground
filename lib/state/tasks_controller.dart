@@ -179,6 +179,8 @@ class TasksState {
   final bool masonryView;
   final bool initialized;
   final BatchProgress? batchProgress;
+  /// 进行中任务的瞬时网络自动重试提示（不落盘，仅用于卡片实时反馈）
+  final Map<String, String> retryHints;
 
   const TasksState({
     this.tasks = const [],
@@ -189,7 +191,10 @@ class TasksState {
     this.masonryView = false,
     this.initialized = false,
     this.batchProgress,
+    this.retryHints = const {},
   });
+
+  String? retryHintFor(String taskId) => retryHints[taskId];
 
   int get runningCount =>
       tasks.where((t) => t.status == TaskStatus.running).length;
@@ -240,6 +245,7 @@ class TasksState {
     bool? initialized,
     BatchProgress? batchProgress,
     bool clearBatchProgress = false,
+    Map<String, String>? retryHints,
   }) {
     return TasksState(
       tasks: tasks ?? this.tasks,
@@ -250,6 +256,7 @@ class TasksState {
       masonryView: masonryView ?? this.masonryView,
       initialized: initialized ?? this.initialized,
       batchProgress: clearBatchProgress ? null : (batchProgress ?? this.batchProgress),
+      retryHints: retryHints ?? this.retryHints,
     );
   }
 }
@@ -664,6 +671,18 @@ class TasksNotifier extends Notifier<TasksState> {
     return taskId;
   }
 
+  void _setRetryHint(String taskId, String? hint) {
+    final current = state.retryHints;
+    if (hint == null) {
+      if (!current.containsKey(taskId)) return;
+      final next = Map<String, String>.from(current)..remove(taskId);
+      state = state.copyWith(retryHints: next);
+    } else {
+      if (current[taskId] == hint) return;
+      state = state.copyWith(retryHints: {...current, taskId: hint});
+    }
+  }
+
   Future<void> _executeTask({
     required TaskRecord task,
     required String apiPrompt,
@@ -678,84 +697,129 @@ class TasksNotifier extends Notifier<TasksState> {
     final settings = ref.read(settingsProvider);
     final imageStore = ref.read(imageStoreProvider);
     final startedAt = task.startedAt ?? DateTime.now().millisecondsSinceEpoch;
+    final maxAutoRetries = settings.networkAutoRetryCount;
+    var retriedCount = 0;
 
     try {
-      // 如果启用了图床，自动将参考图（与遮罩图）上传获取公网直链，供不支持 Base64 或偏好 URL 的服务商使用
+      // 如果启用了图床，自动将参考图（与遮罩图）上传获取公网直链，并支持网络错误自动重试
       final inputImageUrls = <String?>[];
       String? maskImageUrl;
       if (settings.imageHost.isConfigured) {
         final hostService = ref.read(imageHostServiceProvider);
         for (final img in inputImages) {
-          final url = await hostService.uploadImage(
-            config: settings.imageHost,
-            bytes: img.bytes,
-            mimeType: img.mimeType,
+          final url = await NetworkRetryHelper.runWithRetry(
+            (_) => hostService.uploadImage(
+              config: settings.imageHost,
+              bytes: img.bytes,
+              mimeType: img.mimeType,
+              cancelToken: cancelToken,
+            ),
+            maxRetries: maxAutoRetries,
             cancelToken: cancelToken,
+            onRetry: (retryIdx, limit, _) {
+              retriedCount = retryIdx;
+              _setRetryHint(task.id, '上传参考图网络波动，重试 $retryIdx/$limit…');
+            },
           );
           inputImageUrls.add(url);
         }
         if (maskPngBytes != null) {
-          maskImageUrl = await hostService.uploadImage(
-            config: settings.imageHost,
-            bytes: maskPngBytes,
-            mimeType: 'image/png',
+          maskImageUrl = await NetworkRetryHelper.runWithRetry(
+            (_) => hostService.uploadImage(
+              config: settings.imageHost,
+              bytes: maskPngBytes,
+              mimeType: 'image/png',
+              cancelToken: cancelToken,
+            ),
+            maxRetries: maxAutoRetries,
             cancelToken: cancelToken,
+            onRetry: (retryIdx, limit, _) {
+              retriedCount = retryIdx;
+              _setRetryHint(task.id, '上传遮罩网络波动，重试 $retryIdx/$limit…');
+            },
           );
         }
+        _setRetryHint(task.id, null);
       }
 
-      final result = await ProviderRegistry.generateImage(
-        GenerateImageRequest(
-          profile: profile,
-          model: model,
-          prompt: apiPrompt,
-          params: task.params,
-          inputImages: inputImages,
-          inputImageUrls: inputImageUrls,
-          maskPngBytes: maskPngBytes,
-          maskImageUrl: maskImageUrl,
-          markupPngBytes: markupPngBytes,
-          preferHostedUrls: settings.imageHost.preferUrlOverBase64,
-          allowPromptRewrite: settings.allowPromptRewrite,
-          imagePromptHints: settings.imagePromptHints,
-          cancelToken: cancelToken,
-          onPartialImage: (bytes, mime) async {
-            final partialId = await imageStore.saveBytes(bytes, mimeType: mime);
-            await _updateTask(
-              task.id,
-              (cur) => cur.copyWith(
-                partialPreviewImageId: partialId,
-                streamPartialImageIds: [
-                  ...cur.streamPartialImageIds.where((e) => e != partialId),
-                  partialId,
-                ],
-              ),
+      // 若已提交为远端异步任务后在轮询期断网，自动重试直接恢复轮询而不重复扣费提交
+      AsyncJobInfo? enqueuedJob;
+      final result = await NetworkRetryHelper.runWithRetry<GenerateImageResult>(
+        (_) {
+          if (enqueuedJob != null) {
+            return ProviderRegistry.resumeAsyncJob(
+              job: enqueuedJob!,
+              profile: profile,
+              settings: settings,
+              outputFormat: task.params.outputFormat,
+              cancelToken: cancelToken,
             );
-          },
-          onAsyncJobEnqueued: (job) async {
-            await _updateTask(
-              task.id,
-              (cur) => cur.copyWith(asyncJob: job),
-            );
-          },
-        ),
-        settings,
+          }
+          return ProviderRegistry.generateImage(
+            GenerateImageRequest(
+              profile: profile,
+              model: model,
+              prompt: apiPrompt,
+              params: task.params,
+              inputImages: inputImages,
+              inputImageUrls: inputImageUrls,
+              maskPngBytes: maskPngBytes,
+              maskImageUrl: maskImageUrl,
+              markupPngBytes: markupPngBytes,
+              preferHostedUrls: settings.imageHost.preferUrlOverBase64,
+              allowPromptRewrite: settings.allowPromptRewrite,
+              imagePromptHints: settings.imagePromptHints,
+              cancelToken: cancelToken,
+              onPartialImage: (bytes, mime) async {
+                final partialId = await imageStore.saveBytes(bytes, mimeType: mime);
+                await _updateTask(
+                  task.id,
+                  (cur) => cur.copyWith(
+                    partialPreviewImageId: partialId,
+                    streamPartialImageIds: [
+                      ...cur.streamPartialImageIds.where((e) => e != partialId),
+                      partialId,
+                    ],
+                  ),
+                );
+              },
+              onAsyncJobEnqueued: (job) async {
+                enqueuedJob = job;
+                await _updateTask(
+                  task.id,
+                  (cur) => cur.copyWith(asyncJob: job),
+                );
+              },
+            ),
+            settings,
+          );
+        },
+        maxRetries: maxAutoRetries,
+        cancelToken: cancelToken,
+        onRetry: (retryIdx, limit, _) {
+          retriedCount = retryIdx;
+          _setRetryHint(task.id, '网络波动，自动重试 $retryIdx/$limit…');
+        },
       );
 
       await _finishTaskSuccess(task.id, startedAt, result);
     } on DioException catch (e) {
+      final retrySuffix = retriedCount > 0 ? '（已自动重试 $retriedCount 次）' : '';
       final msg = CancelToken.isCancel(e)
           ? '已取消生成'
           : (e.type == DioExceptionType.connectionTimeout ||
                   e.type == DioExceptionType.receiveTimeout)
-              ? '请求超时，请检查网络或适当调大配置中的超时时间'
-              : '网络请求失败：${e.message ?? e.type.name}';
+              ? '请求超时$retrySuffix，请检查网络或适当调大配置中的超时时间'
+              : '网络请求失败$retrySuffix：${e.message ?? e.type.name}';
       await _finishTaskError(task.id, startedAt, msg, null, notify: !CancelToken.isCancel(e));
     } on ProviderApiException catch (e) {
-      await _finishTaskError(task.id, startedAt, e.message, e.rawPayload);
+      final retrySuffix = retriedCount > 0 ? '（已自动重试 $retriedCount 次）' : '';
+      await _finishTaskError(task.id, startedAt, '${e.message}$retrySuffix', e.rawPayload);
     } catch (e) {
-      await _finishTaskError(task.id, startedAt, e.toString(), null);
+      final retrySuffix = retriedCount > 0 ? '（已自动重试 $retriedCount 次）' : '';
+      await _finishTaskError(task.id, startedAt, '$e$retrySuffix', null);
     } finally {
+      _setRetryHint(task.id, null);
       _activeCancels.remove(task.id);
       await _syncKeepAlive();
     }
@@ -770,19 +834,30 @@ class TasksNotifier extends Notifier<TasksState> {
     final cancelToken = CancelToken();
     _activeCancels[task.id] = cancelToken;
     final startedAt = task.startedAt ?? task.createdAt;
+    var retriedCount = 0;
 
     try {
-      final result = await ProviderRegistry.resumeAsyncJob(
-        job: job,
-        profile: profile,
-        settings: settings,
-        outputFormat: task.params.outputFormat,
+      final result = await NetworkRetryHelper.runWithRetry(
+        (_) => ProviderRegistry.resumeAsyncJob(
+          job: job,
+          profile: profile,
+          settings: settings,
+          outputFormat: task.params.outputFormat,
+          cancelToken: cancelToken,
+        ),
+        maxRetries: settings.networkAutoRetryCount,
         cancelToken: cancelToken,
+        onRetry: (retryIdx, limit, _) {
+          retriedCount = retryIdx;
+          _setRetryHint(task.id, '网络波动，自动重试 $retryIdx/$limit…');
+        },
       );
       await _finishTaskSuccess(task.id, startedAt, result);
     } catch (e) {
-      await _finishTaskError(task.id, startedAt, '恢复异步任务失败：$e', null);
+      final retrySuffix = retriedCount > 0 ? '（已自动重试 $retriedCount 次）' : '';
+      await _finishTaskError(task.id, startedAt, '恢复异步任务失败$retrySuffix：$e', null);
     } finally {
+      _setRetryHint(task.id, null);
       _activeCancels.remove(task.id);
       await _syncKeepAlive();
     }

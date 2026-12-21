@@ -92,6 +92,17 @@ class AppStrings {
       isEn ? 'Limit batch concurrency' : '限制批量最大并发数';
   String get autoCheckUpdate =>
       isEn ? 'Check updates on startup' : '启动时自动检查新版本';
+  String get networkAutoRetry =>
+      isEn ? 'Auto-retry on network error' : '网络错误自动重试';
+  String get servicesGroup => isEn ? 'Models & Services' : '模型与服务';
+  String get generalGroup => isEn ? 'General & Appearance' : '通用与后台';
+  String get creationGroup => isEn ? 'Creation & Advanced' : '绘图与进阶';
+  String get creationSettingsTitle =>
+      isEn ? 'Creation, Input & Retry' : '绘图、输入与重试';
+  String get tagAutocompleteTitle =>
+      isEn ? 'Prompt Autocomplete (TagComplete)' : '提示词自动补全 (TagComplete)';
+  String get agentSettingsTitle =>
+      isEn ? 'Agent Collaboration' : 'Agent 对话创作';
 
   // 本地存储与清理
   String get localStorageUsage => isEn ? 'Storage Usage' : '本地存储占用';

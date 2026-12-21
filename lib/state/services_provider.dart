@@ -90,6 +90,11 @@ class SettingsNotifier extends Notifier<AppSettings> {
     await ref.read(localDatabaseProvider).saveSettings(next);
   }
 
+  /// 即时更新局部设置并持久化（避免页面维护大量草稿副本）
+  Future<void> update(AppSettings Function(AppSettings current) updater) async {
+    await updateSettings(updater(state));
+  }
+
   Future<void> selectProfile(String profileId, {String? model}) async {
     final profiles = state.profiles.map((p) {
       if (p.id != profileId) return p;

@@ -29,13 +29,22 @@ class ImageStore {
   Future<void> warmup() async {
     final dir = await imagesDir;
     final ids = <String>{};
+    final nextCache = <String, String>{};
     await for (final entity in dir.list()) {
       if (entity is File) {
+        try {
+          if (await entity.length() <= 0) continue;
+        } catch (_) {
+          continue;
+        }
         final name = p.basename(entity.path);
         ids.add(name);
-        _pathCache[name] = entity.path;
+        nextCache[name] = entity.path;
       }
     }
+    _pathCache
+      ..clear()
+      ..addAll(nextCache);
     _knownIds = ids;
   }
 
@@ -147,11 +156,20 @@ class ImageStore {
 
   /// 按指定 imageId 写入字节（供云同步下载恢复原 ID 使用）
   Future<void> saveRawWithId(String imageId, Uint8List bytes) async {
+    if (bytes.isEmpty) return;
     final dir = await imagesDir;
     final safeName = p.basename(imageId);
     final filePath = p.join(dir.path, safeName);
     final file = File(filePath);
-    if (!await file.exists()) {
+    var shouldWrite = !await file.exists();
+    if (!shouldWrite) {
+      try {
+        shouldWrite = await file.length() == 0;
+      } catch (_) {
+        shouldWrite = true;
+      }
+    }
+    if (shouldWrite) {
       await file.writeAsBytes(bytes, flush: true);
     }
     _pathCache[safeName] = filePath;
@@ -163,6 +181,11 @@ class ImageStore {
     final ids = <String>{};
     await for (final entity in dir.list()) {
       if (entity is File) {
+        try {
+          if (await entity.length() <= 0) continue;
+        } catch (_) {
+          continue;
+        }
         ids.add(p.basename(entity.path));
       }
     }

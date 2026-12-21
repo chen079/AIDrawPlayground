@@ -274,10 +274,17 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
           );
       await _reloadAllProvidersAfterSync();
       if (mounted) {
-        AppToast.success(
-          context,
-          '云同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张',
-        );
+        if (summary.missingRemoteImages > 0) {
+          AppToast.info(
+            context,
+            '云同步完成（上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张），但有 ${summary.missingRemoteImages} 张图片云端缺失，请先在原图设备选择「同步全部资产图」并执行同步',
+          );
+        } else {
+          AppToast.success(
+            context,
+            '云同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张',
+          );
+        }
       }
     } catch (e) {
       if (mounted) AppToast.error(context, '云同步失败：$e');
@@ -450,10 +457,17 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
           );
       await _reloadAllProvidersAfterSync();
       if (mounted) {
-        AppToast.success(
-          context,
-          '局域网双向同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张',
-        );
+        if (summary.missingRemoteImages > 0) {
+          AppToast.info(
+            context,
+            '局域网同步完成（上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张），但有 ${summary.missingRemoteImages} 张图片在对端不存在，请检查原图设备文件是否完整',
+          );
+        } else {
+          AppToast.success(
+            context,
+            '局域网双向同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张',
+          );
+        }
       }
     } catch (e) {
       if (mounted) AppToast.error(context, '局域网同步失败：$e');

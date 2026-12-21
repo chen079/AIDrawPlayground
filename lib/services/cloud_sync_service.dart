@@ -26,6 +26,8 @@ class CloudSyncProgress {
 class CloudSyncSummary {
   final int uploadedImages;
   final int downloadedImages;
+  /// 本机需要但远端（云端或对端）尚未上传的图片数（返回 404）
+  final int missingRemoteImages;
   final int mergedTasks;
   final int mergedCollections;
   final int mergedConversations;
@@ -37,6 +39,7 @@ class CloudSyncSummary {
   const CloudSyncSummary({
     this.uploadedImages = 0,
     this.downloadedImages = 0,
+    this.missingRemoteImages = 0,
     this.mergedTasks = 0,
     this.mergedCollections = 0,
     this.mergedConversations = 0,
@@ -262,13 +265,36 @@ class CloudSyncService {
         }
 
         if (canonicalId != null) {
-          final cachedLocal = a.contentHash == canonicalId
-              ? a
-              : a.copyWith(contentHash: canonicalId);
-          updatedLocal.add(cachedLocal);
-          // 仅当直连原文件在磁盘上确实存在时，才登记为本机可用源文件
           if (fileExists) {
+            final cachedLocal = a.contentHash == canonicalId
+                ? a
+                : a.copyWith(contentHash: canonicalId);
+            updatedLocal.add(cachedLocal);
+            // 仅当直连原文件在磁盘上确实存在时，才登记为本机可用源文件
             syncIdToSourceId[canonicalId] = a.imageId;
+          } else {
+            // 若直连本地文件已失效但已知内容哈希，回退为标准 ID 以便从本机 ImageStore 或远端自愈恢复
+            localDirty = true;
+            updatedLocal.add(
+              ReferenceAssetItem(
+                id: a.id,
+                libraryId: a.libraryId,
+                name: a.name,
+                hasCustomName: a.hasCustomName,
+                imageId: canonicalId,
+                mimeType: a.mimeType,
+                role: a.role,
+                note: a.note,
+                selectedAsReference: a.selectedAsReference,
+                isGeneratedOutput: a.isGeneratedOutput,
+                contentHash: canonicalId,
+                createdAt: a.createdAt,
+                lastUsedAt: a.lastUsedAt,
+              ),
+            );
+            if (existingStoreImageIds.contains(canonicalId)) {
+              syncIdToSourceId[canonicalId] = canonicalId;
+            }
           }
           wireAssets.add(
             ReferenceAssetItem(
@@ -326,6 +352,38 @@ class CloudSyncService {
     };
   }
 
+  /// RFC 3986 规范编码（AWS SigV4 要求空格编为 %20 而非 +，且保留 unreserved 字符 A-Za-z0-9-_.~）
+  static String _awsUriEncode(String input, {bool encodeSlash = true}) {
+    final bytes = utf8.encode(input);
+    final sb = StringBuffer();
+    for (final b in bytes) {
+      final isUnreserved = (b >= 0x41 && b <= 0x5A) || // A-Z
+          (b >= 0x61 && b <= 0x7A) || // a-z
+          (b >= 0x30 && b <= 0x39) || // 0-9
+          b == 0x2D || // -
+          b == 0x5F || // _
+          b == 0x2E || // .
+          b == 0x7E || // ~
+          (!encodeSlash && b == 0x2F); // /
+      if (isUnreserved) {
+        sb.writeCharCode(b);
+      } else {
+        sb.write('%');
+        sb.write(b.toRadixString(16).toUpperCase().padLeft(2, '0'));
+      }
+    }
+    return sb.toString();
+  }
+
+  static String _unescapeXml(String raw) {
+    return raw
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'");
+  }
+
   /// 构造 AWS Signature V4 鉴权头（纯 Dart + crypto，支持 R2 / S3 / MinIO / OSS / COS）
   static Map<String, String> buildS3SignedHeaders({
     required CloudSyncConfig config,
@@ -363,13 +421,18 @@ class CloudSyncService {
       for (final k in keys) {
         final values = List<String>.from(uri.queryParametersAll[k]!)..sort();
         for (final v in values) {
-          pairs.add('${Uri.encodeQueryComponent(k)}=${Uri.encodeQueryComponent(v)}');
+          pairs.add('${_awsUriEncode(k)}=${_awsUriEncode(v)}');
         }
       }
       return pairs.join('&');
     }();
 
-    final canonicalPath = uri.path.isEmpty ? '/' : uri.path;
+    final canonicalPath = () {
+      if (uri.pathSegments.isEmpty) return '/';
+      final encoded = uri.pathSegments.map(_awsUriEncode).join('/');
+      final trailingSlash = uri.path.endsWith('/') ? '/' : '';
+      return '/$encoded$trailingSlash';
+    }();
     final canonicalRequest = [
       method.toUpperCase(),
       canonicalPath,
@@ -447,10 +510,21 @@ class CloudSyncService {
   /// 解析 S3 ListObjectsV2 或 WebDAV PROPFIND 响应 XML 中的对象名列表
   static List<String> parseXmlKeys(String xml, {required bool isWebDav}) {
     final tag = isWebDav ? 'href' : 'Key';
-    final re = RegExp('<(?:[a-zA-Z0-9_-]+:)?$tag>([^<]+)</(?:[a-zA-Z0-9_-]+:)?$tag>');
+    final re = RegExp(
+      '<(?:[a-zA-Z0-9_-]+:)?$tag>([^<]+)</(?:[a-zA-Z0-9_-]+:)?$tag>',
+      caseSensitive: false,
+    );
     return re
         .allMatches(xml)
-        .map((m) => Uri.decodeFull(m.group(1)!.trim()))
+        .map((m) {
+          final raw = _unescapeXml(m.group(1)!.trim());
+          if (!isWebDav) return raw;
+          try {
+            return Uri.decodeFull(raw);
+          } catch (_) {
+            return raw;
+          }
+        })
         .where((e) => e.isNotEmpty)
         .toList();
   }
@@ -689,6 +763,7 @@ class CloudSyncService {
 
     var uploadedImages = 0;
     var downloadedImages = 0;
+    var missingRemoteImages = 0;
     var mergedTaskCount = 0;
     var mergedColCount = 0;
     var mergedConvCount = 0;
@@ -809,6 +884,11 @@ class CloudSyncService {
           .where((id) =>
               !syncIdToSourceId.containsKey(id) && remoteImageKeys.contains(id))
           .toList();
+      // 兜底直拉：若远端列举接口不完整/被限制/未包含某些本机缺失的图片，直接按 images/<id> 尝试拉取（404 静默跳过）
+      final toProbeMissing = wantedImageIds
+          .where((id) =>
+              !syncIdToSourceId.containsKey(id) && !remoteImageKeys.contains(id))
+          .toList();
 
       await _runPool(
         items: toUpload,
@@ -854,11 +934,41 @@ class CloudSyncService {
             () => adapter.getBytes('images/$id', cancelToken: cancelToken),
             cancelToken: cancelToken,
           );
-          if (bytes == null || bytes.isEmpty) return;
+          if (bytes == null || bytes.isEmpty) {
+            missingRemoteImages++;
+            return;
+          }
           await imageStore.saveRawWithId(id, bytes);
           downloadedImages++;
         },
       );
+
+      if (toProbeMissing.isNotEmpty) {
+        await _runPool(
+          items: toProbeMissing,
+          concurrency: config.concurrency,
+          cancelToken: cancelToken,
+          worker: (id, idx) async {
+            onProgress?.call(
+              CloudSyncProgress(
+                '补全校验缺失图片 (${idx + 1}/${toProbeMissing.length})',
+                idx + 1,
+                toProbeMissing.length,
+              ),
+            );
+            final bytes = await _withRetry(
+              () => adapter.getBytes('images/$id', cancelToken: cancelToken),
+              cancelToken: cancelToken,
+            );
+            if (bytes == null || bytes.isEmpty) {
+              missingRemoteImages++;
+              return;
+            }
+            await imageStore.saveRawWithId(id, bytes);
+            downloadedImages++;
+          },
+        );
+      }
     }
 
     // 6. 落盘合并后的画廊与资产库（桌面直连文件夹库自动把新下载图片写入对应本地目录）
@@ -949,6 +1059,7 @@ class CloudSyncService {
     return CloudSyncSummary(
       uploadedImages: uploadedImages,
       downloadedImages: downloadedImages,
+      missingRemoteImages: missingRemoteImages,
       mergedTasks: mergedTaskCount,
       mergedCollections: mergedColCount,
       mergedConversations: mergedConvCount,
@@ -1697,9 +1808,21 @@ class _S3Adapter implements SyncRemoteTransport {
 
   @override
   Future<Set<String>> listImageNames({CancelToken? cancelToken}) async {
-    final imagesPrefix = '${_fullKey('images')}/';
+    final imagesPrefix = '${_fullKey('images')}/'.replaceFirst(RegExp(r'^/+'), '');
     final names = <String>{};
     String? continuationToken;
+    var v2FailedOnFirstPage = false;
+
+    void collectKeys(List<String> keys) {
+      for (final rawKey in keys) {
+        final k = rawKey.replaceFirst(RegExp(r'^/+'), '');
+        if (!k.startsWith(imagesPrefix)) continue;
+        final n = k.substring(imagesPrefix.length);
+        if (n.isNotEmpty && !n.contains('/')) {
+          names.add(n);
+        }
+      }
+    }
 
     // 完整分页拉取 S3 ListObjectsV2（突破单页 1000 条限制）
     for (var page = 0; page < 500; page++) {
@@ -1726,18 +1849,36 @@ class _S3Adapter implements SyncRemoteTransport {
         options: Options(headers: headers, responseType: ResponseType.plain),
       );
       if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
+        if (page == 0) v2FailedOnFirstPage = true;
         break;
       }
       final parsed = CloudSyncService.parseS3ListPage(resp.data ?? '');
-      for (final k in parsed.keys) {
-        if (!k.startsWith(imagesPrefix)) continue;
-        final n = k.substring(imagesPrefix.length);
-        if (n.isNotEmpty && !n.contains('/')) {
-          names.add(n);
-        }
-      }
+      collectKeys(parsed.keys);
       if (parsed.nextContinuationToken == null) break;
       continuationToken = parsed.nextContinuationToken;
+    }
+
+    // 兼容不支持 ListObjectsV2 的老式 S3/OSS/COS 端点，自动回退 ListObjects V1
+    if (v2FailedOnFirstPage && cancelToken?.isCancelled != true) {
+      final uri = CloudSyncService.buildS3ObjectUri(
+        config,
+        '',
+        queryParameters: {'prefix': imagesPrefix},
+      );
+      final headers = CloudSyncService.buildS3SignedHeaders(
+        config: config,
+        method: 'GET',
+        uri: uri,
+        payload: Uint8List(0),
+      );
+      final resp = await dio.getUri<String>(
+        uri,
+        cancelToken: cancelToken,
+        options: Options(headers: headers, responseType: ResponseType.plain),
+      );
+      if ((resp.statusCode ?? 0) >= 200 && (resp.statusCode ?? 0) < 300) {
+        collectKeys(CloudSyncService.parseXmlKeys(resp.data ?? '', isWebDav: false));
+      }
     }
 
     return names;
@@ -1774,10 +1915,18 @@ class _WebDavAdapter implements SyncRemoteTransport {
 
   @override
   Future<void> ensureBaseDir() async {
-    for (final path in ['', 'images']) {
+    final base = config.webdavUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final prefix = config.webdavPrefix.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    final segments = [
+      if (prefix.isNotEmpty) ...prefix.split('/').where((e) => e.isNotEmpty),
+      'images',
+    ];
+    var current = base;
+    for (final seg in segments) {
+      current = '$current/$seg';
       try {
         await dio.request(
-          _urlFor(path),
+          current,
           options: Options(method: 'MKCOL', headers: _authHeaders),
         );
       } catch (_) {}
@@ -1836,21 +1985,49 @@ class _WebDavAdapter implements SyncRemoteTransport {
 
   @override
   Future<Set<String>> listImageNames({CancelToken? cancelToken}) async {
-    final resp = await dio.request<String>(
-      '${_urlFor('images')}/',
+    const propfindBody =
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
+    final baseImagesUrl = _urlFor('images');
+    Response<String> resp = await dio.request<String>(
+      '$baseImagesUrl/',
+      data: propfindBody,
       cancelToken: cancelToken,
       options: Options(
         method: 'PROPFIND',
-        headers: {..._authHeaders, 'Depth': '1'},
+        headers: {
+          ..._authHeaders,
+          'Depth': '1',
+          'Content-Type': 'application/xml; charset=utf-8',
+        },
         responseType: ResponseType.plain,
       ),
     );
+    // 兼容部分 WebDAV 服务（如部分 Alist / Nginx 配置）对尾部斜杠返回 301/400/405
+    if ((resp.statusCode ?? 0) != 404 &&
+        ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300)) {
+      resp = await dio.request<String>(
+        baseImagesUrl,
+        data: propfindBody,
+        cancelToken: cancelToken,
+        options: Options(
+          method: 'PROPFIND',
+          headers: {
+            ..._authHeaders,
+            'Depth': '1',
+            'Content-Type': 'application/xml; charset=utf-8',
+          },
+          responseType: ResponseType.plain,
+        ),
+      );
+    }
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
       return {};
     }
     final hrefs = CloudSyncService.parseXmlKeys(resp.data ?? '', isWebDav: true);
     final names = <String>{};
-    for (final h in hrefs) {
+    for (final rawHref in hrefs) {
+      final h = rawHref.split('?').first.split('#').first;
       if (h.endsWith('/')) continue;
       final seg = h.split('/').where((e) => e.isNotEmpty).lastOrNull;
       if (seg != null && seg != 'images' && seg.contains('.')) {

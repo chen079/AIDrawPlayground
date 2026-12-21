@@ -90,6 +90,7 @@ class AppSettings {
   final ReferenceImageEditAction referenceImageEditAction;
   final bool reuseTaskApiProfileTemporarily;
   final bool alwaysShowRetryButton;
+  final int networkAutoRetryCount;
   final bool allowPromptRewrite;
   final bool imagePromptHints;
   final RetryMode retryMode;
@@ -123,6 +124,7 @@ class AppSettings {
     this.referenceImageEditAction = ReferenceImageEditAction.ask,
     this.reuseTaskApiProfileTemporarily = false,
     this.alwaysShowRetryButton = false,
+    this.networkAutoRetryCount = 3,
     this.allowPromptRewrite = true,
     this.imagePromptHints = true,
     this.retryMode = RetryMode.newTask,
@@ -193,6 +195,7 @@ class AppSettings {
     ReferenceImageEditAction? referenceImageEditAction,
     bool? reuseTaskApiProfileTemporarily,
     bool? alwaysShowRetryButton,
+    int? networkAutoRetryCount,
     bool? allowPromptRewrite,
     bool? imagePromptHints,
     RetryMode? retryMode,
@@ -233,6 +236,8 @@ class AppSettings {
           reuseTaskApiProfileTemporarily ?? this.reuseTaskApiProfileTemporarily,
       alwaysShowRetryButton:
           alwaysShowRetryButton ?? this.alwaysShowRetryButton,
+      networkAutoRetryCount:
+          (networkAutoRetryCount ?? this.networkAutoRetryCount).clamp(0, 5),
       allowPromptRewrite: allowPromptRewrite ?? this.allowPromptRewrite,
       imagePromptHints: imagePromptHints ?? this.imagePromptHints,
       retryMode: retryMode ?? this.retryMode,
@@ -305,6 +310,8 @@ class AppSettings {
       reuseTaskApiProfileTemporarily:
           json['reuseTaskApiProfileTemporarily'] as bool? ?? false,
       alwaysShowRetryButton: json['alwaysShowRetryButton'] as bool? ?? false,
+      networkAutoRetryCount:
+          ((json['networkAutoRetryCount'] as num?)?.toInt() ?? 3).clamp(0, 5),
       allowPromptRewrite: json['allowPromptRewrite'] as bool? ?? true,
       imagePromptHints: json['imagePromptHints'] as bool? ?? true,
       retryMode: RetryMode.fromString(json['retryMode'] as String?),
@@ -355,6 +362,7 @@ class AppSettings {
         'referenceImageEditAction': referenceImageEditAction.name,
         'reuseTaskApiProfileTemporarily': reuseTaskApiProfileTemporarily,
         'alwaysShowRetryButton': alwaysShowRetryButton,
+        'networkAutoRetryCount': networkAutoRetryCount,
         'allowPromptRewrite': allowPromptRewrite,
         'imagePromptHints': imagePromptHints,
         'retryMode': retryMode.name,

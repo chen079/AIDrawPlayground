@@ -245,9 +245,19 @@ class LanSyncService {
         }
 
         if (method == 'GET') {
-          final sourceId = _lastSyncIdToSourceId[rawId] ?? rawId;
-          final bytes = await cloudSyncService.imageStore.readBytes(sourceId);
-          if (bytes == null) {
+          var sourceId = _lastSyncIdToSourceId[rawId] ?? rawId;
+          var bytes = await cloudSyncService.imageStore.readBytes(sourceId);
+          if (bytes == null || bytes.isEmpty) {
+            // 若主机端在服务运行期间新增了本地图片或直连文件，刷新一次快照再查找
+            final snap = await cloudSyncService.exportLocalSyncSnapshot(
+              includeSettings: false,
+            );
+            _lastSyncIdToSourceId = snap.syncIdToSourceId;
+            _lastAvailableImages = snap.availableImageIds;
+            sourceId = _lastSyncIdToSourceId[rawId] ?? rawId;
+            bytes = await cloudSyncService.imageStore.readBytes(sourceId);
+          }
+          if (bytes == null || bytes.isEmpty) {
             req.response.statusCode = HttpStatus.notFound;
             await req.response.close();
             return;

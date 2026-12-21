@@ -416,20 +416,25 @@ class AgentNotifier extends Notifier<AgentState> {
       {'role': 'user', 'content': userPrompt},
     ];
 
-    final resp = await dio.post(
-      url,
-      data: {
-        'model': textProfile.activeModel,
-        'messages': messages,
-        'temperature': 0.7,
-      },
-      cancelToken: cancelToken,
-      options: Options(
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ${textProfile.apiKey.trim()}',
+    final maxAutoRetries = ref.read(settingsProvider).networkAutoRetryCount;
+    final resp = await NetworkRetryHelper.runWithRetry(
+      (_) => dio.post(
+        url,
+        data: {
+          'model': textProfile.activeModel,
+          'messages': messages,
+          'temperature': 0.7,
         },
+        cancelToken: cancelToken,
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${textProfile.apiKey.trim()}',
+          },
+        ),
       ),
+      maxRetries: maxAutoRetries,
+      cancelToken: cancelToken,
     );
 
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {

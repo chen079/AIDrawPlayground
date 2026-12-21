@@ -49,6 +49,8 @@ class _StoredImageViewState extends ConsumerState<StoredImageView> {
     if (oldWidget.imageId != widget.imageId) {
       _resolvedPath = null;
       _resolveSyncOrAsync();
+    } else if (_resolvedPath == null && !_resolving) {
+      _resolveSyncOrAsync();
     }
   }
 

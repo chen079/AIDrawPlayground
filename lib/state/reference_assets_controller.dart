@@ -1038,12 +1038,16 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     return (savedCount: savedCount, syncedToAlbumCount: syncedCount);
   }
 
-  /// 切换单张资产的「选为参考资产」状态
+  /// 切换单张资产的「选为参考资产」状态（同步更新时间戳，确保跨端合并时最新勾选生效）
   Future<void> toggleSelectedAsReference(String assetId) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
     state = state.copyWith(
       assets: state.assets
           .map((a) => a.id == assetId
-              ? a.copyWith(selectedAsReference: !a.selectedAsReference)
+              ? a.copyWith(
+                  selectedAsReference: !a.selectedAsReference,
+                  lastUsedAt: now,
+                )
               : a)
           .toList(),
     );
@@ -1055,10 +1059,11 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     String libraryId, {
     required bool selectAll,
   }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
     state = state.copyWith(
       assets: state.assets
           .map((a) => a.libraryId == libraryId
-              ? a.copyWith(selectedAsReference: selectAll)
+              ? a.copyWith(selectedAsReference: selectAll, lastUsedAt: now)
               : a)
           .toList(),
     );
@@ -1066,8 +1071,12 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
   }
 
   Future<void> updateAsset(ReferenceAssetItem updated) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final stamped = updated.copyWith(
+      lastUsedAt: updated.lastUsedAt > now ? updated.lastUsedAt : now,
+    );
     state = state.copyWith(
-      assets: state.assets.map((a) => a.id == updated.id ? updated : a).toList(),
+      assets: state.assets.map((a) => a.id == stamped.id ? stamped : a).toList(),
     );
     await _persist();
   }

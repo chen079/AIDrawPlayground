@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
@@ -212,24 +214,33 @@ class ProviderHttpHelper {
     }
 
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      final resp = await dio.get<List<int>>(
-        trimmed,
+      return NetworkRetryHelper.runWithRetry(
+        (_) async {
+          final resp = await dio.get<List<int>>(
+            trimmed,
+            cancelToken: cancelToken,
+            options: Options(responseType: ResponseType.bytes),
+          );
+          final status = resp.statusCode ?? 0;
+          if (status < 200 || status >= 300 || resp.data == null) {
+            throw ProviderApiException(
+              '下载生成结果图片失败 (HTTP $status)',
+              statusCode: status,
+            );
+          }
+          final bytes = Uint8List.fromList(resp.data!);
+          final headerMime = resp.headers.value('content-type')?.split(';').first.trim();
+          final mime = (headerMime != null && headerMime.startsWith('image/'))
+              ? headerMime
+              : ImageUtils.detectMimeFromBytes(bytes, fallback: fallbackMime);
+          return GeneratedImageData(
+            bytes: bytes,
+            mimeType: mime,
+            revisedPrompt: revisedPrompt,
+            actualParams: actualParams,
+          );
+        },
         cancelToken: cancelToken,
-        options: Options(responseType: ResponseType.bytes),
-      );
-      if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300 || resp.data == null) {
-        throw ProviderApiException('下载生成结果图片失败 (HTTP ${resp.statusCode})');
-      }
-      final bytes = Uint8List.fromList(resp.data!);
-      final headerMime = resp.headers.value('content-type')?.split(';').first.trim();
-      final mime = (headerMime != null && headerMime.startsWith('image/'))
-          ? headerMime
-          : ImageUtils.detectMimeFromBytes(bytes, fallback: fallbackMime);
-      return GeneratedImageData(
-        bytes: bytes,
-        mimeType: mime,
-        revisedPrompt: revisedPrompt,
-        actualParams: actualParams,
       );
     }
 
@@ -279,25 +290,33 @@ class ProviderHttpHelper {
       throw ProviderApiException('请输入有效的 HTTP/HTTPS 图片链接');
     }
     final dio = createDio(timeoutSeconds);
-    final resp = await dio.get<List<int>>(
-      trimmed,
+    return NetworkRetryHelper.runWithRetry(
+      (_) async {
+        final resp = await dio.get<List<int>>(
+          trimmed,
+          cancelToken: cancelToken,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final status = resp.statusCode ?? 0;
+        if (status < 200 || status >= 300 || resp.data == null || resp.data!.isEmpty) {
+          throw ProviderApiException(
+            '下载图片失败 (HTTP $status)',
+            statusCode: status,
+          );
+        }
+        final bytes = Uint8List.fromList(resp.data!);
+        final headerMime = resp.headers.value('content-type')?.split(';').first.trim().toLowerCase();
+        final detected = ImageUtils.detectMimeFromBytes(bytes, fallback: '');
+        final mime = (headerMime != null && headerMime.startsWith('image/'))
+            ? headerMime
+            : (detected.isNotEmpty ? detected : 'image/png');
+        if (headerMime != null && headerMime.startsWith('text/html') && detected.isEmpty) {
+          throw ProviderApiException('该链接返回的是网页而非图片文件');
+        }
+        return (bytes: bytes, mimeType: mime);
+      },
       cancelToken: cancelToken,
-      options: Options(responseType: ResponseType.bytes),
     );
-    final status = resp.statusCode ?? 0;
-    if (status < 200 || status >= 300 || resp.data == null || resp.data!.isEmpty) {
-      throw ProviderApiException('下载图片失败 (HTTP $status)');
-    }
-    final bytes = Uint8List.fromList(resp.data!);
-    final headerMime = resp.headers.value('content-type')?.split(';').first.trim().toLowerCase();
-    final detected = ImageUtils.detectMimeFromBytes(bytes, fallback: '');
-    final mime = (headerMime != null && headerMime.startsWith('image/'))
-        ? headerMime
-        : (detected.isNotEmpty ? detected : 'image/png');
-    if (headerMime != null && headerMime.startsWith('text/html') && detected.isEmpty) {
-      throw ProviderApiException('该链接返回的是网页而非图片文件');
-    }
-    return (bytes: bytes, mimeType: mime);
   }
 
   /// 点路径读取，支持数组索引（如 `data.0.task_id`）
@@ -369,5 +388,154 @@ class ProviderHttpHelper {
       }
     }
     return flattened;
+  }
+}
+
+/// 统一的网络错误自动重试策略：
+/// - 仅对瞬时网络异常（连接断开、超时、DNS/TLS 抖动、网关 502/503/504/408/429 等）自动重试；
+/// - 绝不对鉴权失败、余额不足、内容审核、参数错误 (400/401/402/403/404/422) 或用户主动取消进行重试；
+/// - 退避等待期间响应 CancelToken，点击停止可立刻中断。
+class NetworkRetryHelper {
+  static const int defaultMaxRetries = 3;
+
+  static const Set<int> _retryableHttpStatuses = {
+    408, // Request Timeout
+    429, // Too Many Requests (transient rate limit / relay congestion)
+    500, // Internal Server Error (often transient on image relays)
+    502, // Bad Gateway
+    503, // Service Unavailable
+    504, // Gateway Timeout
+    520, // Cloudflare Unknown Error
+    521, // Cloudflare Web Server Down
+    522, // Cloudflare Connection Timed Out
+    523, // Cloudflare Origin Unreachable
+    524, // Cloudflare Timeout Occurred
+  };
+
+  static bool isRetryableError(Object error) {
+    if (error is DioException) {
+      if (CancelToken.isCancel(error)) return false;
+      switch (error.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+        case DioExceptionType.connectionError:
+          return true;
+        case DioExceptionType.badResponse:
+          final code = error.response?.statusCode;
+          return code != null && _retryableHttpStatuses.contains(code);
+        case DioExceptionType.unknown:
+          final inner = error.error;
+          if (inner is SocketException ||
+              inner is HttpException ||
+              inner is HandshakeException ||
+              inner is TlsException ||
+              inner is TimeoutException) {
+            return true;
+          }
+          return _looksLikeNetworkErrorMessage(error.message ?? error.toString());
+        case DioExceptionType.badCertificate:
+        case DioExceptionType.cancel:
+          return false;
+        default:
+          return _looksLikeNetworkErrorMessage(error.message ?? error.toString());
+      }
+    }
+
+    if (error is SocketException ||
+        error is HttpException ||
+        error is HandshakeException ||
+        error is TlsException ||
+        error is TimeoutException) {
+      return true;
+    }
+
+    if (error is ProviderApiException) {
+      if (error.statusCode != null) {
+        return _retryableHttpStatuses.contains(error.statusCode);
+      }
+      return _looksLikeNetworkErrorMessage(error.message);
+    }
+
+    return _looksLikeNetworkErrorMessage(error.toString());
+  }
+
+  static bool _looksLikeNetworkErrorMessage(String raw) {
+    final s = raw.toLowerCase();
+    return s.contains('socketexception') ||
+        s.contains('connection closed') ||
+        s.contains('connection reset') ||
+        s.contains('connection refused') ||
+        s.contains('connection abort') ||
+        s.contains('connection terminated') ||
+        s.contains('broken pipe') ||
+        s.contains('failed host lookup') ||
+        s.contains('network is unreachable') ||
+        s.contains('handshakeexception') ||
+        s.contains('timed out') ||
+        s.contains('timeout') ||
+        s.contains('clientexception') ||
+        s.contains('eof') ||
+        s.contains('bad gateway') ||
+        s.contains('service unavailable') ||
+        s.contains('gateway timeout') ||
+        s.contains('网络') ||
+        s.contains('超时') ||
+        s.contains('连接断开');
+  }
+
+  /// 执行并在遇到可恢复网络错误时自动重试（最多重试 `maxRetries` 次，即总共最多尝试 `1 + maxRetries` 次）。
+  static Future<T> runWithRetry<T>(
+    Future<T> Function(int attempt) action, {
+    int maxRetries = defaultMaxRetries,
+    CancelToken? cancelToken,
+    Duration baseDelay = const Duration(milliseconds: 1500),
+    void Function(int retryIndex, int maxRetries, Object error)? onRetry,
+  }) async {
+    final limit = maxRetries.clamp(0, 5);
+    var attempt = 0;
+    while (true) {
+      if (cancelToken?.isCancelled == true) {
+        throw DioException.requestCancelled(
+          requestOptions: RequestOptions(path: ''),
+          reason: '用户取消',
+        );
+      }
+      try {
+        return await action(attempt);
+      } catch (e) {
+        if (cancelToken?.isCancelled == true ||
+            attempt >= limit ||
+            !isRetryableError(e)) {
+          rethrow;
+        }
+        attempt++;
+        onRetry?.call(attempt, limit, e);
+        final waitMs = (baseDelay.inMilliseconds * attempt).clamp(0, 10000);
+        if (waitMs > 0) {
+          await _delayCancellable(Duration(milliseconds: waitMs), cancelToken);
+        }
+      }
+    }
+  }
+
+  static Future<void> _delayCancellable(
+    Duration duration,
+    CancelToken? cancelToken,
+  ) async {
+    if (cancelToken == null) {
+      await Future<void>.delayed(duration);
+      return;
+    }
+    if (cancelToken.isCancelled) return;
+    final completer = Completer<void>();
+    final timer = Timer(duration, () {
+      if (!completer.isCompleted) completer.complete();
+    });
+    cancelToken.whenCancel.then((_) {
+      timer.cancel();
+      if (!completer.isCompleted) completer.complete();
+    });
+    await completer.future;
   }
 }
