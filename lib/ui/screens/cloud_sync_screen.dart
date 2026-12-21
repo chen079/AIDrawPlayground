@@ -200,6 +200,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
     await ref.read(tasksProvider.notifier).loadAndRecover();
     await ref.read(referenceAssetsProvider.notifier).load();
     await ref.read(agentProvider.notifier).load();
+    await ref.read(tagAutocompleteServiceProvider).reloadUsageCounts();
   }
 
   Future<void> _handleBackWithUnsaved() async {
@@ -306,9 +307,10 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
           final cacheTip = summary.cachedDirectUrls > 0
               ? ' · 已缓存 ${summary.cachedDirectUrls} 条直链'
               : '';
+          final cfgTip = summary.settingsUpdated ? ' · 配置已更新' : '';
           AppToast.success(
             context,
-            '云同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张$cacheTip',
+            '云同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张$cfgTip$cacheTip',
           );
         }
       }
@@ -334,7 +336,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
     final ok = await ConfirmDialog.show(
       context,
       title: '强制用云端覆盖本地？',
-      content: '此操作将用云端数据完全替换本机的全部画廊任务、收藏夹、Agent 对话、角色/风格资产库及套组，'
+      content: '此操作将用云端数据完全替换本机的全部画廊任务、收藏夹、Agent 对话、角色/风格资产库及套组${cfg.syncConfigs ? '与全部应用配置' : ''}，'
           '并清除本机独有但云端不存在的数据（不会删除电脑关联文件夹中的原始文件，也不会修改云端数据）。\n\n确定继续吗？',
       confirmLabel: '确认强制覆盖',
       destructive: true,
@@ -369,9 +371,10 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
           final cacheTip = summary.cachedDirectUrls > 0
               ? ' · 已缓存 ${summary.cachedDirectUrls} 条直链'
               : '';
+          final cfgTip = summary.settingsUpdated ? ' · 配置已覆盖' : '';
           AppToast.success(
             context,
-            '已强制用云端覆盖本地：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 (${summary.mergedAssetItems} 图) · 下载 ${summary.downloadedImages} 张$cacheTip',
+            '已强制用云端覆盖本地：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 (${summary.mergedAssetItems} 图) · 下载 ${summary.downloadedImages} 张$cfgTip$cacheTip',
           );
         }
       }
@@ -626,8 +629,10 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
               ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('包含 API 配置与偏好（含 Key）'),
-              subtitle: const Text('默认关闭，仅在受信任私有云或自家局域网中建议开启'),
+              title: const Text('全平台配置同步（含 API / 图床 / 资产库设置）'),
+              subtitle: const Text(
+                '按最新修改时间双向同步 API 与自定义供应商、图床直链、Agent、提示词补全偏好、外观及每个资产库设置（仅在私有云或受信任局域网建议开启）',
+              ),
               value: _syncConfigs,
               onChanged: (v) {
                 setState(() => _syncConfigs = v);

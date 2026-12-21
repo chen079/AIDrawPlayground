@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../domain/reference_presets.dart';
 import '../domain/tag_autocomplete_engine.dart';
@@ -109,6 +110,8 @@ class AppSettings {
   final bool agentWebSearch;
   final int agentMaxToolRounds;
   final TagAutocompleteOptions tagAutocomplete;
+  /// 跨端可同步配置（不含 cloudSync 凭据与同步状态）的最近修改时间戳（毫秒），用于精确 LWW 合并
+  final int settingsUpdatedAt;
 
   const AppSettings({
     required this.profiles,
@@ -143,6 +146,7 @@ class AppSettings {
     this.agentWebSearch = false,
     this.agentMaxToolRounds = 8,
     this.tagAutocomplete = const TagAutocompleteOptions(),
+    this.settingsUpdatedAt = 0,
   });
 
   factory AppSettings.defaults() {
@@ -219,6 +223,7 @@ class AppSettings {
     bool? agentWebSearch,
     int? agentMaxToolRounds,
     TagAutocompleteOptions? tagAutocomplete,
+    int? settingsUpdatedAt,
   }) {
     return AppSettings(
       profiles: profiles ?? this.profiles,
@@ -265,6 +270,7 @@ class AppSettings {
       agentWebSearch: agentWebSearch ?? this.agentWebSearch,
       agentMaxToolRounds: (agentMaxToolRounds ?? this.agentMaxToolRounds).clamp(1, 20),
       tagAutocomplete: tagAutocomplete ?? this.tagAutocomplete,
+      settingsUpdatedAt: settingsUpdatedAt ?? this.settingsUpdatedAt,
     );
   }
 
@@ -348,7 +354,21 @@ class AppSettings {
               Map<String, dynamic>.from(json['tagAutocomplete'] as Map),
             )
           : const TagAutocompleteOptions(),
+      settingsUpdatedAt: (json['settingsUpdatedAt'] as num?)?.toInt() ?? 0,
     );
+  }
+
+  /// 导出可跨平台同步的全部应用配置（排除本机云同步连接凭据/状态与时间戳本身）
+  Map<String, dynamic> toSyncableJson() {
+    final map = toJson();
+    map.remove('cloudSync');
+    map.remove('settingsUpdatedAt');
+    return map;
+  }
+
+  /// 判断两份配置在可跨端同步字段上是否存在实质差异
+  bool hasSyncableConfigDifference(AppSettings other) {
+    return jsonEncode(toSyncableJson()) != jsonEncode(other.toSyncableJson());
   }
 
   Map<String, dynamic> toJson() => {
@@ -384,5 +404,6 @@ class AppSettings {
         'agentWebSearch': agentWebSearch,
         'agentMaxToolRounds': agentMaxToolRounds,
         'tagAutocomplete': tagAutocomplete.toJson(),
+        if (settingsUpdatedAt > 0) 'settingsUpdatedAt': settingsUpdatedAt,
       };
 }

@@ -10,7 +10,8 @@ import '../storage/local_database.dart';
 
 /// 提示词补全词库加载与频率持久化服务（支持内置 Danbooru 14万词库 + 自定义 CSV/翻译 CSV 导入）
 class TagAutocompleteService {
-  static const String _usageKvKey = 'tag_autocomplete_usage_v1';
+  static const String usageKvKey = 'tag_autocomplete_usage_v1';
+  static const String _usageKvKey = usageKvKey;
   static const String _customTagsFileName = 'custom_tags.csv';
   static const String _customTransFileName = 'custom_translations.csv';
 
@@ -208,6 +209,24 @@ class TagAutocompleteService {
     }
     try {
       await db.putKv(_usageKvKey, jsonEncode(_usageCounts));
+    } catch (_) {}
+  }
+
+  /// 从本地数据库重新加载提示词使用频次（供云同步/局域网同步后立即生效）
+  Future<void> reloadUsageCounts() async {
+    try {
+      final rawUsage = await db.getKv(_usageKvKey);
+      if (rawUsage != null && rawUsage.isNotEmpty) {
+        final decoded = jsonDecode(rawUsage);
+        if (decoded is Map) {
+          _usageCounts = {
+            for (final e in decoded.entries)
+              '${e.key}'.toLowerCase(): (e.value as num?)?.toInt() ?? 0,
+          };
+          return;
+        }
+      }
+      _usageCounts = {};
     } catch (_) {}
   }
 

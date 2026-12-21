@@ -20,5 +20,7 @@ final syncProvidersRefreshProvider = Provider<Future<void> Function()>((ref) {
     await ref.read(referenceAssetsProvider.notifier).load();
     if (!ref.mounted) return;
     await ref.read(agentProvider.notifier).load();
+    if (!ref.mounted) return;
+    await ref.read(tagAutocompleteServiceProvider).reloadUsageCounts();
   };
 });

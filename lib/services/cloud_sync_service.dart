@@ -131,6 +131,7 @@ class CloudSyncService {
   static const String _assetLibrariesKvKey = 'reference_asset_libraries_v1';
   static const String _assetItemsKvKey = 'reference_assets_v1';
   static const String _assetPacksKvKey = 'reference_asset_packs_v1';
+  static const String _tagUsageKvKey = 'tag_autocomplete_usage_v1';
   static const String cloudConfigSharePrefix = 'aidraw-cloud://';
 
   static final RegExp _canonicalImageIdRe =
@@ -432,8 +433,19 @@ class CloudSyncService {
     );
   }
 
+  static String? _sanitizeAlbumName(String? raw) {
+    if (raw == null) return null;
+    final cleaned = raw
+        .trim()
+        .replaceAll(RegExp(r'[/\\<>:"|?*\x00-\x1F]'), '_')
+        .replaceAll('..', '_')
+        .trim();
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
   static Map<String, dynamic> _libraryToWireJson(AssetLibrary lib) {
-    // 剥离本机私有路径/相册绑定，避免 Windows 盘符路径污染手机端
+    // 仅剥离本机私有桌面文件夹路径 linkedFolderPath，保留全部跨端资产库设置（含默认角色、备注、提示词后缀、自动存入及相册同步偏好）
+    final safeAlbum = _sanitizeAlbumName(lib.sourceAlbumName);
     return {
       'id': lib.id,
       'name': lib.name,
@@ -444,9 +456,249 @@ class CloudSyncService {
           lib.defaultPromptSuffix!.trim().isNotEmpty)
         'defaultPromptSuffix': lib.defaultPromptSuffix,
       'autoSaveGenerated': lib.autoSaveGenerated,
+      'sourceAlbumName': ?safeAlbum,
+      'syncToAlbum': lib.syncToAlbum,
       'createdAt': lib.createdAt,
       'updatedAt': lib.updatedAt,
     };
+  }
+
+  Future<Map<String, int>> _loadLocalTagUsageCounts() async {
+    final raw = await db.getKv(_tagUsageKvKey);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      return _parseTagUsageCounts(decoded);
+    } catch (_) {}
+    return {};
+  }
+
+  Future<void> _saveLocalTagUsageCounts(Map<String, int> counts) async {
+    await db.putKv(_tagUsageKvKey, jsonEncode(counts));
+  }
+
+  static Map<String, int> _parseTagUsageCounts(dynamic raw) {
+    final out = <String, int>{};
+    if (raw is Map) {
+      raw.forEach((k, v) {
+        final key = '$k'.trim().toLowerCase();
+        final count = (v as num?)?.toInt() ?? 0;
+        if (key.isNotEmpty && count > 0) {
+          out[key] = count;
+        }
+      });
+    }
+    return out;
+  }
+
+  static Map<String, int> mergeTagUsageCounts(
+    Map<String, int> local,
+    dynamic remoteRaw,
+  ) {
+    final merged = Map<String, int>.from(local);
+    final remote = _parseTagUsageCounts(remoteRaw);
+    remote.forEach((k, v) {
+      final prev = merged[k] ?? 0;
+      if (v > prev) merged[k] = v;
+    });
+    if (merged.length > 1500) {
+      final sorted = merged.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      return Map<String, int>.fromEntries(sorted.take(1500));
+    }
+    return merged;
+  }
+
+  /// 基于 `settingsUpdatedAt` 的精确 LWW 跨端配置合并：
+  /// - 绝不把未修改过设置的旧设备覆盖回云端，也不把刚编辑过设置的新设备回滚为旧云端配置；
+  /// - 严格保留各设备独立的 `cloudSync` 连接凭据与同步状态。
+  static ({
+    AppSettings effectiveSettings,
+    int effectiveTimestamp,
+    bool localUpdated,
+    bool needsLocalPersist,
+    Map<String, dynamic> wireSettings,
+  }) mergeSettingsLww({
+    required AppSettings localSettings,
+    required dynamic remoteSettingsRaw,
+    required int remoteSettingsTs,
+    required int fallbackNow,
+  }) {
+    if (remoteSettingsRaw is Map) {
+      final parsedRemote = AppSettings.fromJson(
+        Map<String, dynamic>.from(remoteSettingsRaw),
+      );
+      final rTs = remoteSettingsTs > 0
+          ? remoteSettingsTs
+          : parsedRemote.settingsUpdatedAt;
+      final lTs = localSettings.settingsUpdatedAt;
+
+      if (rTs > lTs) {
+        final merged = parsedRemote.copyWith(
+          cloudSync: localSettings.cloudSync,
+          settingsUpdatedAt: rTs,
+        );
+        final changed = localSettings.hasSyncableConfigDifference(merged);
+        return (
+          effectiveSettings: merged,
+          effectiveTimestamp: rTs,
+          localUpdated: changed,
+          needsLocalPersist: changed || lTs != rTs,
+          wireSettings: merged.toSyncableJson(),
+        );
+      }
+
+      if (lTs > rTs) {
+        return (
+          effectiveSettings: localSettings,
+          effectiveTimestamp: lTs,
+          localUpdated: false,
+          needsLocalPersist: false,
+          wireSettings: localSettings.toSyncableJson(),
+        );
+      }
+
+      // lTs == rTs
+      if (rTs == 0) {
+        final defaults = AppSettings.defaults();
+        final localIsDefault =
+            !localSettings.hasSyncableConfigDifference(defaults);
+        final remoteIsDefault =
+            !parsedRemote.hasSyncableConfigDifference(defaults);
+        if (localIsDefault && !remoteIsDefault) {
+          final merged = parsedRemote.copyWith(
+            cloudSync: localSettings.cloudSync,
+            settingsUpdatedAt: fallbackNow,
+          );
+          return (
+            effectiveSettings: merged,
+            effectiveTimestamp: fallbackNow,
+            localUpdated: true,
+            needsLocalPersist: true,
+            wireSettings: merged.toSyncableJson(),
+          );
+        }
+        final stamped = localSettings.copyWith(settingsUpdatedAt: fallbackNow);
+        return (
+          effectiveSettings: stamped,
+          effectiveTimestamp: fallbackNow,
+          localUpdated: false,
+          needsLocalPersist: true,
+          wireSettings: stamped.toSyncableJson(),
+        );
+      }
+
+      return (
+        effectiveSettings: localSettings,
+        effectiveTimestamp: lTs,
+        localUpdated: false,
+        needsLocalPersist: false,
+        wireSettings: localSettings.toSyncableJson(),
+      );
+    }
+
+    // 远端尚无配置：将本机配置推送到云端并固定时间戳
+    final effectiveTs = localSettings.settingsUpdatedAt > 0
+        ? localSettings.settingsUpdatedAt
+        : fallbackNow;
+    final stamped = localSettings.settingsUpdatedAt > 0
+        ? localSettings
+        : localSettings.copyWith(settingsUpdatedAt: effectiveTs);
+    return (
+      effectiveSettings: stamped,
+      effectiveTimestamp: effectiveTs,
+      localUpdated: false,
+      needsLocalPersist: localSettings.settingsUpdatedAt <= 0,
+      wireSettings: stamped.toSyncableJson(),
+    );
+  }
+
+  /// 当仅开启「全平台配置同步」而未开启「资产库图片同步」时，仍双向同步已匹配资产库的元数据设置
+  static ({
+    List<AssetLibrary> updatedLocalLibs,
+    List<AssetLibrary> updatedRemoteLibs,
+    bool localChanged,
+  }) mergeLibrarySettingsOnly({
+    required List<AssetLibrary> localLibs,
+    required List<AssetLibrary> remoteLibs,
+    required Map<String, int> tombstones,
+  }) {
+    bool isDeletedLib(AssetLibrary l) {
+      final ver = l.updatedAt > l.createdAt ? l.updatedAt : l.createdAt;
+      final delAt = tombstones['assetLib:${l.id}'] ?? 0;
+      if (delAt > ver) return true;
+      final nameKey = l.name.trim().toLowerCase();
+      if (nameKey.isNotEmpty) {
+        final nameDelAt = tombstones['assetLibName:$nameKey'] ?? 0;
+        if (nameDelAt > ver) return true;
+      }
+      return false;
+    }
+
+    final remoteById = <String, AssetLibrary>{};
+    final remoteByName = <String, AssetLibrary>{};
+    for (final r in remoteLibs) {
+      if (isDeletedLib(r)) continue;
+      remoteById[r.id] = r;
+      final key = r.name.trim().toLowerCase();
+      if (key.isNotEmpty) remoteByName.putIfAbsent(key, () => r);
+    }
+
+    var localChanged = false;
+    final nextLocal = <AssetLibrary>[];
+    final localWinnerByRemoteId = <String, AssetLibrary>{};
+
+    for (final l in localLibs) {
+      final matched = remoteById[l.id] ?? remoteByName[l.name.trim().toLowerCase()];
+      if (matched == null) {
+        nextLocal.add(l);
+        continue;
+      }
+      if (matched.updatedAt > l.updatedAt) {
+        final merged = l.copyWith(
+          name: matched.name,
+          defaultRole: matched.defaultRole,
+          roleNote: matched.roleNote,
+          clearRoleNote: matched.roleNote == null,
+          defaultPromptSuffix: matched.defaultPromptSuffix,
+          clearPromptSuffix: matched.defaultPromptSuffix == null,
+          autoSaveGenerated: matched.autoSaveGenerated,
+          syncToAlbum: matched.syncToAlbum,
+          sourceAlbumName: matched.sourceAlbumName,
+          clearSourceAlbumName: matched.sourceAlbumName == null,
+          updatedAt: matched.updatedAt,
+        );
+        nextLocal.add(merged);
+        localChanged = true;
+      } else {
+        nextLocal.add(l);
+        if (l.updatedAt > matched.updatedAt) {
+          localWinnerByRemoteId[matched.id] = matched.copyWith(
+            name: l.name,
+            defaultRole: l.defaultRole,
+            roleNote: l.roleNote,
+            clearRoleNote: l.roleNote == null,
+            defaultPromptSuffix: l.defaultPromptSuffix,
+            clearPromptSuffix: l.defaultPromptSuffix == null,
+            autoSaveGenerated: l.autoSaveGenerated,
+            syncToAlbum: l.syncToAlbum,
+            sourceAlbumName: l.sourceAlbumName,
+            clearSourceAlbumName: l.sourceAlbumName == null,
+            updatedAt: l.updatedAt,
+          );
+        }
+      }
+    }
+
+    final nextRemote = remoteLibs
+        .map((r) => localWinnerByRemoteId[r.id] ?? r)
+        .toList();
+
+    return (
+      updatedLocalLibs: nextLocal,
+      updatedRemoteLibs: nextRemote,
+      localChanged: localChanged,
+    );
   }
 
   /// RFC 3986 规范编码（AWS SigV4 要求空格编为 %20 而非 +，且保留 unreserved 字符 A-Za-z0-9-_.~）
@@ -780,7 +1032,8 @@ class CloudSyncService {
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final settings = await db.loadSettings();
-    final settingsCopy = includeSettings ? (settings.toJson()..remove('cloudSync')) : null;
+    final settingsCopy = includeSettings ? settings.toSyncableJson() : null;
+    final tagUsage = includeSettings ? await _loadLocalTagUsageCounts() : null;
 
     final manifest = <String, dynamic>{
       'version': 2,
@@ -794,7 +1047,9 @@ class CloudSyncService {
       'assetPacks': localPacks.map((e) => e.toJson()).toList(),
       if (settingsCopy != null) ...{
         'settings': settingsCopy,
-        'settingsUpdatedAt': now,
+        'settingsUpdatedAt': settings.settingsUpdatedAt,
+        if (tagUsage != null && tagUsage.isNotEmpty)
+          'tagAutocompleteUsage': tagUsage,
       },
     };
 
@@ -895,17 +1150,53 @@ class CloudSyncService {
       mergedPackCount = merged.packs.length;
     }
 
-    if (options.syncConfigs && incomingManifest['settings'] is Map) {
-      final currentSettings = await db.loadSettings();
-      final remoteSettingsTs =
-          (incomingManifest['settingsUpdatedAt'] as num?)?.toInt() ?? 0;
-      final localLastSync = currentSettings.cloudSync.lastSyncAt ?? 0;
-      if (remoteSettingsTs == 0 || remoteSettingsTs >= localLastSync) {
-        final mergedSettings = AppSettings.fromJson(
-          Map<String, dynamic>.from(incomingManifest['settings'] as Map),
-        ).copyWith(cloudSync: currentSettings.cloudSync);
-        await db.saveSettings(mergedSettings);
-        settingsUpdated = true;
+    if (options.syncConfigs) {
+      if (!options.syncAssetLibraries && incomingManifest['assetLibraries'] is List) {
+        final localLibs = await _loadLocalAssetLibraries();
+        final remoteLibs = _parseAssetLibraries(incomingManifest['assetLibraries']);
+        final libSettingsMerge = mergeLibrarySettingsOnly(
+          localLibs: localLibs,
+          remoteLibs: remoteLibs,
+          tombstones: mergedTombstones,
+        );
+        if (libSettingsMerge.localChanged) {
+          final localAssets = await _loadLocalAssetItems();
+          final localPacks = await _loadLocalAssetPacks();
+          await _saveLocalAssetData(
+            libSettingsMerge.updatedLocalLibs,
+            localAssets,
+            localPacks,
+          );
+          mergedLibCount = libSettingsMerge.updatedLocalLibs.length;
+          settingsUpdated = true;
+        }
+      }
+      if (incomingManifest['settings'] is Map) {
+        final currentSettings = await db.loadSettings();
+        final remoteSettingsTs =
+            (incomingManifest['settingsUpdatedAt'] as num?)?.toInt() ?? 0;
+        final res = mergeSettingsLww(
+          localSettings: currentSettings,
+          remoteSettingsRaw: incomingManifest['settings'],
+          remoteSettingsTs: remoteSettingsTs,
+          fallbackNow: DateTime.now().millisecondsSinceEpoch,
+        );
+        if (res.needsLocalPersist) {
+          await db.saveSettings(res.effectiveSettings);
+        }
+        if (res.localUpdated) {
+          settingsUpdated = true;
+        }
+      }
+      if (incomingManifest['tagAutocompleteUsage'] is Map) {
+        final localUsage = await _loadLocalTagUsageCounts();
+        final mergedUsage = mergeTagUsageCounts(
+          localUsage,
+          incomingManifest['tagAutocompleteUsage'],
+        );
+        if (jsonEncode(mergedUsage) != jsonEncode(localUsage)) {
+          await _saveLocalTagUsageCounts(mergedUsage);
+        }
       }
     }
 
@@ -1163,13 +1454,31 @@ class CloudSyncService {
     // 5. 可选覆盖配置（保留本机 cloudSync 凭据）并刷新 R2 公网直链缓存
     var currentSettings = await db.loadSettings();
     var settingsUpdated = false;
-    if (config.syncConfigs && remoteManifest['settings'] is Map) {
-      final overwritten = AppSettings.fromJson(
-        Map<String, dynamic>.from(remoteManifest['settings'] as Map),
-      ).copyWith(cloudSync: currentSettings.cloudSync);
-      currentSettings = overwritten;
-      await db.saveSettings(overwritten);
-      settingsUpdated = true;
+    if (config.syncConfigs) {
+      if (remoteManifest['settings'] is Map) {
+        final remoteTs =
+            (remoteManifest['settingsUpdatedAt'] as num?)?.toInt() ?? 0;
+        final parsed = AppSettings.fromJson(
+          Map<String, dynamic>.from(remoteManifest['settings'] as Map),
+        );
+        final effectiveTs = remoteTs > 0
+            ? remoteTs
+            : (parsed.settingsUpdatedAt > 0
+                ? parsed.settingsUpdatedAt
+                : DateTime.now().millisecondsSinceEpoch);
+        final overwritten = parsed.copyWith(
+          cloudSync: currentSettings.cloudSync,
+          settingsUpdatedAt: effectiveTs,
+        );
+        currentSettings = overwritten;
+        await db.saveSettings(overwritten);
+        settingsUpdated = true;
+      }
+      if (remoteManifest['tagAutocompleteUsage'] is Map) {
+        final remoteUsage =
+            _parseTagUsageCounts(remoteManifest['tagAutocompleteUsage']);
+        await _saveLocalTagUsageCounts(remoteUsage);
+      }
     }
 
     if (config.protocol == CloudSyncProtocol.s3 && config.hasS3Credentials) {
@@ -1754,27 +2063,70 @@ class CloudSyncService {
         }
       }
     }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    int? syncedSettingsUpdatedAt;
+    Map<String, int>? syncedTagUsage;
+    List<AssetLibrary>? syncedConfigOnlyRemoteLibs;
+
     if (config.syncConfigs) {
+      if (!config.syncAssetLibraries && remoteManifest['assetLibraries'] is List) {
+        final localLibs = await _loadLocalAssetLibraries();
+        final remoteLibs = _parseAssetLibraries(remoteManifest['assetLibraries']);
+        final libSettingsMerge = mergeLibrarySettingsOnly(
+          localLibs: localLibs,
+          remoteLibs: remoteLibs,
+          tombstones: finalMergedTombstones,
+        );
+        if (libSettingsMerge.localChanged) {
+          final localAssets = await _loadLocalAssetItems();
+          final localPacks = await _loadLocalAssetPacks();
+          await _saveLocalAssetData(
+            libSettingsMerge.updatedLocalLibs,
+            localAssets,
+            localPacks,
+          );
+          mergedLibCount = libSettingsMerge.updatedLocalLibs.length;
+          settingsUpdated = true;
+        }
+        syncedConfigOnlyRemoteLibs = libSettingsMerge.updatedRemoteLibs;
+      }
+
       final remoteSettingsRaw = remoteManifest['settings'];
-      final remoteSettingsTs = (remoteManifest['settingsUpdatedAt'] as num?)?.toInt() ?? 0;
-      final localLastSync = config.lastSyncAt ?? 0;
-      if (remoteSettingsRaw is Map && remoteSettingsTs > localLastSync) {
-        final merged = AppSettings.fromJson(
-          Map<String, dynamic>.from(remoteSettingsRaw),
-        ).copyWith(cloudSync: currentSettings.cloudSync);
-        currentSettings = merged;
-        await db.saveSettings(merged);
+      final remoteSettingsTs =
+          (remoteManifest['settingsUpdatedAt'] as num?)?.toInt() ?? 0;
+      final res = mergeSettingsLww(
+        localSettings: currentSettings,
+        remoteSettingsRaw: remoteSettingsRaw,
+        remoteSettingsTs: remoteSettingsTs,
+        fallbackNow: now,
+      );
+      currentSettings = res.effectiveSettings;
+      syncedSettingsUpdatedAt = res.effectiveTimestamp;
+      syncedSettingsJson = res.wireSettings;
+      if (res.needsLocalPersist) {
+        await db.saveSettings(currentSettings);
+      }
+      if (res.localUpdated) {
         settingsUpdated = true;
       }
-      final copy = currentSettings.toJson()..remove('cloudSync');
-      syncedSettingsJson = copy;
+
+      final localUsage = await _loadLocalTagUsageCounts();
+      final mergedUsage = mergeTagUsageCounts(
+        localUsage,
+        remoteManifest['tagAutocompleteUsage'],
+      );
+      if (jsonEncode(mergedUsage) != jsonEncode(localUsage)) {
+        await _saveLocalTagUsageCounts(mergedUsage);
+      }
+      if (mergedUsage.isNotEmpty) {
+        syncedTagUsage = mergedUsage;
+      }
     }
 
     // 8. 写回合并后的最新 manifest（支持 ETag If-Match 乐观并发保护：
     //    - 遇到真实多端并发冲突（412 且远端内容确已变化）时自动拉取最新远端重新合并重试；
     //    - 遇到 R2/S3/WebDAV 服务端不兼容 PutObject If-Match 或弱 ETag 导致的假性 412（远端内容未变）时自动降级为无条件写入）
     onProgress?.call(const CloudSyncProgress('正在写入最新同步索引…'));
-    final now = DateTime.now().millisecondsSinceEpoch;
     final initialRemoteHash =
         remoteBytes != null ? sha256.convert(remoteBytes).toString() : null;
 
@@ -1808,7 +2160,10 @@ class CloudSyncService {
           'assetItems': wireAssetsToWrite.map((e) => e.toJson()).toList(),
           'assetPacks': packsToWrite.map((e) => e.toJson()).toList(),
         } else ...{
-          if (baseRemote['assetLibraries'] != null)
+          if (syncedConfigOnlyRemoteLibs != null)
+            'assetLibraries':
+                syncedConfigOnlyRemoteLibs.map(_libraryToWireJson).toList()
+          else if (baseRemote['assetLibraries'] != null)
             'assetLibraries': baseRemote['assetLibraries'],
           if (baseRemote['assetItems'] != null)
             'assetItems': baseRemote['assetItems'],
@@ -1817,10 +2172,15 @@ class CloudSyncService {
         },
         if (syncedSettingsJson != null) ...{
           'settings': syncedSettingsJson,
-          'settingsUpdatedAt': now,
-        } else if (baseRemote['settings'] != null) ...{
-          'settings': baseRemote['settings'],
-          'settingsUpdatedAt': baseRemote['settingsUpdatedAt'],
+          'settingsUpdatedAt': syncedSettingsUpdatedAt ?? now,
+          if (syncedTagUsage != null && syncedTagUsage.isNotEmpty)
+            'tagAutocompleteUsage': syncedTagUsage,
+        } else ...{
+          if (baseRemote['settings'] != null) 'settings': baseRemote['settings'],
+          if (baseRemote['settingsUpdatedAt'] != null)
+            'settingsUpdatedAt': baseRemote['settingsUpdatedAt'],
+          if (baseRemote['tagAutocompleteUsage'] != null)
+            'tagAutocompleteUsage': baseRemote['tagAutocompleteUsage'],
         },
       };
       return Uint8List.fromList(utf8.encode(jsonEncode(nextManifest)));
@@ -1948,6 +2308,57 @@ class CloudSyncService {
             mergedAssetCount = mergedLocalAssets.length;
             mergedPackCount = mergedPacks.length;
             await _saveLocalAssetData(mergedLibs, mergedLocalAssets, mergedPacks);
+          }
+          if (config.syncConfigs) {
+            if (!config.syncAssetLibraries &&
+                activeRemoteManifest['assetLibraries'] is List) {
+              final localLibs = await _loadLocalAssetLibraries();
+              final remoteLibs =
+                  _parseAssetLibraries(activeRemoteManifest['assetLibraries']);
+              final libSettingsMerge = mergeLibrarySettingsOnly(
+                localLibs: localLibs,
+                remoteLibs: remoteLibs,
+                tombstones: activeTombstones,
+              );
+              if (libSettingsMerge.localChanged) {
+                final localAssets = await _loadLocalAssetItems();
+                final localPacks = await _loadLocalAssetPacks();
+                await _saveLocalAssetData(
+                  libSettingsMerge.updatedLocalLibs,
+                  localAssets,
+                  localPacks,
+                );
+                mergedLibCount = libSettingsMerge.updatedLocalLibs.length;
+                settingsUpdated = true;
+              }
+              syncedConfigOnlyRemoteLibs = libSettingsMerge.updatedRemoteLibs;
+            }
+            final reSettings = mergeSettingsLww(
+              localSettings: currentSettings,
+              remoteSettingsRaw: activeRemoteManifest['settings'],
+              remoteSettingsTs:
+                  (activeRemoteManifest['settingsUpdatedAt'] as num?)
+                          ?.toInt() ??
+                      0,
+              fallbackNow: now,
+            );
+            currentSettings = reSettings.effectiveSettings;
+            syncedSettingsUpdatedAt = reSettings.effectiveTimestamp;
+            syncedSettingsJson = reSettings.wireSettings;
+            if (reSettings.needsLocalPersist) {
+              await db.saveSettings(currentSettings);
+            }
+            if (reSettings.localUpdated) {
+              settingsUpdated = true;
+            }
+            final reUsage = mergeTagUsageCounts(
+              syncedTagUsage ?? await _loadLocalTagUsageCounts(),
+              activeRemoteManifest['tagAutocompleteUsage'],
+            );
+            if (reUsage.isNotEmpty) {
+              syncedTagUsage = reUsage;
+              await _saveLocalTagUsageCounts(reUsage);
+            }
           }
           manifestPayload = buildManifestBytes(
             activeRemoteManifest,
@@ -2556,7 +2967,7 @@ class CloudSyncService {
 
   /// 合并双端资产库、资产条目与套组：
   /// 1. 同名库自动归并（避免手机相册「芙莉莲」与电脑直连文件夹「芙莉莲」分成两个重复库）；
-  /// 2. 本机私有绑定字段（`linkedFolderPath` / `sourceAlbumName` / `syncToAlbum`）完整保留在本机；
+  /// 2. 仅本机桌面目录路径（`linkedFolderPath`）保留在本机，其余全部资产库设置（默认角色/备注/提示词后缀/自动存入/相册同步偏好）按最新修改时间跨平台完整同步；
   /// 3. 按 `(libraryId, canonicalSyncId)` 与 `id` 去重，并遵守 `assetLib:` / `assetItem:` / `assetPack:` 墓碑。
   static ({
     List<AssetLibrary> libraries,
@@ -2579,15 +2990,71 @@ class CloudSyncService {
     final aliasLibIdsByCanonical = <String, Set<String>>{};
 
     bool isDeletedLib(AssetLibrary l) {
+      final ver = l.updatedAt > l.createdAt ? l.updatedAt : l.createdAt;
       final delAt = tombstones['assetLib:${l.id}'] ?? 0;
-      return delAt > l.updatedAt;
+      if (delAt > ver) return true;
+      final nameKey = l.name.trim().toLowerCase();
+      if (nameKey.isNotEmpty) {
+        final nameDelAt = tombstones['assetLibName:$nameKey'] ?? 0;
+        if (nameDelAt > ver) return true;
+      }
+      return false;
     }
 
-    // 先处理本机库，确保本机私有路径/相册绑定作为基准保留
+    // 先处理本机库，确保本机私有路径/相册绑定作为基准保留；
+    // 同时对本机内部意外存在的同名重复库自动归并，防止出现「手机端保留2个同名库(62个)、电脑端合并成1个(61个)」的数量永久不一致
     for (final l in localLibs) {
       if (isDeletedLib(l)) continue;
-      mergedLibById[l.id] = l;
       final nameKey = l.name.trim().toLowerCase();
+      final existingById = mergedLibById[l.id];
+      if (existingById != null) {
+        if (l.updatedAt > existingById.updatedAt) {
+          mergedLibById[l.id] = existingById.copyWith(
+            name: l.name,
+            defaultRole: l.defaultRole,
+            roleNote: l.roleNote,
+            clearRoleNote: l.roleNote == null,
+            defaultPromptSuffix: l.defaultPromptSuffix,
+            clearPromptSuffix: l.defaultPromptSuffix == null,
+            autoSaveGenerated: l.autoSaveGenerated,
+            syncToAlbum: l.syncToAlbum,
+            sourceAlbumName: l.sourceAlbumName,
+            clearSourceAlbumName: l.sourceAlbumName == null,
+            linkedFolderPath: l.linkedFolderPath ?? existingById.linkedFolderPath,
+            updatedAt: l.updatedAt,
+          );
+        }
+        continue;
+      }
+      final sameNameId = nameKey.isNotEmpty ? canonicalIdByLowerName[nameKey] : null;
+      if (sameNameId != null && mergedLibById.containsKey(sameNameId)) {
+        libIdRemap[l.id] = sameNameId;
+        aliasLibIdsByCanonical.putIfAbsent(sameNameId, () => <String>{}).add(l.id);
+        final existing = mergedLibById[sameNameId]!;
+        if (l.updatedAt > existing.updatedAt) {
+          mergedLibById[sameNameId] = existing.copyWith(
+            name: l.name,
+            defaultRole: l.defaultRole,
+            roleNote: l.roleNote,
+            clearRoleNote: l.roleNote == null,
+            defaultPromptSuffix: l.defaultPromptSuffix,
+            clearPromptSuffix: l.defaultPromptSuffix == null,
+            autoSaveGenerated: l.autoSaveGenerated,
+            syncToAlbum: l.syncToAlbum,
+            sourceAlbumName: l.sourceAlbumName,
+            clearSourceAlbumName: l.sourceAlbumName == null,
+            linkedFolderPath: existing.linkedFolderPath ?? l.linkedFolderPath,
+            updatedAt: l.updatedAt,
+          );
+        } else if (existing.linkedFolderPath == null && l.linkedFolderPath != null) {
+          mergedLibById[sameNameId] = existing.copyWith(
+            linkedFolderPath: l.linkedFolderPath,
+            updatedAt: existing.updatedAt,
+          );
+        }
+        continue;
+      }
+      mergedLibById[l.id] = l;
       if (nameKey.isNotEmpty) {
         canonicalIdByLowerName.putIfAbsent(nameKey, () => l.id);
       }
@@ -2607,6 +3074,9 @@ class CloudSyncService {
             defaultPromptSuffix: r.defaultPromptSuffix,
             clearPromptSuffix: r.defaultPromptSuffix == null,
             autoSaveGenerated: r.autoSaveGenerated,
+            syncToAlbum: r.syncToAlbum,
+            sourceAlbumName: r.sourceAlbumName,
+            clearSourceAlbumName: r.sourceAlbumName == null,
             updatedAt: r.updatedAt,
           );
         }
@@ -2621,11 +3091,16 @@ class CloudSyncService {
         final existing = mergedLibById[sameNameId]!;
         if (r.updatedAt > existing.updatedAt) {
           mergedLibById[sameNameId] = existing.copyWith(
+            name: r.name,
             defaultRole: r.defaultRole,
-            roleNote: r.roleNote ?? existing.roleNote,
-            defaultPromptSuffix:
-                r.defaultPromptSuffix ?? existing.defaultPromptSuffix,
-            autoSaveGenerated: r.autoSaveGenerated || existing.autoSaveGenerated,
+            roleNote: r.roleNote,
+            clearRoleNote: r.roleNote == null,
+            defaultPromptSuffix: r.defaultPromptSuffix,
+            clearPromptSuffix: r.defaultPromptSuffix == null,
+            autoSaveGenerated: r.autoSaveGenerated,
+            syncToAlbum: r.syncToAlbum,
+            sourceAlbumName: r.sourceAlbumName,
+            clearSourceAlbumName: r.sourceAlbumName == null,
             updatedAt: r.updatedAt,
           );
         }
@@ -2639,8 +3114,8 @@ class CloudSyncService {
         roleNote: r.roleNote,
         defaultPromptSuffix: r.defaultPromptSuffix,
         autoSaveGenerated: r.autoSaveGenerated,
-        sourceAlbumName: localLibById[r.id]?.sourceAlbumName,
-        syncToAlbum: localLibById[r.id]?.syncToAlbum ?? false,
+        sourceAlbumName: r.sourceAlbumName ?? localLibById[r.id]?.sourceAlbumName,
+        syncToAlbum: r.syncToAlbum,
         linkedFolderPath: localLibById[r.id]?.linkedFolderPath,
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
@@ -2992,14 +3467,17 @@ class CloudSyncService {
           ?.whereType<Map>()
           .map((e) => AssetLibrary.fromJson(Map<String, dynamic>.from(e)))
           .where((l) => l.id.isNotEmpty)
-          // 强制剥离远端传入的本机私有目录/相册绑定，防止跨端或恶意 manifest 路径注入
+          // 强制剥离远端传入的本机桌面路径 linkedFolderPath 并清洗相册名，保留全部安全跨端资产库设置
           .map(
-            (l) => l.copyWith(
-              clearLinkedFolderPath: true,
-              clearSourceAlbumName: true,
-              syncToAlbum: false,
-              updatedAt: l.updatedAt,
-            ),
+            (l) {
+              final safeAlbum = _sanitizeAlbumName(l.sourceAlbumName);
+              return l.copyWith(
+                clearLinkedFolderPath: true,
+                sourceAlbumName: safeAlbum,
+                clearSourceAlbumName: safeAlbum == null,
+                updatedAt: l.updatedAt,
+              );
+            },
           )
           .toList() ??
       const <AssetLibrary>[];

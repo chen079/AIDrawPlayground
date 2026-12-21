@@ -298,20 +298,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       await ref.read(tasksProvider.notifier).loadAndRecover();
       await ref.read(referenceAssetsProvider.notifier).load();
       await ref.read(agentProvider.notifier).load();
+      await ref.read(tagAutocompleteServiceProvider).reloadUsageCounts();
       if (mounted &&
           (summary.downloadedImages > 0 ||
               summary.uploadedImages > 0 ||
               summary.missingRemoteImages > 0 ||
-              summary.mergedAssetLibraries > 0)) {
+              summary.mergedAssetLibraries > 0 ||
+              summary.settingsUpdated)) {
         if (summary.missingRemoteImages > 0) {
           AppToast.info(
             context,
             '云同步完成：上传 ${summary.uploadedImages} 张，下载 ${summary.downloadedImages} 张（另有 ${summary.missingRemoteImages} 张图片云端缺失）',
           );
         } else {
+          final cfgTip = summary.settingsUpdated ? '，已更新最新配置' : '';
           AppToast.success(
             context,
-            '云同步完成：上传 ${summary.uploadedImages} 张，下载 ${summary.downloadedImages} 张，资产库 ${summary.mergedAssetLibraries} 个',
+            '云同步完成：上传 ${summary.uploadedImages} 张，下载 ${summary.downloadedImages} 张，资产库 ${summary.mergedAssetLibraries} 个$cfgTip',
           );
         }
       }

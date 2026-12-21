@@ -427,9 +427,17 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
   }
 
   Future<void> updateLibrary(AssetLibrary updated) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prev = state.libraryById(updated.id);
+    final minNext = prev != null ? prev.updatedAt + 1 : now;
+    final stamped = updated.copyWith(
+      updatedAt: updated.updatedAt >= minNext
+          ? updated.updatedAt
+          : (now >= minNext ? now : minNext),
+    );
     state = state.copyWith(
       libraries:
-          state.libraries.map((l) => l.id == updated.id ? updated : l).toList(),
+          state.libraries.map((l) => l.id == stamped.id ? stamped : l).toList(),
     );
     await _persist();
   }
@@ -489,6 +497,8 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     final libNameLower = targetLib?.name.trim().toLowerCase();
     final tombstones = <(String, String)>[
       ('assetLib', libraryId),
+      if (libNameLower != null && libNameLower.isNotEmpty)
+        ('assetLibName', libNameLower),
       ..._buildTombstonesForAssets(
         removedAssets,
         fallbackLibNameLower:

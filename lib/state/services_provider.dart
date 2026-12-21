@@ -86,8 +86,17 @@ class SettingsNotifier extends Notifier<AppSettings> {
   }
 
   Future<void> updateSettings(AppSettings next) async {
-    state = next;
-    await ref.read(localDatabaseProvider).saveSettings(next);
+    var stamped = next;
+    if (state.hasSyncableConfigDifference(next)) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final minNext = state.settingsUpdatedAt + 1;
+      final ts = next.settingsUpdatedAt >= minNext
+          ? next.settingsUpdatedAt
+          : (now >= minNext ? now : minNext);
+      stamped = next.copyWith(settingsUpdatedAt: ts);
+    }
+    state = stamped;
+    await ref.read(localDatabaseProvider).saveSettings(stamped);
   }
 
   /// 即时更新局部设置并持久化（避免页面维护大量草稿副本）

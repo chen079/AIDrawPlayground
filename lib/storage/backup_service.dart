@@ -262,9 +262,16 @@ class BackupService {
           mergedCustom.add(cp);
         }
       }
-      await db.saveSettings(
-        current.copyWith(profiles: mergedProfiles, customProviders: mergedCustom),
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final nextSettings = current.copyWith(
+        profiles: mergedProfiles,
+        customProviders: mergedCustom,
+        settingsUpdatedAt:
+            (importedProfiles > 0 || mergedCustom.length != current.customProviders.length)
+                ? (now > current.settingsUpdatedAt ? now : current.settingsUpdatedAt + 1)
+                : current.settingsUpdatedAt,
       );
+      await db.saveSettings(nextSettings);
     }
 
     var importedTasks = 0;
