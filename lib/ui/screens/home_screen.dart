@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../domain/app_strings.dart';
 import '../../domain/image_utils.dart';
@@ -18,6 +17,7 @@ import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/composer_sheet.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/gallery_filter_sheet.dart';
@@ -330,37 +330,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 
   Future<void> _showUpdateDialog(AppReleaseInfo release) async {
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('发现新版本 v${release.version}'),
-        content: SingleChildScrollView(
-          child: Text(
-            release.releaseNotes.isNotEmpty
-                ? release.releaseNotes
-                : 'GitHub Releases 已发布新版本，点击下方按钮下载更新。',
-            style: Theme.of(ctx).textTheme.bodySmall?.copyWith(height: 1.5),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('稍后'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              launchUrl(
-                Uri.parse(release.preferredDownloadUrl ?? release.htmlUrl),
-                mode: LaunchMode.externalApplication,
-              );
-            },
-            icon: const Icon(Icons.download_rounded, size: 16),
-            label: Text(release.preferredDownloadLabel),
-          ),
-        ],
-      ),
-    );
+    await showAppUpdateDialog(context, release: release);
   }
 
   void _exitSelectionMode() {

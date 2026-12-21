@@ -510,18 +510,19 @@ void main() {
           await settle();
           await tester.tap(find.text('望朔'));
           await settle();
-          expect(find.text('管理'), findsOneWidget);
+          expect(find.byTooltip('多选'), findsOneWidget);
 
-          await tester.tap(find.text('管理'));
+          await tester.tap(find.byTooltip('多选'));
           await settle();
+          expect(find.text('设为参考资产'), findsOneWidget);
           expect(find.text('移入回收站'), findsOneWidget);
           expect(find.text('从云端删除'), findsOneWidget);
           expect(tester.takeException(), isNull);
 
-          // Select all in batch management mode
+          // Select all in multi-select mode
           await tester.tap(find.text('全选'));
           await settle();
-          expect(find.text('回收站 (1)'), findsOneWidget);
+          expect(find.text('移入回收站 (1)'), findsOneWidget);
           expect(find.text('从云端删除 (1)'), findsOneWidget);
           expect(tester.takeException(), isNull);
         } finally {

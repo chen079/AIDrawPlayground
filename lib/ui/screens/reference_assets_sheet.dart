@@ -16,6 +16,7 @@ import '../../storage/image_store.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/stored_image_view.dart';
+import 'lightbox_screen.dart';
 
 /// 角色与风格资产库（支持整册相册导入、分享多相册自动分库、库内挑选参考资产子集、单库“自动存入生成图”开关）
 class ReferenceAssetsSheet extends ConsumerStatefulWidget {
@@ -959,6 +960,57 @@ class _ReferenceAssetsSheetBodyState
       _managingDetailAssets = !_managingDetailAssets;
       _managedAssetIds.clear();
     });
+  }
+
+  void _exitDetailManagementMode() {
+    if (!_managingDetailAssets && _managedAssetIds.isEmpty) return;
+    setState(() {
+      _managingDetailAssets = false;
+      _managedAssetIds.clear();
+    });
+  }
+
+  /// 普通模式下点击资产图片：全屏放大预览（支持滑动切换与直接设为参考资产）
+  Future<void> _openLibraryAssetPreview(
+    List<ReferenceAssetItem> items,
+    int initialIndex,
+  ) async {
+    if (items.isEmpty) return;
+    final safeIndex = initialIndex.clamp(0, items.length - 1);
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LightboxScreen(
+          imageIds: items.map((a) => a.imageId).toList(),
+          referenceAssetIds: items.map((a) => a.id).toList(),
+          initialIndex: safeIndex,
+          title: items[safeIndex].name,
+        ),
+      ),
+    );
+  }
+
+  /// 多选模式下批量设置/取消参考资产
+  Future<void> _applyReferenceSelection(
+    List<ReferenceAssetItem> items,
+    bool select,
+  ) async {
+    final ids = _managedAssetIds.toList();
+    if (ids.isEmpty) return;
+    await ref
+        .read(referenceAssetsProvider.notifier)
+        .setAssetsReferenceSelection(ids, selected: select);
+    if (!mounted) return;
+    if (_onlyPinnedInDetail && !select && mounted) {
+      // 在「参考图」筛选下取消参考后，这些图片会从列表中消失，清空选中避免计数错位
+      setState(() => _managedAssetIds.clear());
+    }
+    AppToast.success(
+      context,
+      select ? '已设为参考资产 (${ids.length} 张)' : '已取消参考 (${ids.length} 张)',
+      icon: select
+          ? Icons.bookmark_added_rounded
+          : Icons.bookmark_remove_outlined,
+    );
   }
 
   Future<void> _confirmAndMoveSelectedToTrash(List<String> assetIds) async {
@@ -1985,7 +2037,7 @@ class _ReferenceAssetsSheetBodyState
         .selectedReferencesInLibrary(lib.id);
     if (refs.isEmpty) {
       setState(() => _openedLibraryId = lib.id);
-      AppToast.info(context, '请先在「${lib.name}」中勾选要作为参考资产的图片');
+      AppToast.info(context, '请先进入「${lib.name}」点击右上角「多选」设为参考资产');
       return;
     }
     final count = await ref
@@ -2328,7 +2380,7 @@ class _ReferenceAssetsSheetBodyState
                   ],
                 ),
               ),
-              if (lib.isLinkedFolder) ...[
+              if (!_managingDetailAssets && lib.isLinkedFolder) ...[
                 IconButton(
                   tooltip: '刷新文件夹（同步新增/删除）',
                   icon: const Icon(Icons.refresh_rounded, size: 20),
@@ -2341,21 +2393,60 @@ class _ReferenceAssetsSheetBodyState
                       GallerySaverService.openDirectory(lib.linkedFolderPath!),
                 ),
               ],
-              IconButton(
-                tooltip: lib.isLinkedFolder ? '添加图片到该文件夹' : '添加图片到此库',
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                onPressed: () => _importImagesIntoLibrary(lib),
-              ),
-              IconButton(
-                tooltip: '资产库设置',
-                icon: const Icon(Icons.settings_outlined),
-                onPressed: () => _showLibrarySettingsDialog(existing: lib),
+              if (!_managingDetailAssets)
+                IconButton(
+                  tooltip: lib.isLinkedFolder ? '添加图片到该文件夹' : '添加图片到此库',
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                  onPressed: () => _importImagesIntoLibrary(lib),
+                ),
+              if (!_managingDetailAssets)
+                IconButton(
+                  tooltip: '资产库设置',
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () => _showLibrarySettingsDialog(existing: lib),
+                ),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: _managingDetailAssets ? '完成多选' : '多选',
+                child: _managingDetailAssets
+                    ? FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          minimumSize: const Size(0, 36),
+                          backgroundColor: theme.colorScheme.primary,
+                          foregroundColor: theme.colorScheme.onPrimary,
+                          textStyle: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: _toggleDetailManagementMode,
+                        icon: const Icon(Icons.done_rounded, size: 16),
+                        label: const Text('完成'),
+                      )
+                    : FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          minimumSize: const Size(0, 36),
+                          textStyle: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: allItems.isEmpty
+                            ? null
+                            : _toggleDetailManagementMode,
+                        icon: const Icon(Icons.checklist_rounded, size: 16),
+                        label: const Text('多选'),
+                      ),
               ),
             ],
           ),
         ),
 
-        // 快捷筛选与勾选操作条
+        // 快捷筛选条 / 多选操作条
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
           child: _managingDetailAssets
@@ -2363,7 +2454,9 @@ class _ReferenceAssetsSheetBodyState
                   children: [
                     Expanded(
                       child: Text(
-                        '已选 ${_managedAssetIds.length} / ${visibleItems.length} 张',
+                        _managedAssetIds.isEmpty
+                            ? '点击图片勾选 · 共 ${visibleItems.length} 张'
+                            : '已选 ${_managedAssetIds.length} / ${visibleItems.length} 张',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelMedium?.copyWith(
@@ -2371,7 +2464,7 @@ class _ReferenceAssetsSheetBodyState
                         ),
                       ),
                     ),
-                    if (pinnedItems.isNotEmpty && !_onlyPinnedInDetail)
+                    if (visibleItems.any((a) => a.selectedAsReference))
                       TextButton(
                         style: TextButton.styleFrom(
                           visualDensity: VisualDensity.compact,
@@ -2381,7 +2474,9 @@ class _ReferenceAssetsSheetBodyState
                           setState(() {
                             _managedAssetIds
                               ..clear()
-                              ..addAll(pinnedItems.map((a) => a.id));
+                              ..addAll(visibleItems
+                                  .where((a) => a.selectedAsReference)
+                                  .map((a) => a.id));
                           });
                         },
                         child: const Text('选参考图', style: TextStyle(fontSize: 12)),
@@ -2415,16 +2510,6 @@ class _ReferenceAssetsSheetBodyState
                         style: const TextStyle(fontSize: 12),
                       ),
                     ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                      ),
-                      onPressed: _deletingFromCloud
-                          ? null
-                          : _toggleDetailManagementMode,
-                      child: const Text('完成', style: TextStyle(fontSize: 12)),
-                    ),
                   ],
                 )
               : Row(
@@ -2455,34 +2540,6 @@ class _ReferenceAssetsSheetBodyState
                         ),
                       ),
                     ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                      ),
-                      onPressed: allItems.isEmpty
-                          ? null
-                          : () => ref
-                              .read(referenceAssetsProvider.notifier)
-                              .setLibraryReferenceSelection(
-                                lib.id,
-                                selectAll: pinnedItems.length < allItems.length,
-                              ),
-                      child: Text(
-                        pinnedItems.length < allItems.length ? '全选参考' : '清空勾选',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                      ),
-                      onPressed:
-                          allItems.isEmpty ? null : _toggleDetailManagementMode,
-                      icon: const Icon(Icons.checklist_rounded, size: 15),
-                      label: const Text('管理', style: TextStyle(fontSize: 12)),
-                    ),
                   ],
                 ),
         ),
@@ -2492,7 +2549,7 @@ class _ReferenceAssetsSheetBodyState
               ? Center(
                   child: Text(
                     _onlyPinnedInDetail
-                        ? '尚未勾选任何参考资产，请切回「全部」点击图片勾选'
+                        ? '尚未勾选任何参考资产，请切回「全部」后点击右上角「多选」勾选'
                         : '该资产库暂无图片，点击右上角「+」导入图片',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
@@ -2521,17 +2578,14 @@ class _ReferenceAssetsSheetBodyState
                         final selected = asset.selectedAsReference;
                         final managedSelected =
                             _managedAssetIds.contains(asset.id);
-                        final isHighlighted = _managingDetailAssets
-                            ? managedSelected
-                            : selected;
-                        final highlightColor = _managingDetailAssets
-                            ? theme.colorScheme.error
-                            : theme.colorScheme.primary;
-                        final highlightFg = _managingDetailAssets
-                            ? theme.colorScheme.onError
-                            : theme.colorScheme.onPrimary;
+                        final isHighlighted =
+                            _managingDetailAssets && managedSelected;
+                        final highlightColor = theme.colorScheme.primary;
+                        final highlightFg = theme.colorScheme.onPrimary;
                         return RepaintBoundary(
                           child: GestureDetector(
+                            key: ValueKey('library-asset-${asset.id}'),
+                            behavior: HitTestBehavior.opaque,
                             onTap: () {
                               if (_managingDetailAssets) {
                                 setState(() {
@@ -2542,9 +2596,8 @@ class _ReferenceAssetsSheetBodyState
                                   }
                                 });
                               } else {
-                                ref
-                                    .read(referenceAssetsProvider.notifier)
-                                    .toggleSelectedAsReference(asset.id);
+                                // 普通模式：点击图片放大预览，不再直接勾选
+                                _openLibraryAssetPreview(visibleItems, idx);
                               }
                             },
                             onLongPress: _managingDetailAssets
@@ -2553,239 +2606,292 @@ class _ReferenceAssetsSheetBodyState
                             onSecondaryTap: _managingDetailAssets
                                 ? null
                                 : () => _showAssetContextMenu(asset),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isHighlighted
-                                  ? highlightColor
-                                  : theme.dividerColor,
-                              width: isHighlighted ? 2.2 : 1,
-                            ),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              StoredImageView(
-                                imageId: asset.imageId,
-                                fit: BoxFit.cover,
-                                memCacheWidth: 260,
-                              ),
-                            // 右上角勾选角标（普通模式=参考勾选；管理模式=批量管理选中）
-                            Positioned(
-                              top: 5,
-                              right: 5,
-                              child: Container(
-                                width: 22,
-                                height: 22,
-                                decoration: BoxDecoration(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              curve: Curves.easeOut,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
                                   color: isHighlighted
                                       ? highlightColor
-                                      : Colors.black.withValues(alpha: 0.55),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white,
-                                    width: 1.5,
-                                  ),
+                                      : theme.dividerColor,
+                                  width: isHighlighted ? 2.2 : 1,
                                 ),
-                                child: isHighlighted
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        size: 14,
-                                        color: highlightFg,
-                                      )
-                                    : null,
                               ),
-                            ),
-                            // 左下角标记（参考 / 自动存入成图）
-                            Positioned(
-                              bottom: 4,
-                              left: 4,
-                              right: 4,
-                              child: Row(
+                              clipBehavior: Clip.antiAlias,
+                              child: Stack(
+                                fit: StackFit.expand,
                                 children: [
-                                  if (selected)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 5, vertical: 1.5),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withValues(alpha: 0.8),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: const Text(
-                                        '参考',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w700,
+                                  StoredImageView(
+                                    imageId: asset.imageId,
+                                    fit: BoxFit.cover,
+                                    memCacheWidth: 260,
+                                  ),
+                                  // 多选模式下右上角显示勾选角标
+                                  if (_managingDetailAssets)
+                                    Positioned(
+                                      top: 5,
+                                      right: 5,
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 160),
+                                        curve: Curves.easeOut,
+                                        width: 22,
+                                        height: 22,
+                                        decoration: BoxDecoration(
+                                          color: isHighlighted
+                                              ? highlightColor
+                                              : Colors.black
+                                                  .withValues(alpha: 0.55),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: Colors.white,
+                                            width: 1.5,
+                                          ),
                                         ),
+                                        child: isHighlighted
+                                            ? Icon(
+                                                Icons.check_rounded,
+                                                size: 14,
+                                                color: highlightFg,
+                                              )
+                                            : null,
                                       ),
                                     ),
-                                  if (asset.isGeneratedOutput) ...[
-                                    if (selected) const SizedBox(width: 4),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 5, vertical: 1.5),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withValues(alpha: 0.72),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: const Text(
-                                        '成图',
-                                        style: TextStyle(
-                                          color: Colors.white70,
-                                          fontSize: 9.5,
-                                        ),
-                                      ),
+                                  // 左下角标记（参考 / 自动存入成图）
+                                  Positioned(
+                                    bottom: 4,
+                                    left: 4,
+                                    right: 4,
+                                    child: Row(
+                                      children: [
+                                        if (selected)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 5, vertical: 1.5),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black
+                                                  .withValues(alpha: 0.8),
+                                              borderRadius:
+                                                  BorderRadius.circular(5),
+                                            ),
+                                            child: const Text(
+                                              '参考',
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        if (asset.isGeneratedOutput) ...[
+                                          if (selected) const SizedBox(width: 4),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 5, vertical: 1.5),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black
+                                                  .withValues(alpha: 0.72),
+                                              borderRadius:
+                                                  BorderRadius.circular(5),
+                                            ),
+                                            child: const Text(
+                                              '成图',
+                                              style: TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 9.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ],
                               ),
                             ),
-                            ],
                           ),
-                        ),
-                      ),
-                    );
-                  },
+                        );
+                      },
                 );
               },
             ),
         ),
 
-        // 底部固定栏：批量管理模式显示「移入回收站 / 从云端删除」，普通模式显示「引用库」
+        // 底部固定栏：普通模式显示「引用库」；多选模式显示批量操作
         SafeArea(
           top: false,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            decoration: BoxDecoration(
-              color: theme.cardColor,
-              border: Border(top: BorderSide(color: theme.dividerColor)),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.bottomCenter,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              decoration: BoxDecoration(
+                color: theme.cardColor,
+                border: Border(top: BorderSide(color: theme.dividerColor)),
+              ),
+              child: _managingDetailAssets
+                  ? _buildDetailMultiSelectBar(context, visibleItems)
+                  : _buildDetailNormalBar(theme, lib, pinnedItems),
             ),
-            child: _managingDetailAssets
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: _managedAssetIds.isEmpty ||
-                                      _deletingFromCloud
-                                  ? null
-                                  : () => _confirmAndMoveSelectedToTrash(
-                                        _managedAssetIds.toList(),
-                                      ),
-                              icon: const Icon(Icons.delete_outline_rounded,
-                                  size: 17),
-                              label: Text(
-                                _managedAssetIds.isEmpty
-                                    ? '移入回收站'
-                                    : '回收站 (${_managedAssetIds.length})',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: theme.colorScheme.error,
-                                foregroundColor: theme.colorScheme.onError,
-                              ),
-                              onPressed: _managedAssetIds.isEmpty ||
-                                      _deletingFromCloud
-                                  ? null
-                                  : () {
-                                      final ids = _managedAssetIds.toList();
-                                      final hasLinked = allItems.any((a) =>
-                                          ids.contains(a.id) &&
-                                          ImageStore.isLinkedFileId(a.imageId));
-                                      _confirmAndDeleteFromCloud(
-                                        assetIds: ids,
-                                        hasLinkedFiles: hasLinked,
-                                      );
-                                    },
-                              icon: _deletingFromCloud
-                                  ? SizedBox(
-                                      width: 15,
-                                      height: 15,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: theme.colorScheme.onError,
-                                      ),
-                                    )
-                                  : const Icon(Icons.cloud_off_rounded,
-                                      size: 17),
-                              label: Text(
-                                _deletingFromCloud
-                                    ? '正在删除…'
-                                    : (_managedAssetIds.isEmpty
-                                        ? '从云端删除'
-                                        : '从云端删除 (${_managedAssetIds.length})'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '从云端删除将移除云端文件，并同步删除所有已同步设备上的选中资产',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  )
-                : Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (lib.autoSaveGenerated)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.auto_mode_rounded, size: 13),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  '已开启自动存入：引用本库生成的成图将自动归档到此库',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: pinnedItems.isEmpty
-                              ? null
-                              : () => _mountLibrary(lib),
-                          icon: const Icon(Icons.auto_awesome_motion_rounded,
-                              size: 17),
-                          label: Text(
-                            pinnedItems.isEmpty
-                                ? '点击上方图片勾选参考资产后即可引用'
-                                : '引用「${lib.name}」（附带已选 ${pinnedItems.length} 张参考图）',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDetailNormalBar(
+    ThemeData theme,
+    AssetLibrary lib,
+    List<ReferenceAssetItem> pinnedItems,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (lib.autoSaveGenerated)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.auto_mode_rounded, size: 13),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    '已开启自动存入：引用本库生成的成图将自动归档到此库',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
+                ),
+              ],
+            ),
+          ),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: pinnedItems.isEmpty ? null : () => _mountLibrary(lib),
+            icon: const Icon(Icons.auto_awesome_motion_rounded, size: 17),
+            label: Text(
+              pinnedItems.isEmpty
+                  ? '点击右上角「多选」设为参考资产后即可引用'
+                  : '引用「${lib.name}」（附带已选 ${pinnedItems.length} 张参考图）',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDetailMultiSelectBar(
+    BuildContext context,
+    List<ReferenceAssetItem> visibleItems,
+  ) {
+    final theme = Theme.of(context);
+    final selectedIds = _managedAssetIds;
+    final selectedCount = selectedIds.length;
+    final canAct = selectedCount > 0 && !_deletingFromCloud;
+    final selectedItems =
+        visibleItems.where((a) => selectedIds.contains(a.id)).toList();
+    final allPinned = selectedItems.isNotEmpty &&
+        selectedItems.every((a) => a.selectedAsReference);
+    final selectedAssetIds = selectedIds.toList();
+    final referenceLabel = allPinned
+        ? (selectedCount > 0 ? '取消参考 ($selectedCount)' : '取消参考')
+        : (selectedCount > 0 ? '设为参考资产 ($selectedCount)' : '设为参考资产');
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.tonalIcon(
+            onPressed: canAct
+                ? () => _applyReferenceSelection(visibleItems, !allPinned)
+                : null,
+            icon: Icon(
+              allPinned
+                  ? Icons.bookmark_remove_outlined
+                  : Icons.bookmark_add_outlined,
+              size: 17,
+            ),
+            label: Text(
+              referenceLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: canAct
+                    ? () => _confirmAndMoveSelectedToTrash(selectedAssetIds)
+                    : null,
+                icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                label: Text(
+                  selectedCount > 0 ? '移入回收站 ($selectedCount)' : '移入回收站',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: theme.colorScheme.error,
+                  foregroundColor: theme.colorScheme.onError,
+                ),
+                onPressed: canAct
+                    ? () {
+                        final hasLinked = selectedItems.any((a) =>
+                            ImageStore.isLinkedFileId(a.imageId));
+                        _confirmAndDeleteFromCloud(
+                          assetIds: selectedAssetIds,
+                          hasLinkedFiles: hasLinked,
+                        );
+                      }
+                    : null,
+                icon: _deletingFromCloud
+                    ? SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: theme.colorScheme.onError,
+                        ),
+                      )
+                    : const Icon(Icons.cloud_off_rounded, size: 17),
+                label: Text(
+                  _deletingFromCloud
+                      ? '正在删除…'
+                      : (selectedCount > 0
+                          ? '从云端删除 ($selectedCount)'
+                          : '从云端删除'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          selectedCount == 0
+              ? '点击图片勾选后，可批量设为参考、移入回收站或从云端删除'
+              : '从云端删除将移除云端文件，并同步删除所有已同步设备上的选中资产',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
       ],
@@ -4045,7 +4151,7 @@ class _ReferenceAssetsSheetBodyState
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_managingDetailAssets) {
-          _toggleDetailManagementMode();
+          _exitDetailManagementMode();
         } else if (_showingTrash) {
           _closeTrashView();
         } else if (openedLib != null) {

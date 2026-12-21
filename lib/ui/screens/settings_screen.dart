@@ -20,6 +20,7 @@ import '../../services/gallery_saver_service.dart';
 import '../../state/services_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/confirm_dialog.dart';
 import 'cloud_sync_screen.dart';
 import 'image_host_settings_screen.dart';
@@ -189,34 +190,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         AppToast.success(context, '当前已是最新版本 (v${AppUpdateService.currentVersion})');
         return;
       }
-      await showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('发现新版本 v${release.version}'),
-          content: SingleChildScrollView(
-            child: Text(
-              release.releaseNotes.isNotEmpty
-                  ? release.releaseNotes
-                  : 'GitHub Releases 已发布新版本，点击下方按钮下载更新。',
-              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(height: 1.5),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭')),
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                launchUrl(
-                  Uri.parse(release.preferredDownloadUrl ?? release.htmlUrl),
-                  mode: LaunchMode.externalApplication,
-                );
-              },
-              icon: const Icon(Icons.download_rounded, size: 16),
-              label: Text(release.preferredDownloadLabel),
-            ),
-          ],
-        ),
-      );
+      await showAppUpdateDialog(context, release: release, dismissLabel: '关闭');
     } catch (e) {
       if (mounted) AppToast.error(context, '检查更新失败：$e');
     } finally {

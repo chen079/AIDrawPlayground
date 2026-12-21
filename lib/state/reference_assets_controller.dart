@@ -361,22 +361,20 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
 
   Future<void> _persist() async {
     final db = ref.read(localDatabaseProvider);
-    await db.putKv(
-      _librariesKvKey,
-      jsonEncode(state.libraries.map((e) => e.toJson()).toList()),
-    );
-    await db.putKv(
-      _assetsKvKey,
-      jsonEncode(state.assets.map((e) => e.toJson()).toList()),
-    );
-    await db.putKv(
-      _packsKvKey,
-      jsonEncode(state.packs.map((e) => e.toJson()).toList()),
-    );
-    await db.putKv(
-      _trashKvKey,
-      jsonEncode(state.trash.map((e) => e.toJson()).toList()),
-    );
+    // Capture snapshots up-front: after awaits the provider may already be disposed.
+    final snapshot = state;
+    final librariesJson =
+        jsonEncode(snapshot.libraries.map((e) => e.toJson()).toList());
+    final assetsJson =
+        jsonEncode(snapshot.assets.map((e) => e.toJson()).toList());
+    final packsJson =
+        jsonEncode(snapshot.packs.map((e) => e.toJson()).toList());
+    final trashJson =
+        jsonEncode(snapshot.trash.map((e) => e.toJson()).toList());
+    await db.putKv(_librariesKvKey, librariesJson);
+    await db.putKv(_assetsKvKey, assetsJson);
+    await db.putKv(_packsKvKey, packsJson);
+    await db.putKv(_trashKvKey, trashJson);
   }
 
   /// 创建新角色 / 风格资产库
@@ -1203,6 +1201,24 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
                   selectedAsReference: !a.selectedAsReference,
                   updatedAt: now,
                 )
+              : a)
+          .toList(),
+    );
+    await _persist();
+  }
+
+  /// 批量设置指定资产是否为「参考资产」（用于多选模式，同步推进 updatedAt）
+  Future<void> setAssetsReferenceSelection(
+    Iterable<String> assetIds, {
+    required bool selected,
+  }) async {
+    final idSet = assetIds.toSet();
+    if (idSet.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    state = state.copyWith(
+      assets: state.assets
+          .map((a) => idSet.contains(a.id)
+              ? a.copyWith(selectedAsReference: selected, updatedAt: now)
               : a)
           .toList(),
     );

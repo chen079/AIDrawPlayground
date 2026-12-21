@@ -47,7 +47,7 @@ class AppUpdateService {
   /// 默认值与 pubspec.yaml 保持一致（由单元测试强制校验防漂移）
   static const String currentVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '1.8.0',
+    defaultValue: '1.8.1',
   );
   static const String repoOwner = 'chen079';
   static const String repoName = 'AIDrawPlayground';

@@ -12,6 +12,7 @@ import '../../domain/image_utils.dart';
 import '../../models/task_models.dart';
 import '../../services/gallery_saver_service.dart';
 import '../../services/image_clipboard_service.dart';
+import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/before_after_compare_view.dart';
@@ -39,6 +40,10 @@ class LightboxScreen extends ConsumerStatefulWidget {
   final List<LightboxCompareCandidate>? compareCandidates;
   final bool initialCompareMode;
 
+  /// 资产库预览模式：与 [imageIds] 一一对应的资产 ID 列表。
+  /// 传入后顶部会显示「设为参考资产 / 取消参考」快捷操作，并隐藏无关的对比与入库入口。
+  final List<String>? referenceAssetIds;
+
   const LightboxScreen({
     super.key,
     required this.imageIds,
@@ -48,7 +53,10 @@ class LightboxScreen extends ConsumerStatefulWidget {
     this.initialTaskIndex,
     this.compareCandidates,
     this.initialCompareMode = false,
+    this.referenceAssetIds,
   });
+
+  bool get isLibraryPreview => referenceAssetIds != null;
 
   /// 根据任务自动提取可供前后对比的候选图列表
   static List<LightboxCompareCandidate> candidatesForTask(
@@ -131,6 +139,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
   }
 
   List<LightboxCompareCandidate> get _activeCandidates {
+    if (widget.isLibraryPreview) return const [];
     final currentId = _imageIds.isNotEmpty ? _currentImageId : null;
     final task = _currentTask;
     if (task != null) {
@@ -348,6 +357,7 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
   }
 
   Future<void> _saveToAssetLibrary() async {
+    if (widget.isLibraryPreview) return;
     final saved = await ReferenceAssetsSheet.showSaveAssetDialog(
       context,
       ref,
@@ -401,9 +411,23 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
     Navigator.of(context).pop();
   }
 
+  String? get _currentReferenceAssetId {
+    final ids = widget.referenceAssetIds;
+    if (ids == null || _currentIndex < 0 || _currentIndex >= ids.length) {
+      return null;
+    }
+    return ids[_currentIndex];
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = ref.watch(imageStoreProvider);
+    final referenceAssetsState =
+        widget.isLibraryPreview ? ref.watch(referenceAssetsProvider) : null;
+    final currentAssetId = _currentReferenceAssetId;
+    final currentAsset = currentAssetId == null
+        ? null
+        : referenceAssetsState?.assetById(currentAssetId);
     final candidates = _activeCandidates;
     final safeCandIdx = candidates.isEmpty
         ? 0
@@ -444,6 +468,23 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
           style: const TextStyle(color: Colors.white, fontSize: 16),
         ),
         actions: [
+          if (_currentReferenceAssetId != null && currentAsset != null)
+            IconButton(
+              onPressed: () => ref
+                  .read(referenceAssetsProvider.notifier)
+                  .toggleSelectedAsReference(_currentReferenceAssetId!),
+              tooltip: currentAsset.selectedAsReference
+                  ? '取消参考资产'
+                  : '设为参考资产',
+              icon: Icon(
+                currentAsset.selectedAsReference
+                    ? Icons.bookmark_added_rounded
+                    : Icons.bookmark_add_outlined,
+                color: currentAsset.selectedAsReference
+                    ? Colors.amberAccent
+                    : Colors.white,
+              ),
+            ),
           if (candidates.isNotEmpty)
             IconButton(
               onPressed: () => setState(() => _compareMode = !_compareMode),
@@ -500,14 +541,15 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
                   title: Text('可视化扩图 (Outpaint)'),
                 ),
               ),
-              const PopupMenuItem(
-                value: 'asset',
-                child: ListTile(
-                  dense: true,
-                  leading: Icon(Icons.collections_bookmark_outlined),
-                  title: Text('存入角色 / 风格资产库'),
+              if (!widget.isLibraryPreview)
+                const PopupMenuItem(
+                  value: 'asset',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.collections_bookmark_outlined),
+                    title: Text('存入角色 / 风格资产库'),
+                  ),
                 ),
-              ),
               const PopupMenuItem(
                 value: 'copy',
                 child: ListTile(
