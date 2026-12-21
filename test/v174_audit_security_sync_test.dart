@@ -10,6 +10,7 @@ import 'package:ai_draw_playground/models/cloud_sync_config.dart';
 import 'package:ai_draw_playground/models/image_host_config.dart';
 import 'package:ai_draw_playground/models/reference_asset.dart';
 import 'package:ai_draw_playground/models/task_models.dart';
+import 'package:ai_draw_playground/services/app_update_service.dart';
 import 'package:ai_draw_playground/services/cloud_sync_service.dart';
 import 'package:ai_draw_playground/services/gallery_saver_service.dart';
 import 'package:ai_draw_playground/services/image_host_service.dart';
@@ -744,6 +745,21 @@ void main() {
           tempDir.deleteSync(recursive: true);
         } catch (_) {}
       }
+    });
+
+    test('AppUpdateService.currentVersion 与 pubspec.yaml 保持严格同步，同版本不误报更新', () {
+      final pubspecText = File('pubspec.yaml').readAsStringSync();
+      final m = RegExp(r'^version:\s*([^+\s]+)', multiLine: true).firstMatch(pubspecText);
+      expect(m, isNotNull);
+      final pubspecVersion = m!.group(1)!;
+      expect(AppUpdateService.currentVersion, pubspecVersion);
+      expect(
+        AppUpdateService.parseReleaseJson({
+          'tag_name': 'v$pubspecVersion',
+          'body': 'same version',
+        }),
+        isNull,
+      );
     });
   });
 }

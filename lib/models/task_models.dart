@@ -278,6 +278,52 @@ class ImageDimensions {
   Map<String, dynamic> toJson() => {'width': width, 'height': height};
 }
 
+/// 局部裁剪重绘区域（仅发送裁剪出的局部原图与遮罩给模型，生成后再本地羽化无损回贴到原图）
+class InpaintCropRect {
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+  final int sourceWidth;
+  final int sourceHeight;
+  final int featherPx;
+
+  const InpaintCropRect({
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.sourceWidth,
+    required this.sourceHeight,
+    this.featherPx = 12,
+  });
+
+  bool get isValid =>
+      width > 0 && height > 0 && sourceWidth > 0 && sourceHeight > 0;
+
+  factory InpaintCropRect.fromJson(Map<String, dynamic> json) {
+    return InpaintCropRect(
+      x: (json['x'] as num?)?.toInt() ?? 0,
+      y: (json['y'] as num?)?.toInt() ?? 0,
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+      sourceWidth: (json['sourceWidth'] as num?)?.toInt() ?? 0,
+      sourceHeight: (json['sourceHeight'] as num?)?.toInt() ?? 0,
+      featherPx: ((json['featherPx'] as num?)?.toInt() ?? 12).clamp(0, 64),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'x': x,
+        'y': y,
+        'width': width,
+        'height': height,
+        'sourceWidth': sourceWidth,
+        'sourceHeight': sourceHeight,
+        'featherPx': featherPx,
+      };
+}
+
 class TaskRecord {
   final String id;
   final String prompt;
@@ -301,6 +347,8 @@ class TaskRecord {
   final List<String> autoSaveLibraryIds;
   final String? maskImageId;
   final String? markupImageId;
+  /// 局部裁剪重绘区域（非空时表示仅发送裁剪子图给远端，成图后自动本地羽化回贴到原图）
+  final InpaintCropRect? inpaintCropRect;
   final List<String> outputImageIds;
   /// 本地透明去背前的原始图片 ID 列表（与 outputImageIds 对应）
   final List<String> transparentOriginalImages;
@@ -346,6 +394,7 @@ class TaskRecord {
     this.autoSaveLibraryIds = const [],
     this.maskImageId,
     this.markupImageId,
+    this.inpaintCropRect,
     this.outputImageIds = const [],
     this.transparentOriginalImages = const [],
     this.streamPartialImageIds = const [],
@@ -394,6 +443,7 @@ class TaskRecord {
     List<String>? autoSaveLibraryIds,
     String? maskImageId,
     String? markupImageId,
+    InpaintCropRect? inpaintCropRect,
     List<String>? outputImageIds,
     List<String>? transparentOriginalImages,
     List<String>? streamPartialImageIds,
@@ -436,6 +486,7 @@ class TaskRecord {
       autoSaveLibraryIds: autoSaveLibraryIds ?? this.autoSaveLibraryIds,
       maskImageId: maskImageId ?? this.maskImageId,
       markupImageId: markupImageId ?? this.markupImageId,
+      inpaintCropRect: inpaintCropRect ?? this.inpaintCropRect,
       outputImageIds: outputImageIds ?? this.outputImageIds,
       transparentOriginalImages:
           transparentOriginalImages ?? this.transparentOriginalImages,
@@ -495,6 +546,11 @@ class TaskRecord {
       autoSaveLibraryIds: (json['autoSaveLibraryIds'] as List?)?.whereType<String>().toList() ?? const [],
       maskImageId: json['maskImageId'] as String?,
       markupImageId: json['markupImageId'] as String?,
+      inpaintCropRect: json['inpaintCropRect'] is Map
+          ? InpaintCropRect.fromJson(
+              Map<String, dynamic>.from(json['inpaintCropRect'] as Map),
+            )
+          : null,
       outputImageIds: (json['outputImageIds'] as List?)?.whereType<String>().toList() ?? const [],
       transparentOriginalImages:
           (json['transparentOriginalImages'] as List?)?.whereType<String>().toList() ?? const [],
@@ -559,6 +615,8 @@ class TaskRecord {
           'autoSaveLibraryIds': autoSaveLibraryIds,
         if (maskImageId != null) 'maskImageId': maskImageId,
         if (markupImageId != null) 'markupImageId': markupImageId,
+        if (inpaintCropRect != null && inpaintCropRect!.isValid)
+          'inpaintCropRect': inpaintCropRect!.toJson(),
         'outputImageIds': outputImageIds,
         if (transparentOriginalImages.isNotEmpty)
           'transparentOriginalImages': transparentOriginalImages,
@@ -641,6 +699,7 @@ class InputImageDraft {
   final Uint8List bytes;
   final String mimeType;
   final Uint8List? maskPngBytes;
+  final InpaintCropRect? inpaintCropRect;
   final Uint8List? markupPngBytes;
   final List<ImageComment> comments;
   final ReferenceImageRole role;
@@ -656,6 +715,7 @@ class InputImageDraft {
     required this.bytes,
     this.mimeType = 'image/png',
     this.maskPngBytes,
+    this.inpaintCropRect,
     this.markupPngBytes,
     this.comments = const [],
     this.role = ReferenceImageRole.general,
@@ -709,6 +769,8 @@ class InputImageDraft {
     String? mimeType,
     Uint8List? maskPngBytes,
     bool clearMask = false,
+    InpaintCropRect? inpaintCropRect,
+    bool clearInpaintCropRect = false,
     Uint8List? markupPngBytes,
     bool clearMarkup = false,
     List<ImageComment>? comments,
@@ -726,6 +788,9 @@ class InputImageDraft {
       bytes: bytes ?? this.bytes,
       mimeType: mimeType ?? this.mimeType,
       maskPngBytes: clearMask ? null : (maskPngBytes ?? this.maskPngBytes),
+      inpaintCropRect: (clearMask || clearInpaintCropRect)
+          ? null
+          : (inpaintCropRect ?? this.inpaintCropRect),
       markupPngBytes: clearMarkup ? null : (markupPngBytes ?? this.markupPngBytes),
       comments: comments ?? this.comments,
       role: role ?? this.role,

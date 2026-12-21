@@ -368,14 +368,32 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   }
 
   Future<void> _openMaskEditor(InputImageDraft draft) async {
-    final mask = await Navigator.of(context).push<dynamic>(
+    final result = await Navigator.of(context).push<dynamic>(
       MaterialPageRoute(
-        builder: (_) => MaskEditorScreen(baseImageBytes: draft.bytes),
+        builder: (_) => MaskEditorScreen(
+          baseImageBytes: draft.bytes,
+          initialCropRect: draft.inpaintCropRect,
+        ),
       ),
     );
-    if (mask != null) {
+    if (result is MaskExportResult) {
       ref.read(composerProvider.notifier).updateInputImage(
-            draft.copyWith(maskPngBytes: mask),
+            draft.copyWith(
+              maskPngBytes: result.maskPngBytes,
+              inpaintCropRect: result.cropRect,
+              clearInpaintCropRect: result.cropRect == null,
+            ),
+          );
+      if (mounted && result.cropRect != null) {
+        AppToast.success(
+          context,
+          '已启用局部裁剪重绘：仅发送 ${result.cropRect!.width}×${result.cropRect!.height} 区域，成图自动回贴原图',
+          icon: Icons.crop_rounded,
+        );
+      }
+    } else if (result is Uint8List) {
+      ref.read(composerProvider.notifier).updateInputImage(
+            draft.copyWith(maskPngBytes: result, clearInpaintCropRect: true),
           );
     }
   }
@@ -519,7 +537,11 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
             ListTile(
               leading: const Icon(Icons.auto_fix_high_rounded),
               title: Text(draft.maskPngBytes != null ? '重新编辑局部遮罩' : '绘制局部遮罩 (Mask)'),
-              subtitle: const Text('涂抹需要 AI 局部重绘的区域'),
+              subtitle: Text(
+                draft.inpaintCropRect != null
+                    ? '已启用局部裁剪发送 (${draft.inpaintCropRect!.width}×${draft.inpaintCropRect!.height})，框外不上传'
+                    : '涂抹重绘区，可开启「仅发送裁剪区」本地无损回贴',
+              ),
               onTap: () async {
                 Navigator.of(ctx).pop();
                 await _openMaskEditor(draft);
@@ -1779,7 +1801,8 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                                     [
                                       if (item.role != ReferenceImageRole.general)
                                         item.role.shortLabelZh,
-                                      if (item.maskPngBytes != null) '遮罩',
+                                      if (item.maskPngBytes != null)
+                                        (item.inpaintCropRect != null ? '局部遮罩' : '遮罩'),
                                       if (item.markupPngBytes != null) '画板',
                                       if (item.comments.isNotEmpty)
                                         '评${item.comments.length}',

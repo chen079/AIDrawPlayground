@@ -374,6 +374,7 @@ class BackupService {
       autoSaveLibraryIds: t.autoSaveLibraryIds,
       maskImageId: _safeNullableId(t.maskImageId),
       markupImageId: _safeNullableId(t.markupImageId),
+      inpaintCropRect: t.inpaintCropRect,
       outputImageIds: _safeIdList(t.outputImageIds),
       transparentOriginalImages: _safeIdList(t.transparentOriginalImages),
       streamPartialImageIds: _safeIdList(t.streamPartialImageIds),

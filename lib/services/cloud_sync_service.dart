@@ -2162,6 +2162,7 @@ class CloudSyncService {
       autoSaveLibraryIds: t.autoSaveLibraryIds,
       maskImageId: _safeRemoteNullableId(t.maskImageId),
       markupImageId: _safeRemoteNullableId(t.markupImageId),
+      inpaintCropRect: t.inpaintCropRect,
       outputImageIds: _safeRemoteIds(t.outputImageIds),
       transparentOriginalImages: _safeRemoteIds(t.transparentOriginalImages),
       streamPartialImageIds: _safeRemoteIds(t.streamPartialImageIds),

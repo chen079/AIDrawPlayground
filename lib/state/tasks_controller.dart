@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/image_utils.dart';
+import '../domain/inpaint_crop_processor.dart';
 import '../domain/model_catalog.dart';
 import '../domain/prompt_mentions.dart';
 import '../domain/transparent_image_processor.dart';
@@ -578,12 +579,17 @@ class TasksNotifier extends Notifier<TasksState> {
 
     Uint8List? maskPngBytes;
     String? maskImageId;
+    InpaintCropRect? inpaintCropRect;
     Uint8List? markupPngBytes;
     String? markupImageId;
     if (orderedDrafts.isNotEmpty) {
       maskPngBytes = orderedDrafts.first.maskPngBytes;
       if (maskPngBytes != null) {
         maskImageId = await imageStore.saveBytes(maskPngBytes, mimeType: 'image/png');
+        final rect = orderedDrafts.first.inpaintCropRect;
+        if (rect != null && rect.isValid) {
+          inpaintCropRect = rect;
+        }
       }
       markupPngBytes = orderedDrafts.first.markupPngBytes;
       if (markupPngBytes != null) {
@@ -642,6 +648,7 @@ class TasksNotifier extends Notifier<TasksState> {
       autoSaveLibraryIds: autoSaveLibIds,
       maskImageId: maskImageId,
       markupImageId: markupImageId,
+      inpaintCropRect: inpaintCropRect,
       favorite: initialCollections.isNotEmpty,
       favoriteCollectionIds: initialCollections,
       agentConversationId: agentConversationId,
@@ -707,6 +714,31 @@ class TasksNotifier extends Notifier<TasksState> {
     var retriedCount = 0;
 
     try {
+      // 若开启「局部裁剪重绘」：仅在本地切出裁剪框内的子图与子遮罩发送给图床/AI 接口，框外原图绝不离开本机
+      var effectiveInputImages = inputImages;
+      var effectiveMaskBytes = maskPngBytes;
+      var croppedPrimaryInput = false;
+      final cropRect = task.inpaintCropRect;
+      if (cropRect != null &&
+          cropRect.isValid &&
+          maskPngBytes != null &&
+          inputImages.isNotEmpty) {
+        final cropped = await compute(
+          InpaintCropProcessor.cropImageAndMask,
+          <String, dynamic>{
+            'baseImageBytes': inputImages.first.bytes,
+            'maskPngBytes': maskPngBytes,
+            'cropRect': cropRect.toJson(),
+          },
+        );
+        effectiveInputImages = [
+          (bytes: cropped.croppedImagePng, mimeType: 'image/png'),
+          ...inputImages.skip(1),
+        ];
+        effectiveMaskBytes = cropped.croppedMaskPng;
+        croppedPrimaryInput = true;
+      }
+
       // 如果启用了图床，自动将参考图（与遮罩图）上传获取公网直链，并支持网络错误自动重试、同图去重与 R2 风格库直链复用
       final inputImageUrls = <String?>[];
       String? maskImageUrl;
@@ -714,23 +746,28 @@ class TasksNotifier extends Notifier<TasksState> {
         final hostService = ref.read(imageHostServiceProvider);
         final assetsState = ref.read(referenceAssetsProvider);
         final batchDedupUrls = <String, String>{};
-        for (var i = 0; i < inputImages.length; i++) {
-          final img = inputImages[i];
+        for (var i = 0; i < effectiveInputImages.length; i++) {
+          final img = effectiveInputImages[i];
           final hash = ImageUtils.sha256Hex(img.bytes);
           final cachedInTask = batchDedupUrls[hash];
           if (cachedInTask != null) {
             inputImageUrls.add(cachedInTask);
             continue;
           }
-          final meta = i < inputDraftsMeta.length ? inputDraftsMeta[i] : null;
-          final libSyncedId = assetsState.findSyncedLibraryImageId(
-            sha256Hex: hash,
-            sourceAssetId: meta?.sourceAssetId,
-          );
-          final isInStyleLibrary =
-              libSyncedId != null ||
-              (meta?.sourceLibraryId?.isNotEmpty ?? false) ||
-              (meta?.sourceAssetId?.isNotEmpty ?? false);
+          final skipLibraryReuse = croppedPrimaryInput && i == 0;
+          final meta = (!skipLibraryReuse && i < inputDraftsMeta.length)
+              ? inputDraftsMeta[i]
+              : null;
+          final libSyncedId = skipLibraryReuse
+              ? null
+              : assetsState.findSyncedLibraryImageId(
+                  sha256Hex: hash,
+                  sourceAssetId: meta?.sourceAssetId,
+                );
+          final isInStyleLibrary = !skipLibraryReuse &&
+              (libSyncedId != null ||
+                  (meta?.sourceLibraryId?.isNotEmpty ?? false) ||
+                  (meta?.sourceAssetId?.isNotEmpty ?? false));
           final url = await NetworkRetryHelper.runWithRetry(
             (_) => hostService.uploadImage(
               config: settings.imageHost,
@@ -751,11 +788,11 @@ class TasksNotifier extends Notifier<TasksState> {
           batchDedupUrls[hash] = url;
           inputImageUrls.add(url);
         }
-        if (maskPngBytes != null) {
+        if (effectiveMaskBytes != null) {
           maskImageUrl = await NetworkRetryHelper.runWithRetry(
             (_) => hostService.uploadImage(
               config: settings.imageHost,
-              bytes: maskPngBytes,
+              bytes: effectiveMaskBytes!,
               mimeType: 'image/png',
               cloudSync: settings.cloudSync,
               cancelToken: cancelToken,
@@ -790,9 +827,9 @@ class TasksNotifier extends Notifier<TasksState> {
               model: model,
               prompt: apiPrompt,
               params: task.params,
-              inputImages: inputImages,
+              inputImages: effectiveInputImages,
               inputImageUrls: inputImageUrls,
-              maskPngBytes: maskPngBytes,
+              maskPngBytes: effectiveMaskBytes,
               maskImageUrl: maskImageUrl,
               markupPngBytes: markupPngBytes,
               preferHostedUrls: settings.imageHost.preferUrlOverBase64,
@@ -920,9 +957,38 @@ class TasksNotifier extends Notifier<TasksState> {
         (taskProfile.transparentBackgroundMethod == 'local' ||
             !taskCaps.supportsBackground);
 
+    // 若本次任务启用了局部裁剪重绘，预加载本机完整原图与完整遮罩用于成图后本地羽化无损回贴
+    Uint8List? stitchOrigBytes;
+    Uint8List? stitchMaskBytes;
+    final stitchCropRect = currentTask?.inpaintCropRect;
+    if (stitchCropRect != null &&
+        stitchCropRect.isValid &&
+        currentTask != null &&
+        currentTask.inputImageIds.isNotEmpty &&
+        currentTask.maskImageId != null) {
+      stitchOrigBytes = await imageStore.readBytes(currentTask.inputImageIds.first);
+      stitchMaskBytes = await imageStore.readBytes(currentTask.maskImageId!);
+    }
+
     for (final img in result.images) {
       var bytes = img.bytes;
       var mime = img.mimeType;
+      if (stitchOrigBytes != null &&
+          stitchMaskBytes != null &&
+          stitchCropRect != null &&
+          !mime.contains('svg') &&
+          !mime.contains('gif')) {
+        bytes = await compute(
+          InpaintCropProcessor.stitchGeneratedPatch,
+          <String, dynamic>{
+            'fullOriginalBytes': stitchOrigBytes,
+            'fullMaskPngBytes': stitchMaskBytes,
+            'generatedPatchBytes': bytes,
+            'cropRect': stitchCropRect.toJson(),
+          },
+        );
+        mime = 'image/png';
+      }
       if (useLocalCutout && !mime.contains('svg') && !mime.contains('gif')) {
         // 保存本地去背前的原图，便于详情页随时对照或下载原图
         final origId = await imageStore.saveBytes(bytes, mimeType: mime);
@@ -1076,6 +1142,7 @@ class TasksNotifier extends Notifier<TasksState> {
           bytes: bytes,
           mimeType: ImageUtils.detectMimeFromBytes(bytes),
           maskPngBytes: mask,
+          inpaintCropRect: i == 0 ? task.inpaintCropRect : null,
           markupPngBytes: markup,
           role: role,
           roleNote: roleNote,
@@ -1203,13 +1270,37 @@ class TasksNotifier extends Notifier<TasksState> {
 
     final imageStore = ref.read(imageStoreProvider);
     final downloaded = await ProviderHttpHelper.downloadImageFromUrl(remote.url);
+    var outBytes = downloaded.bytes;
+    var outMime = downloaded.mimeType;
+    final cropRect = target.inpaintCropRect;
+    if (cropRect != null &&
+        cropRect.isValid &&
+        target.inputImageIds.isNotEmpty &&
+        target.maskImageId != null &&
+        !outMime.contains('svg') &&
+        !outMime.contains('gif')) {
+      final origBytes = await imageStore.readBytes(target.inputImageIds.first);
+      final maskBytes = await imageStore.readBytes(target.maskImageId!);
+      if (origBytes != null && maskBytes != null) {
+        outBytes = await compute(
+          InpaintCropProcessor.stitchGeneratedPatch,
+          <String, dynamic>{
+            'fullOriginalBytes': origBytes,
+            'fullMaskPngBytes': maskBytes,
+            'generatedPatchBytes': outBytes,
+            'cropRect': cropRect.toJson(),
+          },
+        );
+        outMime = 'image/png';
+      }
+    }
     final id = await imageStore.saveBytes(
-      downloaded.bytes,
-      mimeType: downloaded.mimeType,
+      outBytes,
+      mimeType: outMime,
     );
     final dims = ImageUtils.decodeDimensions(
-      downloaded.bytes,
-      mimeType: downloaded.mimeType,
+      outBytes,
+      mimeType: outMime,
     );
     final nextDims = Map<String, ImageDimensions>.from(target.imageDimensions);
     if (dims != null) {

@@ -43,7 +43,12 @@ class AppReleaseInfo {
 
 /// 应用内 GitHub Releases 新版本检查服务（支持 Android APK 与 Windows 安装包/便携包识别）
 class AppUpdateService {
-  static const String currentVersion = '1.7.3';
+  /// 当前应用版本：CI 构建自动通过 `--dart-define=APP_VERSION=...` 从 pubspec.yaml 注入，
+  /// 默认值与 pubspec.yaml 保持一致（由单元测试强制校验防漂移）
+  static const String currentVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '1.7.6',
+  );
   static const String repoOwner = 'chen079';
   static const String repoName = 'AIDrawPlayground';
 
@@ -124,18 +129,24 @@ class AppUpdateService {
         validateStatus: (_) => true,
       ),
     );
-    final resp = await dio.get(
-      'https://api.github.com/repos/$repoOwner/$repoName/releases/latest',
-      options: Options(
-        headers: const {'Accept': 'application/vnd.github+json'},
-      ),
-    );
-    if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300 || resp.data is! Map) {
-      return null;
+    try {
+      final resp = await dio.get(
+        'https://api.github.com/repos/$repoOwner/$repoName/releases/latest',
+        options: Options(
+          headers: const {'Accept': 'application/vnd.github+json'},
+        ),
+      );
+      if ((resp.statusCode ?? 0) < 200 ||
+          (resp.statusCode ?? 0) >= 300 ||
+          resp.data is! Map) {
+        return null;
+      }
+      return parseReleaseJson(
+        Map<String, dynamic>.from(resp.data as Map),
+        current: current,
+      );
+    } finally {
+      dio.close();
     }
-    return parseReleaseJson(
-      Map<String, dynamic>.from(resp.data as Map),
-      current: current,
-    );
   }
 }

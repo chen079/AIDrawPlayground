@@ -84,7 +84,11 @@ jobs:
           EOF
 
       - name: Build Signed Android Release APKs
-        run: flutter build apk --release --split-per-abi
+        shell: bash
+        run: |
+          APP_VER="$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')"
+          echo "Embedding APP_VERSION=$APP_VER into Android Release APK"
+          flutter build apk --release --split-per-abi --dart-define=APP_VERSION="$APP_VER"
 
       - name: Package Android Release APKs
         id: pkg
@@ -134,7 +138,11 @@ jobs:
 
       - name: Build Windows Release
         shell: pwsh
-        run: flutter build windows --release
+        run: |
+          $pubLine = (Get-Content "pubspec.yaml" | Where-Object { $_ -match '^version:\s*([^+\s]+)' } | Select-Object -First 1)
+          $appVer = if ($pubLine -match '^version:\s*([^+\s]+)') { $Matches[1] } else { '1.7.6' }
+          Write-Host "Embedding APP_VERSION=$appVer into Windows Release"
+          flutter build windows --release --dart-define="APP_VERSION=$appVer"
 
       - name: Package Windows Portable ZIP & Setup Installer
         id: pkg
@@ -255,9 +263,14 @@ jobs:
           TAG: ${{ needs.build-android.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
-          TAG_NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$TAG" | sed '/^[[:space:]]*$/d' || true)"
+          git fetch --tags --force
+          TAG_TYPE="$(git cat-file -t "refs/tags/$TAG" 2>/dev/null || true)"
+          TAG_NOTES=""
+          if [ "$TAG_TYPE" = "tag" ]; then
+            TAG_NOTES="$(git tag -l --format='%(contents)' "$TAG" | sed '/^[[:space:]]*$/d' || true)"
+          fi
           if [ -n "$TAG_NOTES" ]; then
-            git for-each-ref --format='%(contents)' "refs/tags/$TAG" > release-notes.md
+            git tag -l --format='%(contents)' "$TAG" > release-notes.md
             PREV_TAG="$(git tag --sort=-v:refname | grep -Fx -A1 "$TAG" | tail -n1 || true)"
             if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
               printf '\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$REPO" "$PREV_TAG" "$TAG" >> release-notes.md
