@@ -931,6 +931,336 @@ class CloudSyncService {
     }
   }
 
+  /// 强制使用云端数据完全覆盖本机全部画廊、资产库与图片（只读云端、不回写云端，先完整拉取校验再替换本机）
+  Future<CloudSyncSummary> forceOverwriteFromCloud(
+    CloudSyncConfig config, {
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    if (!config.isConfigured) {
+      throw Exception('请先填写完整的云同步配置并启用同步');
+    }
+    final adapter = _adapterFor(config);
+    try {
+      return await forceOverwriteFromTransport(
+        adapter,
+        config,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+        updateLastSyncAt: true,
+      );
+    } finally {
+      if (adapter is EtagAwareSyncTransport) {
+        adapter.close();
+      }
+    }
+  }
+
+  /// 使用任意远端传输通道执行「云端强制覆盖本机全部资产」（绝不覆写远端；拉取取消或云端为空时保留本机不动）
+  Future<CloudSyncSummary> forceOverwriteFromTransport(
+    SyncRemoteTransport adapter,
+    CloudSyncConfig config, {
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+    bool updateLastSyncAt = true,
+  }) async {
+    return _withSyncLock(() => _forceOverwriteFromTransportLocked(
+          adapter,
+          config,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+          updateLastSyncAt: updateLastSyncAt,
+        ));
+  }
+
+  Future<CloudSyncSummary> _forceOverwriteFromTransportLocked(
+    SyncRemoteTransport adapter,
+    CloudSyncConfig config, {
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+    bool updateLastSyncAt = true,
+  }) async {
+    onProgress?.call(const CloudSyncProgress('正在连接云端并校验索引…'));
+    await adapter.ensureBaseDir();
+
+    // 1. 拉取并严格校验远端 manifest（云端不存在或损坏时直接中止，绝不误清本机）
+    final remoteBytes = await adapter.getBytes(
+      _manifestFileName,
+      cancelToken: cancelToken,
+    );
+    if (remoteBytes == null || remoteBytes.isEmpty) {
+      throw Exception('云端尚未找到同步索引 (manifest.json)，已中止覆盖以保护本机数据');
+    }
+    Map<String, dynamic> remoteManifest;
+    try {
+      final decoded = jsonDecode(utf8.decode(remoteBytes));
+      if (decoded is! Map) {
+        throw const FormatException('manifest 根节点不是 JSON 对象');
+      }
+      remoteManifest = Map<String, dynamic>.from(decoded);
+    } catch (e) {
+      throw FormatException('云端同步索引 manifest.json 损坏或格式异常，已中止强制覆盖：$e');
+    }
+
+    // 2. 仅以云端墓碑与云端记录为准（忽略本机一切本地记录与旧墓碑）
+    final remoteTombstones = _parseTombstones(remoteManifest['tombstones']);
+    final remoteTasks = mergeTasks(
+      const [],
+      _parseTasks(remoteManifest['tasks']),
+      remoteTombstones,
+    );
+    final remoteCols = _mergeCollections(
+      const [],
+      _parseCollections(remoteManifest['collections']),
+      remoteTombstones,
+    );
+    final remoteConvs = _mergeConversations(
+      const [],
+      _parseConversations(remoteManifest['agentConversations']),
+      remoteTombstones,
+    );
+    final remoteAssetBundle = mergeAssetLibraryBundle(
+      localLibs: const [],
+      localAssets: const [],
+      localPacks: const [],
+      remoteLibs: _parseAssetLibraries(remoteManifest['assetLibraries']),
+      remoteAssets: _parseAssetItems(remoteManifest['assetItems']),
+      remotePacks: _parseAssetPacks(remoteManifest['assetPacks']),
+      tombstones: remoteTombstones,
+    );
+
+    final wantedImageIds = <String>{
+      ..._collectReferencedImageIds(remoteTasks, remoteConvs),
+      for (final a in remoteAssetBundle.localAssets)
+        if (!ImageStore.isLinkedFileId(a.imageId)) a.imageId,
+    };
+
+    // 3. 下载所有本机缺失的云端图片（全部下载完成后再替换本机 DB，确保中途取消不破坏本机）
+    var downloadedImages = 0;
+    var missingRemoteImages = 0;
+    var cachedDirectUrls = 0;
+    final confirmedRemoteImageIds = <String>{};
+
+    final localImageIds = await imageStore.listImageIds();
+    if (wantedImageIds.isNotEmpty) {
+      onProgress?.call(const CloudSyncProgress('正在比对云端图片列表…'));
+      final remoteImageKeys = await adapter.listImageNames(cancelToken: cancelToken);
+      confirmedRemoteImageIds.addAll(remoteImageKeys);
+
+      final toDownload = wantedImageIds
+          .where((id) => !localImageIds.contains(id) && remoteImageKeys.contains(id))
+          .toList();
+      final toProbeMissing = wantedImageIds
+          .where((id) => !localImageIds.contains(id) && !remoteImageKeys.contains(id))
+          .toList();
+
+      await _runPool(
+        items: toDownload,
+        concurrency: config.concurrency,
+        cancelToken: cancelToken,
+        worker: (id, idx) async {
+          onProgress?.call(
+            CloudSyncProgress(
+              '下载云端图片 (${idx + 1}/${toDownload.length})',
+              idx + 1,
+              toDownload.length,
+            ),
+          );
+          final bytes = await _withRetry(
+            () => adapter.getBytes('images/$id', cancelToken: cancelToken),
+            cancelToken: cancelToken,
+          );
+          if (bytes == null || bytes.isEmpty) {
+            missingRemoteImages++;
+            return;
+          }
+          await imageStore.saveRawWithId(id, bytes);
+          confirmedRemoteImageIds.add(id);
+          downloadedImages++;
+        },
+      );
+
+      if (toProbeMissing.isNotEmpty) {
+        await _runPool(
+          items: toProbeMissing,
+          concurrency: config.concurrency,
+          cancelToken: cancelToken,
+          worker: (id, idx) async {
+            onProgress?.call(
+              CloudSyncProgress(
+                '补全拉取云端图片 (${idx + 1}/${toProbeMissing.length})',
+                idx + 1,
+                toProbeMissing.length,
+              ),
+            );
+            final bytes = await _withRetry(
+              () => adapter.getBytes('images/$id', cancelToken: cancelToken),
+              cancelToken: cancelToken,
+            );
+            if (bytes == null || bytes.isEmpty) {
+              missingRemoteImages++;
+              return;
+            }
+            await imageStore.saveRawWithId(id, bytes);
+            confirmedRemoteImageIds.add(id);
+            downloadedImages++;
+          },
+        );
+      }
+    }
+
+    if (cancelToken?.isCancelled == true) {
+      throw DioException.requestCancelled(
+        requestOptions: RequestOptions(path: _manifestFileName),
+        reason: '强制覆盖已取消',
+      );
+    }
+
+    // 4. 全量覆盖本机画廊、收藏夹、Agent 对话、资产库、套组与墓碑
+    onProgress?.call(const CloudSyncProgress('正在用云端数据覆盖本机…'));
+    await db.clearTasksAndConversations();
+    for (final t in remoteTasks) {
+      await db.putTask(t);
+    }
+    for (final c in remoteCols) {
+      await db.putFavoriteCollection(c);
+    }
+    for (final conv in remoteConvs) {
+      await db.putAgentConversation(conv);
+    }
+    await _saveLocalAssetData(
+      remoteAssetBundle.libraries,
+      remoteAssetBundle.localAssets,
+      remoteAssetBundle.packs,
+    );
+    await _withTombstoneLock(() async {
+      await db.putKv(_tombstonesKey, jsonEncode(remoteTombstones));
+    });
+
+    // 清理本机 ImageStore 中不再被云端数据引用的旧图片（严禁触碰外部 local: 文件）
+    final latestLocalStoreIds = await imageStore.listImageIds();
+    await imageStore.deleteIfUnreferenced(latestLocalStoreIds, wantedImageIds);
+
+    // 5. 可选覆盖配置（保留本机 cloudSync 凭据）并刷新 R2 公网直链缓存
+    var currentSettings = await db.loadSettings();
+    var settingsUpdated = false;
+    if (config.syncConfigs && remoteManifest['settings'] is Map) {
+      final overwritten = AppSettings.fromJson(
+        Map<String, dynamic>.from(remoteManifest['settings'] as Map),
+      ).copyWith(cloudSync: currentSettings.cloudSync);
+      currentSettings = overwritten;
+      await db.saveSettings(overwritten);
+      settingsUpdated = true;
+    }
+
+    if (config.protocol == CloudSyncProtocol.s3 && config.hasS3Credentials) {
+      final imgHostCfg = currentSettings.imageHost;
+      final isDedicatedPublicR2 =
+          imgHostCfg.type == ImageHostTypes.cloudflareR2 &&
+              imgHostCfg.hasDedicatedR2Bucket(config);
+      if (isDedicatedPublicR2) {
+        final publicDomain = ImageHostService.resolveR2PublicDomain(
+          imgHostCfg,
+          config,
+        );
+        if (publicDomain.isNotEmpty) {
+          final targetR2 = ImageHostService.resolveR2TargetConfig(
+            imgHostCfg,
+            config,
+          );
+          final publicAdapter = _adapterFor(targetR2);
+          try {
+            if (publicAdapter is _S3Adapter) {
+              final cacheBatch = <String, String>{};
+              for (final folder in const ['reference', 'images']) {
+                final names = await publicAdapter.listNamesUnderFolder(
+                  folder,
+                  cancelToken: cancelToken,
+                );
+                for (final imageId in names) {
+                  final dot = imageId.indexOf('.');
+                  final hashHex = dot > 0 ? imageId.substring(0, dot) : imageId;
+                  if (hashHex.length != 64) continue;
+                  final fullKey = buildS3FullKey(targetR2, '$folder/$imageId');
+                  final directUrl = buildR2PublicObjectUrl(
+                    publicDomain: publicDomain,
+                    objectKey: fullKey,
+                  );
+                  final cacheKey = ImageHostService.buildR2CacheKey(
+                    cloudSync: targetR2,
+                    publicDomain: publicDomain,
+                    sha256Hex: hashHex,
+                  );
+                  cacheBatch[cacheKey] = directUrl;
+                }
+              }
+              if (cacheBatch.isNotEmpty) {
+                await db.putHostedImageUrlsBatch(cacheBatch);
+                cachedDirectUrls = cacheBatch.length;
+              }
+            }
+          } catch (_) {
+          } finally {
+            if (publicAdapter is EtagAwareSyncTransport) {
+              publicAdapter.close();
+            }
+          }
+        }
+      } else if (confirmedRemoteImageIds.isNotEmpty) {
+        final effectivePublicDomain = ImageHostService.resolveR2PublicDomain(
+          imgHostCfg.type == ImageHostTypes.cloudflareR2
+              ? imgHostCfg
+              : const ImageHostConfig(type: ImageHostTypes.cloudflareR2),
+          config,
+        );
+        if (effectivePublicDomain.isNotEmpty) {
+          final cacheBatch = <String, String>{};
+          for (final imageId in confirmedRemoteImageIds) {
+            final dot = imageId.indexOf('.');
+            final hashHex = dot > 0 ? imageId.substring(0, dot) : imageId;
+            if (hashHex.length != 64) continue;
+            final fullKey = buildS3FullKey(config, 'images/$imageId');
+            final directUrl = buildR2PublicObjectUrl(
+              publicDomain: effectivePublicDomain,
+              objectKey: fullKey,
+            );
+            final cacheKey = ImageHostService.buildR2CacheKey(
+              cloudSync: config,
+              publicDomain: effectivePublicDomain,
+              sha256Hex: hashHex,
+            );
+            cacheBatch[cacheKey] = directUrl;
+          }
+          if (cacheBatch.isNotEmpty) {
+            await db.putHostedImageUrlsBatch(cacheBatch);
+            cachedDirectUrls = cacheBatch.length;
+          }
+        }
+      }
+    }
+
+    if (updateLastSyncAt) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await db.saveSettings(
+        currentSettings.copyWith(cloudSync: config.copyWith(lastSyncAt: now)),
+      );
+    }
+
+    return CloudSyncSummary(
+      uploadedImages: 0,
+      downloadedImages: downloadedImages,
+      missingRemoteImages: missingRemoteImages,
+      cachedDirectUrls: cachedDirectUrls,
+      mergedTasks: remoteTasks.length,
+      mergedCollections: remoteCols.length,
+      mergedConversations: remoteConvs.length,
+      mergedAssetLibraries: remoteAssetBundle.libraries.length,
+      mergedAssetItems: remoteAssetBundle.localAssets.length,
+      mergedAssetPacks: remoteAssetBundle.packs.length,
+      settingsUpdated: settingsUpdated,
+    );
+  }
+
   /// 使用任意远端传输通道（S3 / WebDAV / 局域网直连）执行完整双向增量合并同步
   Future<CloudSyncSummary> syncWithTransport(
     SyncRemoteTransport adapter,

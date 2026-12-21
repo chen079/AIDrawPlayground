@@ -325,6 +325,69 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
     }
   }
 
+  Future<void> _forceOverwriteLocal() async {
+    final cfg = _buildDraft().copyWith(enabled: true);
+    if (!cfg.isConfigured) {
+      AppToast.info(context, '请先填写完整的云存储配置');
+      return;
+    }
+    final ok = await ConfirmDialog.show(
+      context,
+      title: '强制用云端覆盖本地？',
+      content: '此操作将用云端数据完全替换本机的全部画廊任务、收藏夹、Agent 对话、角色/风格资产库及套组，'
+          '并清除本机独有但云端不存在的数据（不会删除电脑关联文件夹中的原始文件，也不会修改云端数据）。\n\n确定继续吗？',
+      confirmLabel: '确认强制覆盖',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+
+    await _save(popAfter: false);
+    final cancel = CancelToken();
+    setState(() {
+      _syncing = true;
+      _syncCancel = cancel;
+      _progress = const CloudSyncProgress('准备从云端强制覆盖本地…');
+    });
+    try {
+      final summary = await ref
+          .read(cloudSyncServiceProvider)
+          .forceOverwriteFromCloud(
+            cfg,
+            cancelToken: cancel,
+            onProgress: (p) {
+              if (mounted) setState(() => _progress = p);
+            },
+          );
+      await _reloadAllProvidersAfterSync();
+      if (mounted) {
+        if (summary.missingRemoteImages > 0) {
+          AppToast.info(
+            context,
+            '已用云端覆盖本地：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 下载 ${summary.downloadedImages} 张（有 ${summary.missingRemoteImages} 张图片云端缺失）',
+          );
+        } else {
+          final cacheTip = summary.cachedDirectUrls > 0
+              ? ' · 已缓存 ${summary.cachedDirectUrls} 条直链'
+              : '';
+          AppToast.success(
+            context,
+            '已强制用云端覆盖本地：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 (${summary.mergedAssetItems} 图) · 下载 ${summary.downloadedImages} 张$cacheTip',
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(context, '强制覆盖失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _syncing = false;
+          _syncCancel = null;
+          _progress = null;
+        });
+      }
+    }
+  }
+
   Future<void> _cleanOrphans() async {
     final ok = await ConfirmDialog.show(
       context,
@@ -649,15 +712,22 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
 
       DropdownButtonFormField<CloudSyncProtocol>(
         initialValue: _protocol,
+        isExpanded: true,
         decoration: const InputDecoration(labelText: '存储协议'),
         items: const [
           DropdownMenuItem(
             value: CloudSyncProtocol.s3,
-            child: Text('S3 兼容存储 (R2 / S3 / OSS / COS / MinIO)'),
+            child: Text(
+              'S3 兼容存储 (R2 / S3 / OSS / COS / MinIO)',
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           DropdownMenuItem(
             value: CloudSyncProtocol.webdav,
-            child: Text('WebDAV (Alist / Nextcloud / 坚果云 / NAS)'),
+            child: Text(
+              'WebDAV (Alist / Nextcloud / 坚果云 / NAS)',
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ],
         onChanged: (v) {
@@ -792,21 +862,6 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
       Row(
         children: [
           Expanded(
-            child: OutlinedButton.icon(
-              onPressed: (_testing || _syncing) ? null : _testConnection,
-              icon: const Icon(Icons.wifi_tethering_rounded, size: 17),
-              label: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  _testing ? '测试中…' : '测试连接',
-                  maxLines: 1,
-                  softWrap: false,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
             child: FilledButton.icon(
               onPressed: (_testing || _syncing) ? null : _syncNow,
               icon: const Icon(Icons.sync_rounded, size: 17),
@@ -820,6 +875,23 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
               ),
             ),
           ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: theme.colorScheme.error,
+                side: BorderSide(
+                  color: theme.colorScheme.error.withValues(alpha: 0.55),
+                ),
+              ),
+              onPressed: (_testing || _syncing) ? null : _forceOverwriteLocal,
+              icon: const Icon(Icons.cloud_download_outlined, size: 17),
+              label: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('强制覆盖', maxLines: 1, softWrap: false),
+              ),
+            ),
+          ),
         ],
       ),
       const SizedBox(height: 10),
@@ -827,6 +899,26 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
         children: [
           Expanded(
             child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: (_testing || _syncing) ? null : _testConnection,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _testing ? '测试中…' : '测试连接',
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
               onPressed: (_testing || _syncing) ? null : _cleanOrphans,
               child: const FittedBox(
                 fit: BoxFit.scaleDown,
@@ -834,10 +926,11 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           Expanded(
             child: OutlinedButton(
               style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 foregroundColor: theme.colorScheme.error,
               ),
               onPressed: (_testing || _syncing) ? null : _clearRemote,
