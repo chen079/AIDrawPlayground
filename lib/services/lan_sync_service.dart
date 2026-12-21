@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -6,6 +7,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../models/cloud_sync_config.dart';
+import '../storage/image_store.dart';
 import 'cloud_sync_service.dart';
 
 class LanPeerInfo {
@@ -42,6 +44,10 @@ class LanPairingEndpoint {
 class LanSyncService {
   static const int defaultPort = 47921;
   static const String pairingScheme = 'aidraw-lan://';
+  static const int _maxManifestBytes = 64 * 1024 * 1024; // 64 MB
+  static const int _maxImageBytes = 100 * 1024 * 1024; // 100 MB
+  static const int _maxPinFailures = 5;
+  static const Duration _pinLockoutDuration = Duration(seconds: 60);
 
   final CloudSyncService cloudSyncService;
 
@@ -50,14 +56,57 @@ class LanSyncService {
   CloudSyncConfig _serverOptions = const CloudSyncConfig();
   Map<String, String> _lastSyncIdToSourceId = const {};
   Set<String> _lastAvailableImages = const {};
-  void Function(CloudSyncSummary summary)? _onHostSynced;
+  Future<void> Function(CloudSyncSummary summary)? _onHostSynced;
   void Function(String message)? _onHostLog;
+
+  final Map<String, ({int failures, DateTime? lockedUntil})> _pinAuthState = {};
+  final StreamController<CloudSyncSummary> _hostSyncController =
+      StreamController<CloudSyncSummary>.broadcast();
+  final StreamController<String> _hostLogController =
+      StreamController<String>.broadcast();
 
   LanSyncService({required this.cloudSyncService});
 
   bool get isServerRunning => _server != null;
   int? get listeningPort => _server?.port;
   String? get activePin => _pin;
+
+  /// 广播流：供 UI 页面安全订阅并在 dispose 时取消，避免把已销毁 Widget 回调注册到长生命周期服务上
+  Stream<CloudSyncSummary> get hostSyncStream => _hostSyncController.stream;
+  Stream<String> get hostLogStream => _hostLogController.stream;
+
+  void _emitHostLog(String message) {
+    _onHostLog?.call(message);
+    if (!_hostLogController.isClosed) {
+      _hostLogController.add(message);
+    }
+  }
+
+  static bool _constantTimeEquals(String a, String b) {
+    final ab = utf8.encode(a);
+    final bb = utf8.encode(b);
+    var diff = ab.length ^ bb.length;
+    final maxLen = ab.length > bb.length ? ab.length : bb.length;
+    for (var i = 0; i < maxLen; i++) {
+      final av = i < ab.length ? ab[i] : 0;
+      final bv = i < bb.length ? bb[i] : 0;
+      diff |= av ^ bv;
+    }
+    return diff == 0;
+  }
+
+  Future<Uint8List?> _readBodyBounded(HttpRequest req, int maxBytes) async {
+    final contentLength = req.contentLength;
+    if (contentLength > maxBytes) return null;
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in req) {
+      total += chunk.length;
+      if (total > maxBytes) return null;
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
 
   static String encodePairingCode({
     required String host,
@@ -134,13 +183,14 @@ class LanSyncService {
   Future<({int port, String pin, List<String> ips})> startServer({
     int preferredPort = defaultPort,
     required CloudSyncConfig syncOptions,
-    void Function(CloudSyncSummary summary)? onHostSynced,
+    Future<void> Function(CloudSyncSummary summary)? onHostSynced,
     void Function(String message)? onHostLog,
   }) async {
     await stopServer();
     _serverOptions = syncOptions;
     _onHostSynced = onHostSynced;
     _onHostLog = onHostLog;
+    _pinAuthState.clear();
 
     HttpServer server;
     try {
@@ -153,7 +203,7 @@ class LanSyncService {
 
     server.listen(_handleRequest);
     final ips = await listLocalLanIps();
-    _onHostLog?.call('局域网同步服务已启动，端口 ${server.port}');
+    _emitHostLog('局域网同步服务已启动，端口 ${server.port}');
     return (port: server.port, pin: _pin!, ips: ips);
   }
 
@@ -163,6 +213,7 @@ class LanSyncService {
     _pin = null;
     _lastSyncIdToSourceId = const {};
     _lastAvailableImages = const {};
+    _pinAuthState.clear();
     if (s != null) {
       try {
         await s.close(force: true);
@@ -170,16 +221,42 @@ class LanSyncService {
     }
   }
 
+  Future<void> dispose() async {
+    await stopServer();
+    await _hostSyncController.close();
+    await _hostLogController.close();
+  }
+
   Future<void> _handleRequest(HttpRequest req) async {
     try {
+      final clientIp = req.connectionInfo?.remoteAddress.address ?? 'unknown';
+      final now = DateTime.now();
+      final authState = _pinAuthState[clientIp];
+      if (authState?.lockedUntil != null && now.isBefore(authState!.lockedUntil!)) {
+        req.response.statusCode = HttpStatus.tooManyRequests;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'error': '配对码错误次数过多，请稍后再试'}));
+        await req.response.close();
+        return;
+      }
+
       final pinHeader = (req.headers.value('x-sync-pin') ?? '').trim();
-      if (_pin == null || pinHeader != _pin) {
+      if (_pin == null || !_constantTimeEquals(pinHeader, _pin!)) {
+        final nextFailures = (authState?.failures ?? 0) + 1;
+        final lockedUntil = nextFailures >= _maxPinFailures
+            ? now.add(_pinLockoutDuration)
+            : null;
+        _pinAuthState[clientIp] = (
+          failures: lockedUntil != null ? 0 : nextFailures,
+          lockedUntil: lockedUntil,
+        );
         req.response.statusCode = HttpStatus.unauthorized;
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({'error': '配对码错误或服务已重启'}));
         await req.response.close();
         return;
       }
+      _pinAuthState.remove(clientIp);
 
       final path = req.uri.path;
       final method = req.method.toUpperCase();
@@ -208,7 +285,7 @@ class LanSyncService {
       }
 
       if (method == 'GET' && path == '/manifest') {
-        _onHostLog?.call('对端正在拉取本机画廊与资产库索引…');
+        _emitHostLog('对端正在拉取本机画廊与资产库索引…');
         final snap = await cloudSyncService.exportLocalSyncSnapshot(
           includeSettings: _serverOptions.syncConfigs,
         );
@@ -238,7 +315,7 @@ class LanSyncService {
 
       if (path.startsWith('/images/')) {
         final rawId = Uri.decodeComponent(path.substring('/images/'.length));
-        if (rawId.isEmpty || rawId.contains('/') || rawId.contains('\\')) {
+        if (!ImageStore.isSafeStoreImageId(rawId)) {
           req.response.statusCode = HttpStatus.badRequest;
           await req.response.close();
           return;
@@ -271,11 +348,12 @@ class LanSyncService {
         }
 
         if (method == 'PUT') {
-          final builder = BytesBuilder(copy: false);
-          await for (final chunk in req) {
-            builder.add(chunk);
+          final bytes = await _readBodyBounded(req, _maxImageBytes);
+          if (bytes == null) {
+            req.response.statusCode = HttpStatus.requestEntityTooLarge;
+            await req.response.close();
+            return;
           }
-          final bytes = builder.takeBytes();
           await cloudSyncService.imageStore.saveRawWithId(rawId, bytes);
           _lastSyncIdToSourceId = {..._lastSyncIdToSourceId, rawId: rawId};
           _lastAvailableImages = {..._lastAvailableImages, rawId};
@@ -287,31 +365,44 @@ class LanSyncService {
       }
 
       if (method == 'PUT' && path == '/manifest') {
-        _onHostLog?.call('正在合并对端推送的增量数据到本机…');
-        final builder = BytesBuilder(copy: false);
-        await for (final chunk in req) {
-          builder.add(chunk);
+        _emitHostLog('正在合并对端推送的增量数据到本机…');
+        final rawBody = await _readBodyBounded(req, _maxManifestBytes);
+        if (rawBody == null) {
+          req.response.statusCode = HttpStatus.requestEntityTooLarge;
+          await req.response.close();
+          return;
         }
-        final decoded = jsonDecode(utf8.decode(builder.takeBytes()));
+        final decoded = jsonDecode(utf8.decode(rawBody));
         if (decoded is! Map) {
           req.response.statusCode = HttpStatus.badRequest;
           await req.response.close();
           return;
         }
+        // 不允许对端通过 header 突破本机主机策略（若主机选择 pinnedOnly，则强制维持 pinnedOnly）
         final modeHeader = (req.headers.value('x-sync-asset-mode') ?? '').trim();
-        final effectiveOptions = modeHeader.isNotEmpty
-            ? _serverOptions.copyWith(
-                assetSyncMode: AssetSyncMode.fromString(modeHeader),
-              )
-            : _serverOptions;
+        final clientMode = modeHeader.isNotEmpty
+            ? AssetSyncMode.fromString(modeHeader)
+            : _serverOptions.assetSyncMode;
+        final effectiveMode =
+            (_serverOptions.assetSyncMode == AssetSyncMode.pinnedOnly ||
+                    clientMode == AssetSyncMode.pinnedOnly)
+                ? AssetSyncMode.pinnedOnly
+                : AssetSyncMode.all;
+        final effectiveOptions =
+            _serverOptions.copyWith(assetSyncMode: effectiveMode);
         final summary = await cloudSyncService.applyIncomingMergedManifest(
           Map<String, dynamic>.from(decoded),
           options: effectiveOptions,
         );
-        _onHostLog?.call(
+        _emitHostLog(
           '双向同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库',
         );
-        _onHostSynced?.call(summary);
+        if (_onHostSynced != null) {
+          await _onHostSynced!(summary);
+        }
+        if (!_hostSyncController.isClosed) {
+          _hostSyncController.add(summary);
+        }
         req.response.statusCode = HttpStatus.ok;
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({'ok': true}));
@@ -322,9 +413,11 @@ class LanSyncService {
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
     } catch (e) {
+      _emitHostLog('局域网同步请求处理失败：$e');
       try {
         req.response.statusCode = HttpStatus.internalServerError;
-        req.response.write('$e');
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'error': '局域网同步服务内部错误'}));
         await req.response.close();
       } catch (_) {}
     }
@@ -337,21 +430,30 @@ class LanSyncService {
     required String pin,
   }) async {
     final dio = _clientDio(host: host, port: port, pin: pin);
-    final resp = await dio.get<Map<String, dynamic>>('/ping');
-    if (resp.statusCode == 401) {
-      throw Exception('配对码错误，请核对另一台设备上的 6 位配对码');
+    try {
+      final resp = await dio.get<Map<String, dynamic>>('/ping');
+      if (resp.statusCode == 401) {
+        throw Exception('配对码错误，请核对另一台设备上的 6 位配对码');
+      }
+      if (resp.statusCode == 429) {
+        throw Exception('配对码尝试次数过多，请等待 1 分钟后再试');
+      }
+      if ((resp.statusCode ?? 0) < 200 ||
+          (resp.statusCode ?? 0) >= 300 ||
+          resp.data == null) {
+        throw Exception('无法连接局域网设备 (HTTP ${resp.statusCode})');
+      }
+      final d = resp.data!;
+      return LanPeerInfo(
+        hostName: '${d['hostName'] ?? host}',
+        platform: '${d['platform'] ?? 'unknown'}',
+        taskCount: (d['taskCount'] as num?)?.toInt() ?? 0,
+        libraryCount: (d['libraryCount'] as num?)?.toInt() ?? 0,
+        assetCount: (d['assetCount'] as num?)?.toInt() ?? 0,
+      );
+    } finally {
+      dio.close();
     }
-    if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300 || resp.data == null) {
-      throw Exception('无法连接局域网设备 (HTTP ${resp.statusCode})');
-    }
-    final d = resp.data!;
-    return LanPeerInfo(
-      hostName: '${d['hostName'] ?? host}',
-      platform: '${d['platform'] ?? 'unknown'}',
-      taskCount: (d['taskCount'] as num?)?.toInt() ?? 0,
-      libraryCount: (d['libraryCount'] as num?)?.toInt() ?? 0,
-      assetCount: (d['assetCount'] as num?)?.toInt() ?? 0,
-    );
   }
 
   /// 客户端发起局域网双向增量同步（复用与云同步完全一致的合并引擎，同步后双端数据完全一致）
@@ -372,14 +474,18 @@ class LanSyncService {
       pin: pin,
       extraHeaders: {'x-sync-asset-mode': config.assetSyncMode.name},
     );
-    final transport = _LanRemoteTransport(dio: dio);
-    return cloudSyncService.syncWithTransport(
-      transport,
-      config.copyWith(concurrency: config.concurrency < 6 ? 6 : config.concurrency),
-      onProgress: onProgress,
-      cancelToken: cancelToken,
-      updateLastSyncAt: false,
-    );
+    try {
+      final transport = _LanRemoteTransport(dio: dio);
+      return await cloudSyncService.syncWithTransport(
+        transport,
+        config.copyWith(concurrency: config.concurrency < 6 ? 6 : config.concurrency),
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+        updateLastSyncAt: false,
+      );
+    } finally {
+      dio.close();
+    }
   }
 
   Dio _clientDio({

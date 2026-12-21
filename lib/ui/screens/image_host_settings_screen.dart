@@ -27,6 +27,8 @@ class _ImageHostSettingsScreenState
   late String _type;
   late bool _preferUrl;
   late TextEditingController _baseUrlCtrl;
+  late TextEditingController _r2BucketCtrl;
+  late TextEditingController _r2PrefixCtrl;
   late TextEditingController _tokenCtrl;
   late TextEditingController _strategyCtrl;
   late TextEditingController _fileFieldCtrl;
@@ -49,10 +51,14 @@ class _ImageHostSettingsScreenState
     _type = cfg.type;
     _preferUrl = cfg.preferUrlOverBase64;
     final initialBaseUrl =
-        (cfg.type == ImageHostTypes.cloudflareR2 && cfg.baseUrl.trim().isEmpty)
+        (cfg.type == ImageHostTypes.cloudflareR2 &&
+                cfg.baseUrl.trim().isEmpty &&
+                !cfg.hasDedicatedR2Bucket(settings.cloudSync))
             ? settings.cloudSync.s3PublicUrl
             : cfg.baseUrl;
     _baseUrlCtrl = TextEditingController(text: initialBaseUrl);
+    _r2BucketCtrl = TextEditingController(text: cfg.r2Bucket);
+    _r2PrefixCtrl = TextEditingController(text: cfg.r2Prefix);
     _tokenCtrl = TextEditingController(text: cfg.token);
     _strategyCtrl = TextEditingController(text: cfg.strategyId);
     _fileFieldCtrl = TextEditingController(text: cfg.customFileField);
@@ -88,6 +94,8 @@ class _ImageHostSettingsScreenState
   @override
   void dispose() {
     _baseUrlCtrl.dispose();
+    _r2BucketCtrl.dispose();
+    _r2PrefixCtrl.dispose();
     _tokenCtrl.dispose();
     _strategyCtrl.dispose();
     _fileFieldCtrl.dispose();
@@ -102,6 +110,8 @@ class _ImageHostSettingsScreenState
       enabled: _enabled,
       type: _type,
       baseUrl: _baseUrlCtrl.text.trim(),
+      r2Bucket: _r2BucketCtrl.text.trim(),
+      r2Prefix: _r2PrefixCtrl.text.trim(),
       token: _tokenCtrl.text.trim(),
       strategyId: _strategyCtrl.text.trim(),
       customFileField: _fileFieldCtrl.text.trim().isEmpty
@@ -122,6 +132,8 @@ class _ImageHostSettingsScreenState
     return draft.enabled != saved.enabled ||
         draft.type != saved.type ||
         draft.baseUrl != saved.baseUrl ||
+        draft.r2Bucket != saved.r2Bucket ||
+        draft.r2Prefix != saved.r2Prefix ||
         draft.token != saved.token ||
         draft.strategyId != saved.strategyId ||
         draft.customFileField != saved.customFileField ||
@@ -148,9 +160,11 @@ class _ImageHostSettingsScreenState
   Future<void> _save() async {
     final cfg = _buildConfig();
     final current = ref.read(settingsProvider);
-    // 若使用 Cloudflare R2 并填写了自定义域名，同步写入 cloudSync.s3PublicUrl，
-    // 这样下次云同步时也能自动把所有 R2 同步图直链保存到本地缓存
+    // 若使用独立图床 Bucket，绝不向私有同步桶写入 s3PublicUrl，确保同步桶保持完全私有；
+    // 仅在旧同桶模式下同步写入 cloudSync.s3PublicUrl 以保持向后兼容。
+    final isDedicated = cfg.hasDedicatedR2Bucket(current.cloudSync);
     final nextCloudSync = (cfg.type == ImageHostTypes.cloudflareR2 &&
+            !isDedicated &&
             cfg.baseUrl.trim().isNotEmpty &&
             current.cloudSync.s3PublicUrl.trim() != cfg.baseUrl.trim())
         ? current.cloudSync.copyWith(s3PublicUrl: cfg.baseUrl.trim())
@@ -231,73 +245,122 @@ class _ImageHostSettingsScreenState
 
   Widget _buildR2LinkedCard(ThemeData theme, CloudSyncConfig cloudSync) {
     final hasR2 = cloudSync.hasS3Credentials;
-    final refPrefix = CloudSyncService.buildS3FullKey(cloudSync, 'reference/');
-    final libPrefix = CloudSyncService.buildS3FullKey(cloudSync, 'images/');
+    final draft = _buildConfig();
+    final isDedicated = draft.hasDedicatedR2Bucket(cloudSync);
+    final targetCfg = ImageHostService.resolveR2TargetConfig(draft, cloudSync);
+    final refPrefix = CloudSyncService.buildS3FullKey(targetCfg, 'reference/');
+    final libPrefix = CloudSyncService.buildS3FullKey(targetCfg, 'images/');
 
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: hasR2
-              ? theme.colorScheme.primary.withValues(alpha: 0.35)
-              : theme.colorScheme.error.withValues(alpha: 0.45),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: hasR2
+                  ? theme.colorScheme.primary.withValues(alpha: 0.35)
+                  : theme.colorScheme.error.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                hasR2 ? Icons.cloud_done_outlined : Icons.warning_amber_rounded,
-                size: 18,
-                color: hasR2 ? theme.colorScheme.primary : theme.colorScheme.error,
+              Row(
+                children: [
+                  Icon(
+                    hasR2 ? Icons.cloud_done_outlined : Icons.warning_amber_rounded,
+                    size: 18,
+                    color: hasR2 ? theme.colorScheme.primary : theme.colorScheme.error,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      hasR2
+                          ? (isDedicated
+                              ? '已安全隔离：复用 R2 密钥，图床使用独立公开 Bucket'
+                              : '已自动复用多端同步中的 Cloudflare R2 凭据')
+                          : '尚未在多端同步中配置 Cloudflare R2 凭据',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const CloudSyncScreen()),
+                    ),
+                    child: Text(
+                      hasR2 ? '查看同步配置' : '去配置 R2',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  hasR2
-                      ? '已自动复用多端同步中的 Cloudflare R2 配置'
-                      : '尚未在多端同步中配置 Cloudflare R2 凭据',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              if (hasR2) ...[
+                const SizedBox(height: 6),
+                Text(
+                  isDedicated
+                      ? '图床公开 Bucket：${targetCfg.s3Bucket}（私有同步桶：${cloudSync.s3Bucket}，完全隔离）'
+                      : '当前 Bucket：${targetCfg.s3Bucket} · 区域：${targetCfg.s3Region}',
+                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
                 ),
-              ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                const SizedBox(height: 2),
+                Text(
+                  isDedicated
+                      ? '参考图目录：$refPrefix（按 SHA-256 去重上传，与私有同步数据彻底隔离）'
+                      : '参考图目录：$refPrefix（按 SHA-256 去重上传）\n'
+                        '风格库直链复用：若图片已同步至 $libPrefix 则直接引用，不重复上传',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: 11.5,
+                    color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.45,
+                  ),
                 ),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const CloudSyncScreen()),
-                ),
-                child: Text(
-                  hasR2 ? '查看同步配置' : '去配置 R2',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
+              ],
             ],
           ),
-          if (hasR2) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Bucket：${cloudSync.s3Bucket} · 区域：${cloudSync.s3Region}',
-              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              '参考图目录：$refPrefix（按 SHA-256 去重上传）\n'
-              '风格库直链复用：若图片已同步至 $libPrefix 则直接引用，不重复上传',
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 11.5,
-                color: theme.colorScheme.onSurfaceVariant,
-                height: 1.45,
+        ),
+        if (hasR2 && !isDedicated) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.errorContainer.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: theme.colorScheme.error.withValues(alpha: 0.45),
               ),
             ),
-          ],
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.security_rounded,
+                  size: 18,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '安全提醒：当前图床与多端同步共用 Bucket「${cloudSync.s3Bucket}」。'
+                    '如果为同步桶开启公开访问，可能导致 manifest.json 与历史配置暴露。'
+                    '强烈建议在下方填写一个单独新建的公开 R2 Bucket 专供图床使用，保持同步桶完全私有！',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: theme.colorScheme.onErrorContainer,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
-      ),
+      ],
     );
   }
 
@@ -412,11 +475,40 @@ class _ImageHostSettingsScreenState
                 if (isR2) ...[
                   _buildR2LinkedCard(theme, cloudSync),
                   const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 6,
+                        child: TextField(
+                          controller: _r2BucketCtrl,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: '图床独立公开 Bucket（强烈推荐）',
+                            hintText: '如 aidraw-public-images',
+                            helperText: '与同步桶隔离，只放公开参考图',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 4,
+                        child: TextField(
+                          controller: _r2PrefixCtrl,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: '图床目录前缀（可选）',
+                            hintText: '留空放根目录',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: _baseUrlCtrl,
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
-                      labelText: 'R2 自定义公网域名（推荐，如自定义域或 r2.dev）',
+                      labelText: '图床 R2 自定义公网域名（推荐，绑定到上方图床桶）',
                       hintText: _urlHint(),
                       helperText: _baseUrlCtrl.text.trim().isNotEmpty
                           ? '参考图直链预览：$previewEndpoint'

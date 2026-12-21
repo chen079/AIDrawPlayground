@@ -125,6 +125,10 @@ class ImageHostConfig {
   final String type;
   final String baseUrl;
   final String token;
+  /// Cloudflare R2 独立公开图床 Bucket 名称（与私有同步 Bucket 隔离，防止暴露 manifest.json 与 API 密钥）
+  final String r2Bucket;
+  /// Cloudflare R2 图床目录前缀（可选，独立桶默认可留空）
+  final String r2Prefix;
   /// Lsky Pro 可选储存策略 ID
   final String strategyId;
   /// 自定义图床文件字段名（如 file / image / source）
@@ -143,6 +147,8 @@ class ImageHostConfig {
     this.type = ImageHostTypes.lskyPro,
     this.baseUrl = '',
     this.token = '',
+    this.r2Bucket = '',
+    this.r2Prefix = '',
     this.strategyId = '',
     this.customFileField = 'file',
     this.customAuthHeader = 'Authorization',
@@ -150,6 +156,14 @@ class ImageHostConfig {
     this.customResponseUrlPath = 'data.url',
     this.preferUrlOverBase64 = true,
   });
+
+  /// 是否已为 Cloudflare R2 图床配置独立公开 Bucket（与云同步私有 Bucket 隔离）
+  bool hasDedicatedR2Bucket(CloudSyncConfig? cloudSync) {
+    final b = r2Bucket.trim();
+    if (b.isEmpty) return false;
+    if (cloudSync == null) return true;
+    return b != cloudSync.s3Bucket.trim();
+  }
 
   bool get isConfigured {
     if (!enabled) return false;
@@ -162,11 +176,17 @@ class ImageHostConfig {
     return baseUrl.trim().isNotEmpty;
   }
 
-  /// 结合多端同步配置校验图床是否可用（Cloudflare R2 自动复用同步中的 S3/R2 凭据）
+  /// 结合多端同步配置校验图床是否可用（Cloudflare R2 自动复用同步中的 S3/R2 凭据，支持独立公开图床 Bucket）
   bool isConfiguredFor(CloudSyncConfig cloudSync) {
     if (!enabled) return false;
     if (type == ImageHostTypes.cloudflareR2) {
-      return cloudSync.hasS3Credentials;
+      final hasAuth = cloudSync.protocol == CloudSyncProtocol.s3 &&
+          cloudSync.s3Endpoint.trim().isNotEmpty &&
+          cloudSync.s3AccessKeyId.trim().isNotEmpty &&
+          cloudSync.s3SecretAccessKey.trim().isNotEmpty;
+      final hasBucket =
+          r2Bucket.trim().isNotEmpty || cloudSync.s3Bucket.trim().isNotEmpty;
+      return hasAuth && hasBucket;
     }
     return isConfigured;
   }
@@ -176,6 +196,8 @@ class ImageHostConfig {
     String? type,
     String? baseUrl,
     String? token,
+    String? r2Bucket,
+    String? r2Prefix,
     String? strategyId,
     String? customFileField,
     String? customAuthHeader,
@@ -188,6 +210,8 @@ class ImageHostConfig {
       type: type ?? this.type,
       baseUrl: baseUrl ?? this.baseUrl,
       token: token ?? this.token,
+      r2Bucket: r2Bucket ?? this.r2Bucket,
+      r2Prefix: r2Prefix ?? this.r2Prefix,
       strategyId: strategyId ?? this.strategyId,
       customFileField: customFileField ?? this.customFileField,
       customAuthHeader: customAuthHeader ?? this.customAuthHeader,
@@ -204,6 +228,8 @@ class ImageHostConfig {
       type: json['type'] as String? ?? ImageHostTypes.lskyPro,
       baseUrl: json['baseUrl'] as String? ?? '',
       token: json['token'] as String? ?? '',
+      r2Bucket: json['r2Bucket'] as String? ?? '',
+      r2Prefix: json['r2Prefix'] as String? ?? '',
       strategyId: json['strategyId'] as String? ?? '',
       customFileField: json['customFileField'] as String? ?? 'file',
       customAuthHeader: json['customAuthHeader'] as String? ?? 'Authorization',
@@ -218,6 +244,8 @@ class ImageHostConfig {
         'type': type,
         'baseUrl': baseUrl,
         'token': token,
+        if (r2Bucket.trim().isNotEmpty) 'r2Bucket': r2Bucket.trim(),
+        if (r2Prefix.trim().isNotEmpty) 'r2Prefix': r2Prefix.trim(),
         'strategyId': strategyId,
         'customFileField': customFileField,
         'customAuthHeader': customAuthHeader,

@@ -359,7 +359,8 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.text('Cloudflare R2（复用同步配置）'), findsOneWidget);
-      expect(find.textContaining('已自动复用多端同步中的 Cloudflare R2 配置'), findsOneWidget);
+      expect(find.textContaining('已自动复用多端同步中的 Cloudflare R2'), findsOneWidget);
+      expect(find.textContaining('图床独立公开 Bucket'), findsOneWidget);
       expect(find.textContaining('R2 自定义公网域名'), findsOneWidget);
       // R2 模式下无需填写传统图床 Token
       expect(find.text('Token / API Key'), findsNothing);

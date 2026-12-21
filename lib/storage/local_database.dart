@@ -15,14 +15,21 @@ class LocalDatabase {
   static const String _hostedUrlPrefix = 'img_host_url:';
 
   Database? _db;
+  Future<Database>? _opening;
   final String? customPath;
 
   LocalDatabase({this.customPath});
 
   Future<Database> get database async {
     if (_db != null) return _db!;
-    _db = await _open();
-    return _db!;
+    _opening ??= _open().then((db) {
+      _db = db;
+      return db;
+    }).catchError((Object e, StackTrace st) {
+      _opening = null;
+      Error.throwWithStackTrace(e, st);
+    });
+    return _opening!;
   }
 
   Future<Database> _open() async {
@@ -37,6 +44,14 @@ class LocalDatabase {
     return openDatabase(
       dbPath,
       version: _dbVersion,
+      onConfigure: (db) async {
+        try {
+          await db.rawQuery('PRAGMA busy_timeout = 5000');
+        } catch (_) {}
+        try {
+          await db.rawQuery('PRAGMA journal_mode = WAL');
+        } catch (_) {}
+      },
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE kv_store (
@@ -85,9 +100,11 @@ class LocalDatabase {
 
   Future<void> clearTasksAndConversations() async {
     final db = await database;
-    await db.delete('tasks');
-    await db.delete('favorite_collections');
-    await db.delete('agent_conversations');
+    await db.transaction((txn) async {
+      await txn.delete('tasks');
+      await txn.delete('favorite_collections');
+      await txn.delete('agent_conversations');
+    });
   }
 
   Future<void> resetSettingsToDefaults() async {
@@ -95,6 +112,13 @@ class LocalDatabase {
   }
 
   Future<void> close() async {
+    final pending = _opening;
+    _opening = null;
+    if (_db == null && pending != null) {
+      try {
+        _db = await pending;
+      } catch (_) {}
+    }
     await _db?.close();
     _db = null;
   }

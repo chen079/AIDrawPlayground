@@ -244,14 +244,14 @@ void main() {
         await storeB.saveRawWithId(a1.imageId, _makePng(1));
         expect((await storeB.listImageIds()).contains(a1.imageId), isTrue);
 
-        // 校验切换参考图勾选状态会推进 lastUsedAt，防止跨端合并被旧状态覆盖
+        // 校验切换参考图勾选状态会推进独立 updatedAt（而非仅靠 lastUsedAt），防止跨端合并被旧状态覆盖
         await containerA.read(referenceAssetsProvider.notifier).load();
-        final beforeTs = containerA.read(referenceAssetsProvider).assetById(a2.id)!.lastUsedAt;
+        final beforeTs = containerA.read(referenceAssetsProvider).assetById(a2.id)!.updatedAt;
         await Future<void>.delayed(const Duration(milliseconds: 5));
         await containerA
             .read(referenceAssetsProvider.notifier)
             .toggleSelectedAsReference(a2.id);
-        final afterTs = containerA.read(referenceAssetsProvider).assetById(a2.id)!.lastUsedAt;
+        final afterTs = containerA.read(referenceAssetsProvider).assetById(a2.id)!.updatedAt;
         expect(afterTs, greaterThan(beforeTs));
       } finally {
         containerA.dispose();

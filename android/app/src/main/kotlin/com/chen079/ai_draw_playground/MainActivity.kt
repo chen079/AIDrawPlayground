@@ -455,15 +455,51 @@ class MainActivity : FlutterActivity() {
         return Pair(albumName, displayName)
     }
 
+    private fun isValidImageMagic(header: ByteArray, length: Int): Boolean {
+        if (length < 4) return false
+        // PNG: 89 50 4E 47
+        if (header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+            header[2] == 0x4E.toByte() && header[3] == 0x47.toByte()
+        ) return true
+        // JPEG: FF D8 FF
+        if (header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() &&
+            header[2] == 0xFF.toByte()
+        ) return true
+        // GIF: GIF8
+        if (header[0] == 'G'.code.toByte() && header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() && header[3] == '8'.code.toByte()
+        ) return true
+        // BMP: BM
+        if (header[0] == 'B'.code.toByte() && header[1] == 'M'.code.toByte()) return true
+        // WEBP: RIFF....WEBP
+        if (length >= 12 &&
+            header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+            header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
+            header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
+        ) return true
+        // HEIC / AVIF: ....ftyp
+        if (length >= 12 &&
+            header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() &&
+            header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte()
+        ) return true
+        return false
+    }
+
     private fun copyUrisToCache(uris: List<Uri>): List<Map<String, String>> {
         val dir = File(cacheDir, "shared_imports").apply {
             if (!exists()) mkdirs()
         }
         val outItems = mutableListOf<Map<String, String>>()
         val ts = System.currentTimeMillis()
+        val maxImageBytes = 50L * 1024L * 1024L // 50 MB 上限
 
         uris.forEachIndexed { idx, uri ->
             try {
+                // 安全防护：仅允许 content:// URI，拒绝恶意应用传入 file:// 窥探应用私有目录文件
+                if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) {
+                    return@forEachIndexed
+                }
                 val mime = contentResolver.getType(uri)
                 if (mime != null && !mime.startsWith("image/")) return@forEachIndexed
                 val ext = MimeTypeMap.getSingleton()
@@ -472,10 +508,34 @@ class MainActivity : FlutterActivity() {
                     ?: "png"
                 val (albumName, displayName) = resolveUriMeta(uri, idx)
                 val dest = File(dir, "share_${ts}_$idx.$ext")
+                val header = ByteArray(16)
+                var headerRead = 0
+                var totalBytes = 0L
+                var exceededLimit = false
+
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { output ->
-                        input.copyTo(output)
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n <= 0) break
+                            if (headerRead < header.size) {
+                                val copyLen = minOf(n, header.size - headerRead)
+                                System.arraycopy(buffer, 0, header, headerRead, copyLen)
+                                headerRead += copyLen
+                            }
+                            totalBytes += n
+                            if (totalBytes > maxImageBytes) {
+                                exceededLimit = true
+                                break
+                            }
+                            output.write(buffer, 0, n)
+                        }
                     }
+                }
+                if (exceededLimit || totalBytes <= 0L || !isValidImageMagic(header, headerRead)) {
+                    dest.delete()
+                    return@forEachIndexed
                 }
                 if (dest.exists() && dest.length() > 0L) {
                     outItems.add(

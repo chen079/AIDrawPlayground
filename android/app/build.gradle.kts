@@ -45,6 +45,13 @@ android {
 
     buildTypes {
         release {
+            val requireReleaseSigning =
+                System.getenv("REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
+            if (requireReleaseSigning && !keystorePropertiesFile.exists()) {
+                throw GradleException(
+                    "Release signing is required (REQUIRE_RELEASE_SIGNING=true), but android/key.properties was not found."
+                )
+            }
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {

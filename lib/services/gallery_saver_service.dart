@@ -86,21 +86,32 @@ class GallerySaverService {
     return targetPath;
   }
 
+  /// 校验是否为安全的本地路径（拒绝 UNC 远程共享路径、控制字符与空路径）
+  static bool isSafeLocalPath(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.startsWith(r'\\') || trimmed.startsWith('//')) return false;
+    if (RegExp(r'[\x00-\x1F]').hasMatch(trimmed)) return false;
+    return true;
+  }
+
   /// 在系统文件管理器中定位并选中指定文件（桌面端）
   static Future<bool> revealInFileManager(String filePath) async {
-    if (!isDesktop) return false;
+    if (!isDesktop || !isSafeLocalPath(filePath)) return false;
     try {
+      final normalized = p.normalize(filePath.trim());
+      if (!await File(normalized).exists()) return false;
       if (Platform.isWindows) {
-        final winPath = filePath.replaceAll('/', '\\');
+        final winPath = normalized.replaceAll('/', '\\');
         await Process.start('explorer.exe', ['/select,$winPath']);
         return true;
       }
       if (Platform.isMacOS) {
-        await Process.start('open', ['-R', filePath]);
+        await Process.start('open', ['-R', normalized]);
         return true;
       }
       if (Platform.isLinux) {
-        await Process.start('xdg-open', [p.dirname(filePath)]);
+        await Process.start('xdg-open', [p.dirname(normalized)]);
         return true;
       }
     } catch (_) {
@@ -143,19 +154,21 @@ class GallerySaverService {
 
   /// 在系统文件管理器中打开指定目录（桌面端）
   static Future<bool> openDirectory(String dirPath) async {
-    if (!isDesktop) return false;
+    if (!isDesktop || !isSafeLocalPath(dirPath)) return false;
     try {
+      final normalized = p.normalize(dirPath.trim());
+      if (!await Directory(normalized).exists()) return false;
       if (Platform.isWindows) {
-        final winPath = dirPath.replaceAll('/', '\\');
+        final winPath = normalized.replaceAll('/', '\\');
         await Process.start('explorer.exe', [winPath]);
         return true;
       }
       if (Platform.isMacOS) {
-        await Process.start('open', [dirPath]);
+        await Process.start('open', [normalized]);
         return true;
       }
       if (Platform.isLinux) {
-        await Process.start('xdg-open', [dirPath]);
+        await Process.start('xdg-open', [normalized]);
         return true;
       }
     } catch (_) {

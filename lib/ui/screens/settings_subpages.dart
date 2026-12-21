@@ -929,17 +929,26 @@ class _DataManagementScreenState extends ConsumerState<DataManagementScreen> {
             includeConfig: scope.config,
             includeTasks: scope.tasks,
           );
-      final savedPath = await GallerySaverService.exportFile(
-        zip,
-        shareText: 'AI Draw Playground 本地备份',
-      );
-      if (mounted && GallerySaverService.isDesktop && savedPath != null) {
-        AppToast.success(
-          context,
-          '本地备份已导出',
-          actionLabel: '打开文件夹',
-          onAction: () => GallerySaverService.revealInFileManager(savedPath),
+      try {
+        final savedPath = await GallerySaverService.exportFile(
+          zip,
+          shareText: 'AI Draw Playground 本地备份',
         );
+        if (mounted && GallerySaverService.isDesktop && savedPath != null) {
+          AppToast.success(
+            context,
+            '本地备份已导出',
+            actionLabel: '打开文件夹',
+            onAction: () => GallerySaverService.revealInFileManager(savedPath),
+          );
+        }
+      } finally {
+        // 桌面端已通过另存为复制字节，立即清理临时 ZIP 防止占空间与残留
+        if (GallerySaverService.isDesktop) {
+          try {
+            if (await zip.exists()) await zip.delete();
+          } catch (_) {}
+        }
       }
     } catch (e) {
       if (mounted) AppToast.error(context, '导出失败：$e');

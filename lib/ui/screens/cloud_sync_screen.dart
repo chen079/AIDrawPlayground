@@ -10,6 +10,7 @@ import '../../models/cloud_sync_config.dart';
 import '../../services/cloud_sync_service.dart';
 import '../../services/lan_sync_service.dart';
 import '../../state/agent_controller.dart';
+import '../../state/lan_sync_host_provider.dart';
 import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
 import '../../state/tasks_controller.dart';
@@ -62,6 +63,8 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
   bool _lanSyncing = false;
   CloudSyncProgress? _lanProgress;
   CancelToken? _lanCancel;
+  StreamSubscription<CloudSyncSummary>? _lanHostSyncSub;
+  StreamSubscription<String>? _lanHostLogSub;
 
   bool _obscureSecret = true;
   bool _testing = false;
@@ -101,6 +104,18 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
     _lanPinCtrl = TextEditingController();
 
     _loadLocalIps();
+    final lan = ref.read(lanSyncServiceProvider);
+    _lanHostLogSub = lan.hostLogStream.listen((msg) {
+      if (mounted) setState(() => _hostLog = msg);
+    });
+    _lanHostSyncSub = lan.hostSyncStream.listen((summary) {
+      if (mounted) {
+        AppToast.success(
+          context,
+          '收到局域网同步：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库',
+        );
+      }
+    });
   }
 
   Future<void> _loadLocalIps() async {
@@ -110,6 +125,8 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
 
   @override
   void dispose() {
+    _lanHostSyncSub?.cancel();
+    _lanHostLogSub?.cancel();
     _syncCancel?.cancel();
     _lanCancel?.cancel();
     _s3EndpointCtrl.dispose();
@@ -357,20 +374,11 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
 
     setState(() => _startingLanServer = true);
     try {
+      // 使用根级生命周期的刷新回调，确保离开本页后局域网后台同步仍能安全刷新全部内存状态而不会抛 StateError
+      final rootRefresh = ref.read(syncProvidersRefreshProvider);
       final res = await lan.startServer(
         syncOptions: _buildDraft(),
-        onHostSynced: (summary) async {
-          await _reloadAllProvidersAfterSync();
-          if (mounted) {
-            AppToast.success(
-              context,
-              '收到局域网同步：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库',
-            );
-          }
-        },
-        onHostLog: (msg) {
-          if (mounted) setState(() => _hostLog = msg);
-        },
+        onHostSynced: (_) => rootRefresh(),
       );
       if (mounted) {
         setState(() => _localIps = res.ips);
@@ -722,9 +730,9 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
         TextField(
           controller: _s3PublicUrlCtrl,
           decoration: const InputDecoration(
-            labelText: 'R2 / S3 自定义公网域名（可选）',
-            hintText: 'https://img.example.com 或 https://pub-xxx.r2.dev',
-            helperText: '填写后，同步完成会自动保存全部图片直链到本地缓存，供图床与风格库免重复上传复用',
+            labelText: '同步桶公网域名（不建议填写，请保持同步桶私有）',
+            hintText: '留空最安全；图床请到「图床直链配置」单独指定公开 Bucket',
+            helperText: '为防止 manifest.json 与历史配置暴露，建议同步桶保持私有，并在图床设置中配置独立公开 Bucket',
             helperMaxLines: 2,
           ),
         ),

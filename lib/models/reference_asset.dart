@@ -219,7 +219,11 @@ class ReferenceAssetItem {
   final bool isGeneratedOutput;
   /// 图片内容 SHA-256，用于同库重复导入去重
   final String? contentHash;
+  /// 桌面直连本地文件的大小与修改时间指纹（`<size>:<mtimeMs>`），用于检测原文件被编辑后重新计算哈希
+  final String? sourceFileStamp;
   final int createdAt;
+  /// 元数据编辑时间戳（用于跨端 LWW 合并；仅引用查看刷新 lastUsedAt 时不更新此字段，防止误复活已删条目）
+  final int updatedAt;
   final int lastUsedAt;
 
   const ReferenceAssetItem({
@@ -234,9 +238,11 @@ class ReferenceAssetItem {
     this.selectedAsReference = false,
     this.isGeneratedOutput = false,
     this.contentHash,
+    this.sourceFileStamp,
     required this.createdAt,
+    int? updatedAt,
     required this.lastUsedAt,
-  });
+  }) : updatedAt = updatedAt ?? createdAt;
 
   ReferenceAssetItem copyWith({
     String? libraryId,
@@ -248,6 +254,8 @@ class ReferenceAssetItem {
     bool? selectedAsReference,
     bool? isGeneratedOutput,
     String? contentHash,
+    String? sourceFileStamp,
+    int? updatedAt,
     int? lastUsedAt,
   }) {
     return ReferenceAssetItem(
@@ -262,13 +270,18 @@ class ReferenceAssetItem {
       selectedAsReference: selectedAsReference ?? this.selectedAsReference,
       isGeneratedOutput: isGeneratedOutput ?? this.isGeneratedOutput,
       contentHash: contentHash ?? this.contentHash,
+      sourceFileStamp: sourceFileStamp ?? this.sourceFileStamp,
       createdAt: createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
       lastUsedAt: lastUsedAt ?? this.lastUsedAt,
     );
   }
 
   factory ReferenceAssetItem.fromJson(Map<String, dynamic> json) {
     final now = DateTime.now().millisecondsSinceEpoch;
+    final created = (json['createdAt'] as num?)?.toInt() ?? now;
+    final lastUsed = (json['lastUsedAt'] as num?)?.toInt() ?? created;
+    final parsedUpdated = (json['updatedAt'] as num?)?.toInt();
     return ReferenceAssetItem(
       id: json['id'] as String? ?? '',
       libraryId: json['libraryId'] as String? ?? 'default',
@@ -281,8 +294,10 @@ class ReferenceAssetItem {
       selectedAsReference: json['selectedAsReference'] as bool? ?? false,
       isGeneratedOutput: json['isGeneratedOutput'] as bool? ?? false,
       contentHash: json['contentHash'] as String?,
-      createdAt: (json['createdAt'] as num?)?.toInt() ?? now,
-      lastUsedAt: (json['lastUsedAt'] as num?)?.toInt() ?? now,
+      sourceFileStamp: json['sourceFileStamp'] as String?,
+      createdAt: created,
+      updatedAt: parsedUpdated ?? (lastUsed > created ? lastUsed : created),
+      lastUsedAt: lastUsed,
     );
   }
 
@@ -299,7 +314,10 @@ class ReferenceAssetItem {
         if (isGeneratedOutput) 'isGeneratedOutput': true,
         if (contentHash != null && contentHash!.isNotEmpty)
           'contentHash': contentHash,
+        if (sourceFileStamp != null && sourceFileStamp!.isNotEmpty)
+          'sourceFileStamp': sourceFileStamp,
         'createdAt': createdAt,
+        'updatedAt': updatedAt,
         'lastUsedAt': lastUsedAt,
       };
 }
@@ -312,6 +330,7 @@ class ReferenceAssetPack {
   final List<String> assetIds;
   final String? defaultPromptSuffix;
   final int createdAt;
+  final int updatedAt;
 
   const ReferenceAssetPack({
     required this.id,
@@ -320,7 +339,8 @@ class ReferenceAssetPack {
     required this.assetIds,
     this.defaultPromptSuffix,
     required this.createdAt,
-  });
+    int? updatedAt,
+  }) : updatedAt = updatedAt ?? createdAt;
 
   ReferenceAssetPack copyWith({
     String? name,
@@ -328,6 +348,7 @@ class ReferenceAssetPack {
     List<String>? assetIds,
     String? defaultPromptSuffix,
     bool clearPromptSuffix = false,
+    int? updatedAt,
   }) {
     return ReferenceAssetPack(
       id: id,
@@ -338,18 +359,21 @@ class ReferenceAssetPack {
           ? null
           : (defaultPromptSuffix ?? this.defaultPromptSuffix),
       createdAt: createdAt,
+      updatedAt: updatedAt ?? DateTime.now().millisecondsSinceEpoch,
     );
   }
 
   factory ReferenceAssetPack.fromJson(Map<String, dynamic> json) {
+    final created = (json['createdAt'] as num?)?.toInt() ??
+        DateTime.now().millisecondsSinceEpoch;
     return ReferenceAssetPack(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '未命名套组',
       description: json['description'] as String? ?? '',
       assetIds: (json['assetIds'] as List?)?.whereType<String>().toList() ?? const [],
       defaultPromptSuffix: json['defaultPromptSuffix'] as String?,
-      createdAt: (json['createdAt'] as num?)?.toInt() ??
-          DateTime.now().millisecondsSinceEpoch,
+      createdAt: created,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? created,
     );
   }
 
@@ -361,5 +385,6 @@ class ReferenceAssetPack {
         if (defaultPromptSuffix != null && defaultPromptSuffix!.trim().isNotEmpty)
           'defaultPromptSuffix': defaultPromptSuffix,
         'createdAt': createdAt,
+        'updatedAt': updatedAt,
       };
 }

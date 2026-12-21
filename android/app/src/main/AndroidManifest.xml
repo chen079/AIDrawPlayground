@@ -25,6 +25,8 @@
         android:label="AI Draw Playground"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:usesCleartextTraffic="true"
         android:enableOnBackInvokedCallback="true">
         <activity

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -69,6 +70,24 @@ abstract class SyncRemoteTransport {
   Future<Set<String>> listImageNames({CancelToken? cancelToken});
 }
 
+/// 可选扩展接口：支持 ETag / If-Match 乐观并发控制与资源释放
+abstract class EtagAwareSyncTransport implements SyncRemoteTransport {
+  Future<({Uint8List? bytes, String? etag})> getBytesWithEtag(
+    String relativeKey, {
+    CancelToken? cancelToken,
+  });
+
+  Future<void> putBytesWithEtag(
+    String relativeKey,
+    Uint8List bytes, {
+    required String contentType,
+    String? ifMatchEtag,
+    CancelToken? cancelToken,
+  });
+
+  void close();
+}
+
 class LocalSyncSnapshot {
   final Map<String, dynamic> manifest;
   final Set<String> availableImageIds;
@@ -98,7 +117,29 @@ class CloudSyncService {
   final LocalDatabase db;
   final ImageStore imageStore;
 
+  /// 进程内同步互斥队列，防止启动自动同步、手动云同步与局域网同步并发竞态互相覆盖
+  Future<void> _syncMutex = Future<void>.value();
+  Future<void> _tombstoneMutex = Future<void>.value();
+
   CloudSyncService({required this.db, required this.imageStore});
+
+  Future<T> _withSyncLock<T>(Future<T> Function() action) {
+    final prev = _syncMutex;
+    final completer = Completer<void>();
+    _syncMutex = completer.future;
+    return prev.then((_) => action()).whenComplete(() {
+      if (!completer.isCompleted) completer.complete();
+    });
+  }
+
+  Future<T> _withTombstoneLock<T>(Future<T> Function() action) {
+    final prev = _tombstoneMutex;
+    final completer = Completer<void>();
+    _tombstoneMutex = completer.future;
+    return prev.then((_) => action()).whenComplete(() {
+      if (!completer.isCompleted) completer.complete();
+    });
+  }
 
   /// 将 S3 / WebDAV 配置编码为可跨设备复制粘贴的口令串（免手机手打 Access Key）
   static String encodeCloudConfigShareCode(CloudSyncConfig config) {
@@ -131,18 +172,20 @@ class CloudSyncService {
     await recordTombstonesBatch([(kind, id)]);
   }
 
-  /// 原子批量写入多条删除墓碑（避免批量删除任务/资产库时反复读写 KV）
+  /// 原子批量写入多条删除墓碑（串行互斥锁保护，避免并发读-改-写丢失墓碑）
   Future<void> recordTombstonesBatch(Iterable<(String kind, String id)> entries) async {
     final list = entries.toList();
     if (list.isEmpty) return;
-    final map = await _loadTombstones();
-    final now = DateTime.now().millisecondsSinceEpoch;
-    for (final (kind, id) in list) {
-      if (id.trim().isEmpty) continue;
-      map['$kind:$id'] = now;
-    }
-    _pruneExpiredTombstones(map, now);
-    await db.putKv(_tombstonesKey, jsonEncode(map));
+    await _withTombstoneLock(() async {
+      final map = await _loadTombstones();
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (final (kind, id) in list) {
+        if (id.trim().isEmpty) continue;
+        map['$kind:$id'] = now;
+      }
+      _pruneExpiredTombstones(map, now);
+      await db.putKv(_tombstonesKey, jsonEncode(map));
+    });
   }
 
   static void _pruneExpiredTombstones(Map<String, int> map, int nowMs) {
@@ -252,9 +295,21 @@ class CloudSyncService {
         final filePath = ImageStore.linkedFilePath(a.imageId);
         final file = File(filePath);
         final fileExists = await file.exists();
+        String? fileStamp;
+        if (fileExists) {
+          try {
+            final st = await file.stat();
+            fileStamp = '${st.size}:${st.modified.millisecondsSinceEpoch}';
+          } catch (_) {}
+        }
         String? canonicalId;
-        if (a.contentHash != null &&
-            _canonicalImageIdRe.hasMatch(a.contentHash!.trim())) {
+        final cachedHashValid = a.contentHash != null &&
+            _canonicalImageIdRe.hasMatch(a.contentHash!.trim());
+        // 仅当直连原文件的 size + mtime 未变更（或文件已离线）时复用缓存哈希，否则重算防止上传过期哈希
+        final canReuseCachedHash = cachedHashValid &&
+            (!fileExists ||
+                (a.sourceFileStamp != null && a.sourceFileStamp == fileStamp));
+        if (canReuseCachedHash) {
           canonicalId = a.contentHash!.trim();
         } else if (includeFileHash && fileExists) {
           try {
@@ -267,13 +322,21 @@ class CloudSyncService {
               localDirty = true;
             }
           } catch (_) {}
+        } else if (cachedHashValid) {
+          canonicalId = a.contentHash!.trim();
         }
 
         if (canonicalId != null) {
           if (fileExists) {
-            final cachedLocal = a.contentHash == canonicalId
-                ? a
-                : a.copyWith(contentHash: canonicalId);
+            final needsUpdate = a.contentHash != canonicalId ||
+                (fileStamp != null && a.sourceFileStamp != fileStamp);
+            if (needsUpdate) localDirty = true;
+            final cachedLocal = needsUpdate
+                ? a.copyWith(
+                    contentHash: canonicalId,
+                    sourceFileStamp: fileStamp,
+                  )
+                : a;
             updatedLocal.add(cachedLocal);
             // 仅当直连原文件在磁盘上确实存在时，才登记为本机可用源文件
             syncIdToSourceId[canonicalId] = a.imageId;
@@ -294,6 +357,7 @@ class CloudSyncService {
                 isGeneratedOutput: a.isGeneratedOutput,
                 contentHash: canonicalId,
                 createdAt: a.createdAt,
+                updatedAt: a.updatedAt,
                 lastUsedAt: a.lastUsedAt,
               ),
             );
@@ -315,6 +379,7 @@ class CloudSyncService {
               isGeneratedOutput: a.isGeneratedOutput,
               contentHash: canonicalId,
               createdAt: a.createdAt,
+              updatedAt: a.updatedAt,
               lastUsedAt: a.lastUsedAt,
             ),
           );
@@ -641,17 +706,23 @@ class CloudSyncService {
   /// 测试云存储连接（写入并读取/删除一个轻量探针，验证读写权限）
   Future<void> testConnection(CloudSyncConfig config) async {
     final adapter = _adapterFor(config);
-    await adapter.ensureBaseDir();
-    final probeKey = '.probe_${DateTime.now().millisecondsSinceEpoch}.txt';
-    final payload = Uint8List.fromList(utf8.encode('ai_draw_playground_sync_ok'));
-    await adapter.putBytes(probeKey, payload, contentType: 'text/plain');
-    final readBack = await adapter.getBytes(probeKey);
-    if (readBack == null || utf8.decode(readBack) != 'ai_draw_playground_sync_ok') {
-      throw Exception('写入探针后校验读取失败');
-    }
     try {
-      await adapter.deleteObject(probeKey);
-    } catch (_) {}
+      await adapter.ensureBaseDir();
+      final probeKey = '.probe_${DateTime.now().millisecondsSinceEpoch}.txt';
+      final payload = Uint8List.fromList(utf8.encode('ai_draw_playground_sync_ok'));
+      await adapter.putBytes(probeKey, payload, contentType: 'text/plain');
+      final readBack = await adapter.getBytes(probeKey);
+      if (readBack == null || utf8.decode(readBack) != 'ai_draw_playground_sync_ok') {
+        throw Exception('写入探针后校验读取失败');
+      }
+      try {
+        await adapter.deleteObject(probeKey);
+      } catch (_) {}
+    } finally {
+      if (adapter is EtagAwareSyncTransport) {
+        adapter.close();
+      }
+    }
   }
 
   /// 导出本机当前标准化同步快照（供局域网同步服务端响应对端拉取）
@@ -709,6 +780,16 @@ class CloudSyncService {
 
   /// 将对端合并完成的最终 manifest 落地写入本机（供局域网同步服务端在收到对端推送后即时合并）
   Future<CloudSyncSummary> applyIncomingMergedManifest(
+    Map<String, dynamic> incomingManifest, {
+    required CloudSyncConfig options,
+  }) async {
+    return _withSyncLock(() => _applyIncomingMergedManifestLocked(
+          incomingManifest,
+          options: options,
+        ));
+  }
+
+  Future<CloudSyncSummary> _applyIncomingMergedManifestLocked(
     Map<String, dynamic> incomingManifest, {
     required CloudSyncConfig options,
   }) async {
@@ -789,14 +870,23 @@ class CloudSyncService {
 
     if (options.syncConfigs && incomingManifest['settings'] is Map) {
       final currentSettings = await db.loadSettings();
-      final mergedSettings = AppSettings.fromJson(
-        Map<String, dynamic>.from(incomingManifest['settings'] as Map),
-      ).copyWith(cloudSync: currentSettings.cloudSync);
-      await db.saveSettings(mergedSettings);
-      settingsUpdated = true;
+      final remoteSettingsTs =
+          (incomingManifest['settingsUpdatedAt'] as num?)?.toInt() ?? 0;
+      final localLastSync = currentSettings.cloudSync.lastSyncAt ?? 0;
+      if (remoteSettingsTs == 0 || remoteSettingsTs >= localLastSync) {
+        final mergedSettings = AppSettings.fromJson(
+          Map<String, dynamic>.from(incomingManifest['settings'] as Map),
+        ).copyWith(cloudSync: currentSettings.cloudSync);
+        await db.saveSettings(mergedSettings);
+        settingsUpdated = true;
+      }
     }
 
-    await db.putKv(_tombstonesKey, jsonEncode(mergedTombstones));
+    await _withTombstoneLock(() async {
+      final latestLocal = await _loadTombstones();
+      final finalTombstones = _mergeTombstones(latestLocal, mergedTombstones);
+      await db.putKv(_tombstonesKey, jsonEncode(finalTombstones));
+    });
     return CloudSyncSummary(
       mergedTasks: mergedTaskCount,
       mergedCollections: mergedColCount,
@@ -818,13 +908,19 @@ class CloudSyncService {
       throw Exception('请先填写完整的云同步配置并启用同步');
     }
     final adapter = _adapterFor(config);
-    return syncWithTransport(
-      adapter,
-      config,
-      onProgress: onProgress,
-      cancelToken: cancelToken,
-      updateLastSyncAt: true,
-    );
+    try {
+      return await syncWithTransport(
+        adapter,
+        config,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+        updateLastSyncAt: true,
+      );
+    } finally {
+      if (adapter is EtagAwareSyncTransport) {
+        adapter.close();
+      }
+    }
   }
 
   /// 使用任意远端传输通道（S3 / WebDAV / 局域网直连）执行完整双向增量合并同步
@@ -835,20 +931,55 @@ class CloudSyncService {
     CancelToken? cancelToken,
     bool updateLastSyncAt = true,
   }) async {
+    return _withSyncLock(() => _syncWithTransportLocked(
+          adapter,
+          config,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+          updateLastSyncAt: updateLastSyncAt,
+        ));
+  }
+
+  Future<CloudSyncSummary> _syncWithTransportLocked(
+    SyncRemoteTransport adapter,
+    CloudSyncConfig config, {
+    void Function(CloudSyncProgress progress)? onProgress,
+    CancelToken? cancelToken,
+    bool updateLastSyncAt = true,
+  }) async {
     onProgress?.call(const CloudSyncProgress('正在连接对端存储…'));
     await adapter.ensureBaseDir();
 
-    // 1. 拉取远端 manifest
+    // 1. 拉取远端 manifest（记录 ETag；若非空但解析失败则立即中止，绝不将损坏响应当空对象覆写云端！）
     onProgress?.call(const CloudSyncProgress('正在拉取远端索引…'));
     Map<String, dynamic> remoteManifest = {};
-    final remoteBytes = await adapter.getBytes(_manifestFileName, cancelToken: cancelToken);
+    String? remoteManifestEtag;
+    Uint8List? remoteBytes;
+    if (adapter is EtagAwareSyncTransport) {
+      final fetched = await adapter.getBytesWithEtag(
+        _manifestFileName,
+        cancelToken: cancelToken,
+      );
+      remoteBytes = fetched.bytes;
+      remoteManifestEtag = fetched.etag;
+    } else {
+      remoteBytes = await adapter.getBytes(
+        _manifestFileName,
+        cancelToken: cancelToken,
+      );
+    }
     if (remoteBytes != null && remoteBytes.isNotEmpty) {
       try {
         final decoded = jsonDecode(utf8.decode(remoteBytes));
-        if (decoded is Map<String, dynamic>) {
-          remoteManifest = decoded;
+        if (decoded is! Map) {
+          throw const FormatException('manifest 根节点不是 JSON 对象');
         }
-      } catch (_) {}
+        remoteManifest = Map<String, dynamic>.from(decoded);
+      } catch (e) {
+        throw FormatException(
+          '远端同步索引 manifest.json 损坏或格式异常，已中止同步以防止覆盖云端数据：$e',
+        );
+      }
     }
 
     // 2. 合并删除墓碑
@@ -1072,9 +1203,97 @@ class CloudSyncService {
       }
     }
 
+    // 若图片传输期间用户取消同步，立即中止且绝不把半成品写入本地 DB 或远端 manifest
+    if (cancelToken?.isCancelled == true) {
+      throw DioException.requestCancelled(
+        requestOptions: RequestOptions(path: _manifestFileName),
+        reason: '同步已取消',
+      );
+    }
+
+    // 5.5 传输完成后重新读取最新本地状态做二次合并，防止长耗时图片传输期间用户的并发本地修改被旧快照覆盖
+    final freshLocalTombstones = await _loadTombstones();
+    final finalMergedTombstones = _mergeTombstones(
+      _mergeTombstones(freshLocalTombstones, localTombstones),
+      remoteTombstones,
+    );
+
+    if (config.syncTasksAndImages) {
+      final latestLocalTasks = await db.loadTasks();
+      final remoteTasks = _parseTasks(remoteManifest['tasks']);
+      mergedTasks = mergeTasks(latestLocalTasks, remoteTasks, finalMergedTombstones);
+      mergedTaskCount = mergedTasks.length;
+
+      final latestLocalCols = await db.loadFavoriteCollections();
+      final remoteCols = _parseCollections(remoteManifest['collections']);
+      mergedCols = _mergeCollections(latestLocalCols, remoteCols, finalMergedTombstones);
+      mergedColCount = mergedCols.length;
+
+      final latestLocalConvs = await db.loadAgentConversations();
+      final remoteConvs = _parseConversations(remoteManifest['agentConversations']);
+      mergedConvs = _mergeConversations(latestLocalConvs, remoteConvs, finalMergedTombstones);
+      mergedConvCount = mergedConvs.length;
+    }
+
+    if (config.syncAssetLibraries) {
+      final latestLibs = await _loadLocalAssetLibraries();
+      final latestAssets = await _loadLocalAssetItems();
+      final latestPacks = await _loadLocalAssetPacks();
+      final latestStoreIds = await imageStore.listImageIds();
+      final latestCanon = await _canonicalizeLocalAssets(
+        latestAssets,
+        existingStoreImageIds: latestStoreIds,
+        includeFileHash: false,
+      );
+      final latestSyncIds = <String>{
+        ...latestStoreIds,
+        ...latestCanon.syncIdToSourceId.keys,
+      };
+      final remoteLibs = _parseAssetLibraries(remoteManifest['assetLibraries']);
+      final allRemoteAssets = _parseAssetItems(remoteManifest['assetItems']);
+      final remotePacks = _parseAssetPacks(remoteManifest['assetPacks']);
+      final fullBundle = mergeAssetLibraryBundle(
+        localLibs: latestLibs,
+        localAssets: latestCanon.updatedLocalAssets,
+        localPacks: latestPacks,
+        remoteLibs: remoteLibs,
+        remoteAssets: allRemoteAssets,
+        remotePacks: remotePacks,
+        tombstones: finalMergedTombstones,
+      );
+      final localBundle = config.assetSyncMode == AssetSyncMode.all
+          ? fullBundle
+          : mergeAssetLibraryBundle(
+              localLibs: latestLibs,
+              localAssets: latestCanon.updatedLocalAssets,
+              localPacks: latestPacks,
+              remoteLibs: remoteLibs,
+              remoteAssets: _filterIncomingAssetsByMode(
+                allRemoteAssets,
+                remotePacks: remotePacks,
+                localExistingSyncIds: latestSyncIds,
+                mode: config.assetSyncMode,
+              ),
+              remotePacks: remotePacks,
+              tombstones: finalMergedTombstones,
+            );
+      mergedLibs = localBundle.libraries;
+      mergedLocalAssets = localBundle.localAssets;
+      mergedWireAssets = fullBundle.wireAssets;
+      mergedPacks = localBundle.packs;
+      mergedLibCount = mergedLibs.length;
+      mergedAssetCount = mergedLocalAssets.length;
+      mergedPackCount = mergedPacks.length;
+    }
+
     // 6. 落盘合并后的画廊与资产库（桌面直连文件夹库自动把新下载图片写入对应本地目录）
     if (config.syncTasksAndImages) {
-      await _persistGalleryData(mergedTasks, mergedCols, mergedConvs, mergedTombstones);
+      await _persistGalleryData(
+        mergedTasks,
+        mergedCols,
+        mergedConvs,
+        finalMergedTombstones,
+      );
     }
     if (config.syncAssetLibraries) {
       final hydratedAssets = await _materializeLinkedFolderAssets(
@@ -1089,38 +1308,92 @@ class CloudSyncService {
     AppSettings currentSettings = await db.loadSettings();
     Map<String, dynamic>? syncedSettingsJson;
 
-    // 7.5 若使用 S3 / Cloudflare R2 且配置了公网自定义域名，自动将所有已同步至 R2 的图片直链写入本地持久化缓存，
-    // 后续在画廊或风格库引用这些图片时直接零请求复用 R2 直链，不再重复上传！
-    if (config.protocol == CloudSyncProtocol.s3 &&
-        config.hasS3Credentials &&
-        confirmedRemoteImageIds.isNotEmpty) {
-      final effectivePublicDomain = ImageHostService.resolveR2PublicDomain(
-        currentSettings.imageHost.type == ImageHostTypes.cloudflareR2
-            ? currentSettings.imageHost
-            : const ImageHostConfig(type: ImageHostTypes.cloudflareR2),
-        config,
-      );
-      if (effectivePublicDomain.isNotEmpty) {
-        final cacheBatch = <String, String>{};
-        for (final imageId in confirmedRemoteImageIds) {
-          final dot = imageId.indexOf('.');
-          final hashHex = dot > 0 ? imageId.substring(0, dot) : imageId;
-          if (hashHex.length != 64) continue;
-          final fullKey = buildS3FullKey(config, 'images/$imageId');
-          final directUrl = buildR2PublicObjectUrl(
-            publicDomain: effectivePublicDomain,
-            objectKey: fullKey,
+    // 7.5 同步期间自动缓存 R2 公网直链到本地 SQLite：
+    // - 若配置了独立公开图床 Bucket：扫描公开图床桶的 reference/ 与 images/ 写入直链缓存（绝不暴露私有同步桶）；
+    // - 兼容旧同桶模式：沿用私有桶 s3PublicUrl 缓存已确认同步的图片直链。
+    if (config.protocol == CloudSyncProtocol.s3 && config.hasS3Credentials) {
+      final imgHostCfg = currentSettings.imageHost;
+      final isDedicatedPublicR2 =
+          imgHostCfg.type == ImageHostTypes.cloudflareR2 &&
+              imgHostCfg.hasDedicatedR2Bucket(config);
+      if (isDedicatedPublicR2) {
+        final publicDomain = ImageHostService.resolveR2PublicDomain(
+          imgHostCfg,
+          config,
+        );
+        if (publicDomain.isNotEmpty) {
+          final targetR2 = ImageHostService.resolveR2TargetConfig(
+            imgHostCfg,
+            config,
           );
-          final cacheKey = ImageHostService.buildR2CacheKey(
-            cloudSync: config,
-            publicDomain: effectivePublicDomain,
-            sha256Hex: hashHex,
-          );
-          cacheBatch[cacheKey] = directUrl;
+          final publicAdapter = _adapterFor(targetR2);
+          try {
+            if (publicAdapter is _S3Adapter) {
+              final cacheBatch = <String, String>{};
+              for (final folder in const ['reference', 'images']) {
+                final names = await publicAdapter.listNamesUnderFolder(
+                  folder,
+                  cancelToken: cancelToken,
+                );
+                for (final imageId in names) {
+                  final dot = imageId.indexOf('.');
+                  final hashHex = dot > 0 ? imageId.substring(0, dot) : imageId;
+                  if (hashHex.length != 64) continue;
+                  final fullKey = buildS3FullKey(targetR2, '$folder/$imageId');
+                  final directUrl = buildR2PublicObjectUrl(
+                    publicDomain: publicDomain,
+                    objectKey: fullKey,
+                  );
+                  final cacheKey = ImageHostService.buildR2CacheKey(
+                    cloudSync: targetR2,
+                    publicDomain: publicDomain,
+                    sha256Hex: hashHex,
+                  );
+                  cacheBatch[cacheKey] = directUrl;
+                }
+              }
+              if (cacheBatch.isNotEmpty) {
+                await db.putHostedImageUrlsBatch(cacheBatch);
+                cachedDirectUrls = cacheBatch.length;
+              }
+            }
+          } catch (_) {
+            // 公开图床桶列举失败不阻断主同步流程
+          } finally {
+            if (publicAdapter is EtagAwareSyncTransport) {
+              publicAdapter.close();
+            }
+          }
         }
-        if (cacheBatch.isNotEmpty) {
-          await db.putHostedImageUrlsBatch(cacheBatch);
-          cachedDirectUrls = cacheBatch.length;
+      } else if (confirmedRemoteImageIds.isNotEmpty) {
+        final effectivePublicDomain = ImageHostService.resolveR2PublicDomain(
+          imgHostCfg.type == ImageHostTypes.cloudflareR2
+              ? imgHostCfg
+              : const ImageHostConfig(type: ImageHostTypes.cloudflareR2),
+          config,
+        );
+        if (effectivePublicDomain.isNotEmpty) {
+          final cacheBatch = <String, String>{};
+          for (final imageId in confirmedRemoteImageIds) {
+            final dot = imageId.indexOf('.');
+            final hashHex = dot > 0 ? imageId.substring(0, dot) : imageId;
+            if (hashHex.length != 64) continue;
+            final fullKey = buildS3FullKey(config, 'images/$imageId');
+            final directUrl = buildR2PublicObjectUrl(
+              publicDomain: effectivePublicDomain,
+              objectKey: fullKey,
+            );
+            final cacheKey = ImageHostService.buildR2CacheKey(
+              cloudSync: config,
+              publicDomain: effectivePublicDomain,
+              sha256Hex: hashHex,
+            );
+            cacheBatch[cacheKey] = directUrl;
+          }
+          if (cacheBatch.isNotEmpty) {
+            await db.putHostedImageUrlsBatch(cacheBatch);
+            cachedDirectUrls = cacheBatch.length;
+          }
         }
       }
     }
@@ -1140,13 +1413,13 @@ class CloudSyncService {
       syncedSettingsJson = copy;
     }
 
-    // 8. 写回合并后的最新 manifest
+    // 8. 写回合并后的最新 manifest（支持 S3 ETag If-Match 乐观并发保护）
     onProgress?.call(const CloudSyncProgress('正在写入最新同步索引…'));
     final now = DateTime.now().millisecondsSinceEpoch;
     final nextManifest = <String, dynamic>{
       'version': 2,
       'updatedAt': now,
-      'tombstones': mergedTombstones,
+      'tombstones': finalMergedTombstones,
       if (config.syncTasksAndImages) ...{
         'tasks': mergedTasks.map((e) => e.toJson()).toList(),
         'collections': mergedCols.map((e) => e.toJson()).toList(),
@@ -1179,14 +1452,29 @@ class CloudSyncService {
       },
     };
 
-    await adapter.putBytes(
-      _manifestFileName,
-      Uint8List.fromList(utf8.encode(jsonEncode(nextManifest))),
-      contentType: 'application/json',
-      cancelToken: cancelToken,
-    );
+    final manifestPayload = Uint8List.fromList(utf8.encode(jsonEncode(nextManifest)));
+    if (adapter is EtagAwareSyncTransport && remoteManifestEtag != null) {
+      await adapter.putBytesWithEtag(
+        _manifestFileName,
+        manifestPayload,
+        contentType: 'application/json',
+        ifMatchEtag: remoteManifestEtag,
+        cancelToken: cancelToken,
+      );
+    } else {
+      await adapter.putBytes(
+        _manifestFileName,
+        manifestPayload,
+        contentType: 'application/json',
+        cancelToken: cancelToken,
+      );
+    }
 
-    await db.putKv(_tombstonesKey, jsonEncode(mergedTombstones));
+    await _withTombstoneLock(() async {
+      final latestLocal = await _loadTombstones();
+      final combined = _mergeTombstones(latestLocal, finalMergedTombstones);
+      await db.putKv(_tombstonesKey, jsonEncode(combined));
+    });
     if (updateLastSyncAt) {
       await db.saveSettings(
         currentSettings.copyWith(cloudSync: config.copyWith(lastSyncAt: now)),
@@ -1303,6 +1591,7 @@ class CloudSyncService {
             isGeneratedOutput: a.isGeneratedOutput,
             contentHash: a.imageId,
             createdAt: a.createdAt,
+            updatedAt: a.updatedAt,
             lastUsedAt: a.lastUsedAt,
           ),
         );
@@ -1462,7 +1751,7 @@ class CloudSyncService {
 
     bool isDeletedItem(ReferenceAssetItem a) {
       final delAt = tombstones['assetItem:${a.id}'] ?? 0;
-      final ver = a.lastUsedAt > a.createdAt ? a.lastUsedAt : a.createdAt;
+      final ver = a.updatedAt > a.createdAt ? a.updatedAt : a.createdAt;
       if (delAt > ver) return true;
       final libId = remapLibId(a.libraryId);
       if (!mergedLibById.containsKey(libId)) return true;
@@ -1470,6 +1759,11 @@ class CloudSyncService {
       if (syncId != null) {
         final contentDelAt = tombstones['assetContent:$libId::$syncId'] ?? 0;
         if (contentDelAt > ver) return true;
+        if (libId != a.libraryId) {
+          final origContentDelAt =
+              tombstones['assetContent:${a.libraryId}::$syncId'] ?? 0;
+          if (origContentDelAt > ver) return true;
+        }
       }
       return false;
     }
@@ -1502,6 +1796,7 @@ class CloudSyncService {
               isGeneratedOutput: normalizedItem.isGeneratedOutput,
               contentHash: syncId,
               createdAt: normalizedItem.createdAt,
+              updatedAt: normalizedItem.updatedAt,
               lastUsedAt: normalizedItem.lastUsedAt,
             )
           : normalizedItem;
@@ -1513,11 +1808,11 @@ class CloudSyncService {
         return;
       }
 
-      final exVer = existingLocal.lastUsedAt > existingLocal.createdAt
-          ? existingLocal.lastUsedAt
+      final exVer = existingLocal.updatedAt > existingLocal.createdAt
+          ? existingLocal.updatedAt
           : existingLocal.createdAt;
-      final newVer = normalizedItem.lastUsedAt > normalizedItem.createdAt
-          ? normalizedItem.lastUsedAt
+      final newVer = normalizedItem.updatedAt > normalizedItem.createdAt
+          ? normalizedItem.updatedAt
           : normalizedItem.createdAt;
 
       // 优先保留已有直连 local: 文件路径，仅用较新记录更新元数据（角色/备注/勾选状态/自定义名）
@@ -1529,6 +1824,10 @@ class CloudSyncService {
       if (normalizedItem.id != keepId) {
         assetIdRemap[normalizedItem.id] = keepId;
       }
+      final maxLastUsed = existingLocal.lastUsedAt > normalizedItem.lastUsedAt
+          ? existingLocal.lastUsedAt
+          : normalizedItem.lastUsedAt;
+      final maxUpdated = newVer > exVer ? newVer : exVer;
 
       localByKey[dedupKey] = ReferenceAssetItem(
         id: keepId,
@@ -1543,10 +1842,12 @@ class CloudSyncService {
         isGeneratedOutput:
             existingLocal.isGeneratedOutput || normalizedItem.isGeneratedOutput,
         contentHash: syncId ?? existingLocal.contentHash ?? normalizedItem.contentHash,
+        sourceFileStamp: existingLocal.sourceFileStamp ?? normalizedItem.sourceFileStamp,
         createdAt: existingLocal.createdAt < normalizedItem.createdAt
             ? existingLocal.createdAt
             : normalizedItem.createdAt,
-        lastUsedAt: newVer > exVer ? newVer : exVer,
+        updatedAt: maxUpdated,
+        lastUsedAt: maxLastUsed,
       );
 
       if (syncId != null) {
@@ -1566,7 +1867,8 @@ class CloudSyncService {
           createdAt: existingLocal.createdAt < normalizedItem.createdAt
               ? existingLocal.createdAt
               : normalizedItem.createdAt,
-          lastUsedAt: newVer > exVer ? newVer : exVer,
+          updatedAt: maxUpdated,
+          lastUsedAt: maxLastUsed,
         );
       }
     }
@@ -1586,18 +1888,24 @@ class CloudSyncService {
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final validAssetIds = mergedLocalList.map((e) => e.id).toSet();
 
-    // 合并跨库套组
+    // 合并跨库套组（按 updatedAt LWW 合并）
     final packById = <String, ReferenceAssetPack>{};
     for (final pack in [...remotePacks, ...localPacks]) {
       final delAt = tombstones['assetPack:${pack.id}'] ?? 0;
-      if (delAt > pack.createdAt) continue;
+      if (delAt > pack.updatedAt) continue;
       final remappedIds = pack.assetIds
           .map((id) => assetIdRemap[id] ?? id)
           .where(validAssetIds.contains)
           .toSet()
           .toList();
       if (remappedIds.isEmpty) continue;
-      packById[pack.id] = pack.copyWith(assetIds: remappedIds);
+      final existing = packById[pack.id];
+      if (existing == null || pack.updatedAt >= existing.updatedAt) {
+        packById[pack.id] = pack.copyWith(
+          assetIds: remappedIds,
+          updatedAt: pack.updatedAt,
+        );
+      }
     }
 
     final mergedLibsList = mergedLibById.values.toList()
@@ -1613,7 +1921,7 @@ class CloudSyncService {
     );
   }
 
-  /// 按记录时间戳与墓碑合并本地和远端任务列表
+  /// 按记录独立 updatedAt 与墓碑合并本地和远端任务列表（修正收藏/分组/删图后跨端回滚问题）
   static List<TaskRecord> mergeTasks(
     List<TaskRecord> local,
     List<TaskRecord> remote,
@@ -1622,14 +1930,14 @@ class CloudSyncService {
     final byId = <String, TaskRecord>{};
     for (final t in [...remote, ...local]) {
       final delAt = tombstones['task:${t.id}'] ?? 0;
-      final tVer = t.finishedAt ?? t.startedAt ?? t.createdAt;
+      final tVer = t.syncVersion;
       if (delAt > tVer) continue;
       final existing = byId[t.id];
       if (existing == null) {
         byId[t.id] = t;
       } else {
-        final exVer = existing.finishedAt ?? existing.startedAt ?? existing.createdAt;
-        if (tVer >= exVer) {
+        final exVer = existing.syncVersion;
+        if (tVer > exVer) {
           byId[t.id] = t;
         }
       }
@@ -1661,10 +1969,76 @@ class CloudSyncService {
     return merged;
   }
 
+  static List<String> _safeRemoteIds(List<String> ids) =>
+      ids.where(ImageStore.isSafeStoreImageId).toList();
+
+  static String? _safeRemoteNullableId(String? id) =>
+      (id != null && ImageStore.isSafeStoreImageId(id)) ? id : null;
+
+  static TaskRecord _sanitizeRemoteTask(TaskRecord t) {
+    final safeDims = <String, ImageDimensions>{};
+    t.imageDimensions.forEach((k, v) {
+      if (ImageStore.isSafeStoreImageId(k)) safeDims[k] = v;
+    });
+    return TaskRecord(
+      id: t.id,
+      prompt: t.prompt,
+      params: t.params,
+      status: t.status,
+      createdAt: t.createdAt,
+      startedAt: t.startedAt,
+      finishedAt: t.finishedAt,
+      updatedAt: t.updatedAt,
+      elapsedMs: t.elapsedMs,
+      apiProfileId: t.apiProfileId,
+      apiProfileName: t.apiProfileName,
+      apiProvider: t.apiProvider,
+      apiModel: t.apiModel,
+      apiMode: t.apiMode,
+      inputImageIds: _safeRemoteIds(t.inputImageIds),
+      inputImageRoles: t.inputImageRoles,
+      inputImageRoleNotes: t.inputImageRoleNotes,
+      referencedLibraryIds: t.referencedLibraryIds,
+      autoSaveLibraryIds: t.autoSaveLibraryIds,
+      maskImageId: _safeRemoteNullableId(t.maskImageId),
+      markupImageId: _safeRemoteNullableId(t.markupImageId),
+      outputImageIds: _safeRemoteIds(t.outputImageIds),
+      transparentOriginalImages: _safeRemoteIds(t.transparentOriginalImages),
+      streamPartialImageIds: _safeRemoteIds(t.streamPartialImageIds),
+      rawImageUrls: t.rawImageUrls,
+      remoteOutputs: t.remoteOutputs,
+      imageDimensions: safeDims,
+      partialPreviewImageId: _safeRemoteNullableId(t.partialPreviewImageId),
+      revisedPrompts: t.revisedPrompts,
+      actualParams: t.actualParams,
+      searchSources: t.searchSources,
+      error: t.error,
+      rawErrorPayload: t.rawErrorPayload,
+      rawResponsePayload: t.rawResponsePayload,
+      favorite: t.favorite,
+      favoriteCollectionIds: t.favoriteCollectionIds,
+      asyncJob: t.asyncJob,
+      agentConversationId: t.agentConversationId,
+      agentRoundId: t.agentRoundId,
+    );
+  }
+
+  static AgentConversation _sanitizeRemoteConversation(AgentConversation conv) {
+    AgentMessage cleanMsg(AgentMessage m) =>
+        m.copyWith(imageIds: _safeRemoteIds(m.imageIds));
+    return conv.copyWith(
+      messages: conv.messages.map(cleanMsg).toList(),
+      branches: conv.branches.map((b) => b.map(cleanMsg).toList()).toList(),
+    );
+  }
+
   static List<TaskRecord> _parseTasks(dynamic raw) =>
       (raw as List?)
           ?.whereType<Map>()
-          .map((e) => TaskRecord.fromJson(Map<String, dynamic>.from(e)))
+          .map((e) => _sanitizeRemoteTask(
+                TaskRecord.fromJson(Map<String, dynamic>.from(e)),
+              ))
+          .where((t) => t.id.isNotEmpty)
           .toList() ??
       const <TaskRecord>[];
 
@@ -1672,13 +2046,17 @@ class CloudSyncService {
       (raw as List?)
           ?.whereType<Map>()
           .map((e) => FavoriteCollection.fromJson(Map<String, dynamic>.from(e)))
+          .where((c) => c.id.isNotEmpty)
           .toList() ??
       const <FavoriteCollection>[];
 
   static List<AgentConversation> _parseConversations(dynamic raw) =>
       (raw as List?)
           ?.whereType<Map>()
-          .map((e) => AgentConversation.fromJson(Map<String, dynamic>.from(e)))
+          .map((e) => _sanitizeRemoteConversation(
+                AgentConversation.fromJson(Map<String, dynamic>.from(e)),
+              ))
+          .where((c) => c.id.isNotEmpty)
           .toList() ??
       const <AgentConversation>[];
 
@@ -1687,6 +2065,15 @@ class CloudSyncService {
           ?.whereType<Map>()
           .map((e) => AssetLibrary.fromJson(Map<String, dynamic>.from(e)))
           .where((l) => l.id.isNotEmpty)
+          // 强制剥离远端传入的本机私有目录/相册绑定，防止跨端或恶意 manifest 路径注入
+          .map(
+            (l) => l.copyWith(
+              clearLinkedFolderPath: true,
+              clearSourceAlbumName: true,
+              syncToAlbum: false,
+              updatedAt: l.updatedAt,
+            ),
+          )
           .toList() ??
       const <AssetLibrary>[];
 
@@ -1694,7 +2081,8 @@ class CloudSyncService {
       (raw as List?)
           ?.whereType<Map>()
           .map((e) => ReferenceAssetItem.fromJson(Map<String, dynamic>.from(e)))
-          .where((a) => a.id.isNotEmpty && a.imageId.isNotEmpty)
+          // 严禁远端同步注入 local: 宿主机路径或路径穿越 ID
+          .where((a) => a.id.isNotEmpty && ImageStore.isSafeStoreImageId(a.imageId))
           .toList() ??
       const <ReferenceAssetItem>[];
 
@@ -1714,8 +2102,11 @@ class CloudSyncService {
     final byId = <String, FavoriteCollection>{};
     for (final c in [...remote, ...local]) {
       final delAt = tombstones['col:${c.id}'] ?? 0;
-      if (delAt > c.createdAt) continue;
-      byId[c.id] = c;
+      if (delAt > c.updatedAt) continue;
+      final existing = byId[c.id];
+      if (existing == null || c.updatedAt > existing.updatedAt) {
+        byId[c.id] = c;
+      }
     }
     final list = byId.values.toList()
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
@@ -1831,7 +2222,8 @@ class CloudSyncService {
     final tokenMatch = RegExp(
       r'<(?:[a-zA-Z0-9_-]+:)?NextContinuationToken>([^<]+)</(?:[a-zA-Z0-9_-]+:)?NextContinuationToken>',
     ).firstMatch(xml);
-    final token = tokenMatch?.group(1)?.trim();
+    final rawToken = tokenMatch?.group(1)?.trim();
+    final token = rawToken != null ? _unescapeXml(rawToken) : null;
     return (
       keys: keys,
       nextContinuationToken: (token != null && token.isNotEmpty) ? token : null,
@@ -1861,11 +2253,14 @@ class CloudSyncService {
   }
 }
 
-class _S3Adapter implements SyncRemoteTransport {
+class _S3Adapter implements EtagAwareSyncTransport {
   final CloudSyncConfig config;
   final Dio dio;
 
   _S3Adapter({required this.config, required this.dio});
+
+  @override
+  void close() => dio.close();
 
   String _fullKey(String relativeKey) =>
       CloudSyncService.buildS3FullKey(config, relativeKey);
@@ -1874,7 +2269,10 @@ class _S3Adapter implements SyncRemoteTransport {
   Future<void> ensureBaseDir() async {}
 
   @override
-  Future<Uint8List?> getBytes(String relativeKey, {CancelToken? cancelToken}) async {
+  Future<({Uint8List? bytes, String? etag})> getBytesWithEtag(
+    String relativeKey, {
+    CancelToken? cancelToken,
+  }) async {
     final uri = CloudSyncService.buildS3ObjectUri(config, _fullKey(relativeKey));
     final headers = CloudSyncService.buildS3SignedHeaders(
       config: config,
@@ -1887,18 +2285,29 @@ class _S3Adapter implements SyncRemoteTransport {
       cancelToken: cancelToken,
       options: Options(headers: headers, responseType: ResponseType.bytes),
     );
-    if (resp.statusCode == 404) return null;
+    if (resp.statusCode == 404) return (bytes: null, etag: null);
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
       throw Exception('S3 读取失败 (HTTP ${resp.statusCode})');
     }
-    return Uint8List.fromList(resp.data ?? const []);
+    final etag = resp.headers.value('etag')?.trim();
+    return (
+      bytes: Uint8List.fromList(resp.data ?? const []),
+      etag: (etag != null && etag.isNotEmpty) ? etag : null,
+    );
   }
 
   @override
-  Future<void> putBytes(
+  Future<Uint8List?> getBytes(String relativeKey, {CancelToken? cancelToken}) async {
+    final res = await getBytesWithEtag(relativeKey, cancelToken: cancelToken);
+    return res.bytes;
+  }
+
+  @override
+  Future<void> putBytesWithEtag(
     String relativeKey,
     Uint8List bytes, {
     required String contentType,
+    String? ifMatchEtag,
     CancelToken? cancelToken,
   }) async {
     final uri = CloudSyncService.buildS3ObjectUri(config, _fullKey(relativeKey));
@@ -1917,13 +2326,32 @@ class _S3Adapter implements SyncRemoteTransport {
         headers: {
           ...headers,
           'Content-Length': '${bytes.length}',
+          if (ifMatchEtag != null && ifMatchEtag.isNotEmpty)
+            'If-Match': ifMatchEtag,
         },
       ),
     );
+    if (resp.statusCode == 412) {
+      throw Exception('云端索引已被其他设备更新（并发写入冲突），请重试同步以合并最新变更');
+    }
     if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
       throw Exception('S3 写入失败 (HTTP ${resp.statusCode})：${resp.data}');
     }
   }
+
+  @override
+  Future<void> putBytes(
+    String relativeKey,
+    Uint8List bytes, {
+    required String contentType,
+    CancelToken? cancelToken,
+  }) =>
+      putBytesWithEtag(
+        relativeKey,
+        bytes,
+        contentType: contentType,
+        cancelToken: cancelToken,
+      );
 
   @override
   Future<void> deleteObject(String relativeKey) async {
@@ -1942,8 +2370,14 @@ class _S3Adapter implements SyncRemoteTransport {
   }
 
   @override
-  Future<Set<String>> listImageNames({CancelToken? cancelToken}) async {
-    final imagesPrefix = '${_fullKey('images')}/'.replaceFirst(RegExp(r'^/+'), '');
+  Future<Set<String>> listImageNames({CancelToken? cancelToken}) =>
+      listNamesUnderFolder('images', cancelToken: cancelToken);
+
+  Future<Set<String>> listNamesUnderFolder(
+    String folder, {
+    CancelToken? cancelToken,
+  }) async {
+    final imagesPrefix = '${_fullKey(folder)}/'.replaceFirst(RegExp(r'^/+'), '');
     final names = <String>{};
     String? continuationToken;
     var v2FailedOnFirstPage = false;
@@ -2020,11 +2454,65 @@ class _S3Adapter implements SyncRemoteTransport {
   }
 }
 
-class _WebDavAdapter implements SyncRemoteTransport {
+class _WebDavAdapter implements EtagAwareSyncTransport {
   final CloudSyncConfig config;
   final Dio dio;
 
   _WebDavAdapter({required this.config, required this.dio});
+
+  @override
+  void close() => dio.close();
+
+  @override
+  Future<({Uint8List? bytes, String? etag})> getBytesWithEtag(
+    String relativeKey, {
+    CancelToken? cancelToken,
+  }) async {
+    final resp = await dio.get<List<int>>(
+      _urlFor(relativeKey),
+      cancelToken: cancelToken,
+      options: Options(headers: _authHeaders, responseType: ResponseType.bytes),
+    );
+    if (resp.statusCode == 404) return (bytes: null, etag: null);
+    if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
+      throw Exception('WebDAV 读取失败 (HTTP ${resp.statusCode})');
+    }
+    final etag = resp.headers.value('etag')?.trim();
+    return (
+      bytes: Uint8List.fromList(resp.data ?? const []),
+      etag: (etag != null && etag.isNotEmpty) ? etag : null,
+    );
+  }
+
+  @override
+  Future<void> putBytesWithEtag(
+    String relativeKey,
+    Uint8List bytes, {
+    required String contentType,
+    String? ifMatchEtag,
+    CancelToken? cancelToken,
+  }) async {
+    final resp = await dio.put(
+      _urlFor(relativeKey),
+      data: Stream.fromIterable([bytes]),
+      cancelToken: cancelToken,
+      options: Options(
+        headers: {
+          ..._authHeaders,
+          'Content-Type': contentType,
+          'Content-Length': '${bytes.length}',
+          if (ifMatchEtag != null && ifMatchEtag.isNotEmpty)
+            'If-Match': ifMatchEtag,
+        },
+      ),
+    );
+    if (resp.statusCode == 412) {
+      throw Exception('WebDAV 远端索引已被其他设备更新（并发冲突），请重试同步');
+    }
+    if ((resp.statusCode ?? 0) < 200 || (resp.statusCode ?? 0) >= 300) {
+      throw Exception('WebDAV 写入失败 (HTTP ${resp.statusCode})');
+    }
+  }
 
   Map<String, String> get _authHeaders {
     if (config.webdavUsername.trim().isEmpty && config.webdavPassword.isEmpty) {

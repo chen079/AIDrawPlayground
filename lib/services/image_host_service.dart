@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
@@ -19,18 +20,43 @@ class ImageHostService {
   /// 内存热缓存：`<configFingerprint>:<sha256>` -> `https://...`
   final Map<String, String> _urlCache = {};
 
-  /// 并发同图上传去重表：同一张图同时发起多次引用/批量生图时仅检查/上传一次
-  final Map<String, Future<String>> _inFlightUploads = {};
+  /// 并发同图上传去重表：同一张图同时发起多次引用/批量生图时仅检查/上传一次，且隔离各调用方的 CancelToken
+  final Map<String, _InFlightUpload> _inFlightUploads = {};
 
   ImageHostService({this.db, Dio? dio}) : _customDio = dio;
 
-  /// 规范化 R2 自定义公网域名（优先图床设置中填写的域名，其次复用多端同步里的 s3PublicUrl）
+  /// 解析实际用于图床上传的 R2 目标配置：
+  /// 若用户配置了独立公开图床 Bucket（`config.r2Bucket`），则与私有同步桶完全隔离（避免公开同步桶暴露 manifest.json）
+  static CloudSyncConfig resolveR2TargetConfig(
+    ImageHostConfig config,
+    CloudSyncConfig cloudSync,
+  ) {
+    final dedicatedBucket = config.r2Bucket.trim();
+    if (dedicatedBucket.isNotEmpty &&
+        dedicatedBucket != cloudSync.s3Bucket.trim()) {
+      return cloudSync.copyWith(
+        s3Bucket: dedicatedBucket,
+        s3Prefix: config.r2Prefix.trim(),
+        s3PublicUrl: config.baseUrl.trim(),
+      );
+    }
+    if (config.r2Prefix.trim().isNotEmpty) {
+      return cloudSync.copyWith(s3Prefix: config.r2Prefix.trim());
+    }
+    return cloudSync;
+  }
+
+  /// 规范化 R2 自定义公网域名：
+  /// - 使用独立公开图床桶时：仅读取图床设置中的域名，不继承私有同步桶的 s3PublicUrl；
+  /// - 兼容旧同桶模式：优先图床设置中填写的域名，其次复用多端同步里的 s3PublicUrl。
   static String resolveR2PublicDomain(
     ImageHostConfig config,
     CloudSyncConfig? cloudSync,
   ) {
     var raw = config.baseUrl.trim();
-    if (raw.isEmpty && cloudSync != null) {
+    if (raw.isEmpty &&
+        cloudSync != null &&
+        !config.hasDedicatedR2Bucket(cloudSync)) {
       raw = cloudSync.s3PublicUrl.trim();
     }
     raw = raw.replaceAll(RegExp(r'/+$'), '');
@@ -68,9 +94,10 @@ class ImageHostService {
   }) {
     final hash = ImageUtils.sha256Hex(bytes);
     if (config.type == ImageHostTypes.cloudflareR2 && cloudSync != null) {
+      final target = resolveR2TargetConfig(config, cloudSync);
       final publicDomain = resolveR2PublicDomain(config, cloudSync);
       return buildR2CacheKey(
-        cloudSync: cloudSync,
+        cloudSync: target,
         publicDomain: publicDomain,
         sha256Hex: hash,
       );
@@ -110,10 +137,18 @@ class ImageHostService {
     CloudSyncConfig? cloudSync,
   }) {
     if (config.type == ImageHostTypes.cloudflareR2) {
-      if (cloudSync == null || !cloudSync.hasS3Credentials) {
+      if (cloudSync == null ||
+          cloudSync.protocol != CloudSyncProtocol.s3 ||
+          cloudSync.s3Endpoint.trim().isEmpty ||
+          cloudSync.s3AccessKeyId.trim().isEmpty ||
+          cloudSync.s3SecretAccessKey.trim().isEmpty ||
+          (config.r2Bucket.trim().isEmpty &&
+              cloudSync.s3Bucket.trim().isEmpty)) {
         throw ProviderApiException('请先在「设置 → 多端同步」中配置 Cloudflare R2');
       }
-      final refKey = CloudSyncService.buildS3FullKey(cloudSync, 'reference/<sha256>.png');
+      final target = resolveR2TargetConfig(config, cloudSync);
+      final refKey =
+          CloudSyncService.buildS3FullKey(target, 'reference/<sha256>.png');
       final publicDomain = resolveR2PublicDomain(config, cloudSync);
       if (publicDomain.isNotEmpty) {
         return CloudSyncService.buildR2PublicObjectUrl(
@@ -121,7 +156,7 @@ class ImageHostService {
           objectKey: refKey,
         );
       }
-      return CloudSyncService.buildS3ObjectUri(cloudSync, refKey).toString();
+      return CloudSyncService.buildS3ObjectUri(target, refKey).toString();
     }
 
     var base = config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
@@ -250,45 +285,78 @@ class ImageHostService {
       }
     }
 
-    // 同一张图在并发批量提交或重复挂载时复用同一个在途请求，避免重复上传
+    // 同一张图在并发批量提交或重复挂载时复用同一个在途请求，且隔离各调用方的 CancelToken
     if (!bypassCache) {
       final existingFlight = _inFlightUploads[key];
       if (existingFlight != null) {
-        return existingFlight;
+        return existingFlight.wait(cancelToken);
       }
     }
 
-    final future = isR2
-        ? _uploadToCloudflareR2(
-            config: config,
-            cloudSync: cloudSync,
-            bytes: bytes,
-            mimeType: mimeType,
-            cacheKey: key,
-            checkSyncedLibraryFirst: checkSyncedLibraryFirst,
-            syncedLibraryImageId: syncedLibraryImageId,
-            cancelToken: cancelToken,
-            bypassCache: bypassCache,
-          )
-        : _uploadToHttpImageHost(
-            config: config,
-            bytes: bytes,
-            mimeType: mimeType,
-            cacheKey: key,
-            cancelToken: cancelToken,
-            bypassCache: bypassCache,
-          );
+    if (bypassCache) {
+      return isR2
+          ? _uploadToCloudflareR2(
+              config: config,
+              cloudSync: cloudSync,
+              bytes: bytes,
+              mimeType: mimeType,
+              cacheKey: key,
+              checkSyncedLibraryFirst: checkSyncedLibraryFirst,
+              syncedLibraryImageId: syncedLibraryImageId,
+              cancelToken: cancelToken,
+              bypassCache: true,
+            )
+          : _uploadToHttpImageHost(
+              config: config,
+              bytes: bytes,
+              mimeType: mimeType,
+              cacheKey: key,
+              cancelToken: cancelToken,
+              bypassCache: true,
+            );
+    }
 
-    if (!bypassCache) {
-      _inFlightUploads[key] = future;
-    }
-    try {
-      return await future;
-    } finally {
-      if (!bypassCache && identical(_inFlightUploads[key], future)) {
-        _inFlightUploads.remove(key);
+    final flight = _InFlightUpload();
+    _inFlightUploads[key] = flight;
+    final waitFuture = flight.wait(cancelToken);
+
+    () async {
+      try {
+        final result = isR2
+            ? await _uploadToCloudflareR2(
+                config: config,
+                cloudSync: cloudSync,
+                bytes: bytes,
+                mimeType: mimeType,
+                cacheKey: key,
+                checkSyncedLibraryFirst: checkSyncedLibraryFirst,
+                syncedLibraryImageId: syncedLibraryImageId,
+                cancelToken: flight.innerCancel,
+                bypassCache: false,
+              )
+            : await _uploadToHttpImageHost(
+                config: config,
+                bytes: bytes,
+                mimeType: mimeType,
+                cacheKey: key,
+                cancelToken: flight.innerCancel,
+                bypassCache: false,
+              );
+        if (!flight.completer.isCompleted) {
+          flight.completer.complete(result);
+        }
+      } catch (e, st) {
+        if (!flight.completer.isCompleted) {
+          flight.completer.completeError(e, st);
+        }
+      } finally {
+        if (identical(_inFlightUploads[key], flight)) {
+          _inFlightUploads.remove(key);
+        }
       }
-    }
+    }();
+
+    return waitFuture;
   }
 
   Future<bool> _s3ObjectExists({
@@ -341,127 +409,139 @@ class ImageHostService {
     CancelToken? cancelToken,
     required bool bypassCache,
   }) async {
-    if (cloudSync == null || !cloudSync.hasS3Credentials) {
+    if (cloudSync == null ||
+        cloudSync.protocol != CloudSyncProtocol.s3 ||
+        cloudSync.s3Endpoint.trim().isEmpty ||
+        cloudSync.s3AccessKeyId.trim().isEmpty ||
+        cloudSync.s3SecretAccessKey.trim().isEmpty ||
+        (config.r2Bucket.trim().isEmpty && cloudSync.s3Bucket.trim().isEmpty)) {
       throw ProviderApiException(
-        '未检测到可用的 Cloudflare R2 同步配置，请先在「设置 → 多端同步」中填写 R2 Endpoint、Bucket 与密钥',
+        '未检测到可用的 Cloudflare R2 凭据，请先在「设置 → 多端同步」中填写 R2 Endpoint 与密钥，并在图床设置中填写独立公开 Bucket',
       );
     }
 
+    final targetConfig = resolveR2TargetConfig(config, cloudSync);
     final dio = _customDio ?? ProviderHttpHelper.createDio(60);
-    final detectedMime = ImageUtils.detectMimeFromBytes(
-      bytes,
-      fallback: mimeType ?? 'image/png',
-    );
-    final ext = ImageUtils.extensionFromMime(detectedMime);
-    final hash = ImageUtils.sha256Hex(bytes);
-    final canonicalName = '$hash.$ext';
-    final publicDomain = resolveR2PublicDomain(config, cloudSync);
+    final ownsDio = _customDio == null;
+    try {
+      final detectedMime = ImageUtils.detectMimeFromBytes(
+        bytes,
+        fallback: mimeType ?? 'image/png',
+      );
+      final ext = ImageUtils.extensionFromMime(detectedMime);
+      final hash = ImageUtils.sha256Hex(bytes);
+      final canonicalName = '$hash.$ext';
+      final publicDomain = resolveR2PublicDomain(config, cloudSync);
 
-    // 1. 若图片在风格/角色资产库中，优先检查 R2 同步目录 images/<id> 是否已上传：命中则直接复用，绝不重复上传！
-    if (checkSyncedLibraryFirst) {
-      final candidates = <String>[
-        if (syncedLibraryImageId != null &&
-            syncedLibraryImageId.trim().isNotEmpty &&
-            !ImageStore.isLinkedFileId(syncedLibraryImageId))
-          syncedLibraryImageId.trim(),
-        canonicalName,
-      ];
-      final seen = <String>{};
-      for (final candidate in candidates) {
-        if (!seen.add(candidate)) continue;
-        final syncedKey = CloudSyncService.buildS3FullKey(
-          cloudSync,
-          'images/$candidate',
-        );
-        try {
-          final existsInSync = await _s3ObjectExists(
-            dio: dio,
-            cloudSync: cloudSync,
-            fullObjectKey: syncedKey,
-            cancelToken: cancelToken,
+      // 1. 若图片在风格/角色资产库中，优先检查目标 R2 桶的 images/<id> 是否已存在：
+      // （独立图床桶模式下仅检查公开图床桶，绝不对外暴露私有同步桶路径）
+      if (checkSyncedLibraryFirst) {
+        final candidates = <String>[
+          if (syncedLibraryImageId != null &&
+              syncedLibraryImageId.trim().isNotEmpty &&
+              !ImageStore.isLinkedFileId(syncedLibraryImageId))
+            syncedLibraryImageId.trim(),
+          canonicalName,
+        ];
+        final seen = <String>{};
+        for (final candidate in candidates) {
+          if (!seen.add(candidate)) continue;
+          final syncedKey = CloudSyncService.buildS3FullKey(
+            targetConfig,
+            'images/$candidate',
           );
-          if (existsInSync) {
-            final url = _resolveR2AccessUrl(
-              cloudSync: cloudSync,
-              publicDomain: publicDomain,
+          try {
+            final existsInTarget = await _s3ObjectExists(
+              dio: dio,
+              cloudSync: targetConfig,
               fullObjectKey: syncedKey,
+              cancelToken: cancelToken,
             );
-            if (publicDomain.isNotEmpty) {
-              _urlCache[cacheKey] = url;
-              if (!bypassCache && db != null) {
-                await db!.putHostedImageUrl(cacheKey, url);
+            if (existsInTarget) {
+              final url = _resolveR2AccessUrl(
+                cloudSync: targetConfig,
+                publicDomain: publicDomain,
+                fullObjectKey: syncedKey,
+              );
+              if (publicDomain.isNotEmpty) {
+                _urlCache[cacheKey] = url;
+                if (!bypassCache && db != null) {
+                  await db!.putHostedImageUrl(cacheKey, url);
+                }
               }
+              return url;
             }
-            return url;
+          } catch (e) {
+            if (e is DioException && CancelToken.isCancel(e)) rethrow;
+            // HEAD 检查异常不阻断主流程，回退到 reference/ 路径
           }
-        } catch (e) {
-          if (e is DioException && CancelToken.isCancel(e)) rethrow;
-          // HEAD 检查异常不阻断主流程，回退到 reference/ 路径
         }
       }
-    }
 
-    // 2. 上传至 R2 的 reference/<sha256>.<ext> 目录（按内容哈希远程 HEAD 去重，已存在免重复 PUT）
-    final refKey = CloudSyncService.buildS3FullKey(
-      cloudSync,
-      'reference/$canonicalName',
-    );
-    var alreadyUploaded = false;
-    if (!bypassCache) {
-      try {
-        alreadyUploaded = await _s3ObjectExists(
-          dio: dio,
-          cloudSync: cloudSync,
-          fullObjectKey: refKey,
+      // 2. 上传至目标 R2 桶的 reference/<sha256>.<ext> 目录（按内容哈希远程 HEAD 去重，已存在免重复 PUT）
+      final refKey = CloudSyncService.buildS3FullKey(
+        targetConfig,
+        'reference/$canonicalName',
+      );
+      var alreadyUploaded = false;
+      if (!bypassCache) {
+        try {
+          alreadyUploaded = await _s3ObjectExists(
+            dio: dio,
+            cloudSync: targetConfig,
+            fullObjectKey: refKey,
+            cancelToken: cancelToken,
+          );
+        } catch (e) {
+          if (e is DioException && CancelToken.isCancel(e)) rethrow;
+        }
+      }
+
+      if (!alreadyUploaded) {
+        final putUri = CloudSyncService.buildS3ObjectUri(targetConfig, refKey);
+        final headers = CloudSyncService.buildS3SignedHeaders(
+          config: targetConfig,
+          method: 'PUT',
+          uri: putUri,
+          payload: bytes,
+          contentType: detectedMime,
+        );
+        final resp = await dio.putUri(
+          putUri,
+          data: Stream.fromIterable([bytes]),
           cancelToken: cancelToken,
+          options: Options(
+            headers: {
+              ...headers,
+              'Content-Length': '${bytes.length}',
+            },
+          ),
         );
-      } catch (e) {
-        if (e is DioException && CancelToken.isCancel(e)) rethrow;
+        final status = resp.statusCode ?? 0;
+        if (status < 200 || status >= 300) {
+          throw ProviderApiException(
+            'Cloudflare R2 上传失败 (HTTP $status)：${ProviderHttpHelper.extractErrorMessage(resp.data, status)}',
+            statusCode: status,
+            rawPayload: resp.data is String ? resp.data as String : '${resp.data}',
+          );
+        }
       }
-    }
 
-    if (!alreadyUploaded) {
-      final putUri = CloudSyncService.buildS3ObjectUri(cloudSync, refKey);
-      final headers = CloudSyncService.buildS3SignedHeaders(
-        config: cloudSync,
-        method: 'PUT',
-        uri: putUri,
-        payload: bytes,
-        contentType: detectedMime,
+      final url = _resolveR2AccessUrl(
+        cloudSync: targetConfig,
+        publicDomain: publicDomain,
+        fullObjectKey: refKey,
       );
-      final resp = await dio.putUri(
-        putUri,
-        data: Stream.fromIterable([bytes]),
-        cancelToken: cancelToken,
-        options: Options(
-          headers: {
-            ...headers,
-            'Content-Length': '${bytes.length}',
-          },
-        ),
-      );
-      final status = resp.statusCode ?? 0;
-      if (status < 200 || status >= 300) {
-        throw ProviderApiException(
-          'Cloudflare R2 上传失败 (HTTP $status)：${ProviderHttpHelper.extractErrorMessage(resp.data, status)}',
-          statusCode: status,
-          rawPayload: resp.data is String ? resp.data as String : '${resp.data}',
-        );
+      if (publicDomain.isNotEmpty) {
+        _urlCache[cacheKey] = url;
+        if (!bypassCache && db != null) {
+          await db!.putHostedImageUrl(cacheKey, url);
+        }
       }
+      return url;
+    } finally {
+      if (ownsDio) dio.close();
     }
-
-    final url = _resolveR2AccessUrl(
-      cloudSync: cloudSync,
-      publicDomain: publicDomain,
-      fullObjectKey: refKey,
-    );
-    if (publicDomain.isNotEmpty) {
-      _urlCache[cacheKey] = url;
-      if (!bypassCache && db != null) {
-        await db!.putHostedImageUrl(cacheKey, url);
-      }
-    }
-    return url;
   }
 
   Future<String> _uploadToHttpImageHost({
@@ -479,129 +559,134 @@ class ImageHostService {
     final token = config.token.trim();
 
     final dio = _customDio ?? ProviderHttpHelper.createDio(60);
-    final headers = <String, dynamic>{
-      'Accept': 'application/json',
-    };
+    final ownsDio = _customDio == null;
+    try {
+      final headers = <String, dynamic>{
+        'Accept': 'application/json',
+      };
 
-    dynamic body;
-    switch (config.type) {
-      case ImageHostTypes.lskyPro:
-        if (token.isNotEmpty) {
-          headers['Authorization'] =
-              token.startsWith('Bearer ') ? token : 'Bearer $token';
-        }
-        body = FormData.fromMap({
-          'file': MultipartFile.fromBytes(
-            bytes,
-            filename: filename,
-            contentType: DioMediaType.parse(mime),
-          ),
-          if (config.strategyId.trim().isNotEmpty)
-            'strategy_id': config.strategyId.trim(),
-        });
-        break;
+      dynamic body;
+      switch (config.type) {
+        case ImageHostTypes.lskyPro:
+          if (token.isNotEmpty) {
+            headers['Authorization'] =
+                token.startsWith('Bearer ') ? token : 'Bearer $token';
+          }
+          body = FormData.fromMap({
+            'file': MultipartFile.fromBytes(
+              bytes,
+              filename: filename,
+              contentType: DioMediaType.parse(mime),
+            ),
+            if (config.strategyId.trim().isNotEmpty)
+              'strategy_id': config.strategyId.trim(),
+          });
+          break;
 
-      case ImageHostTypes.chevereto:
-        if (token.isNotEmpty) headers['X-API-Key'] = token;
-        body = FormData.fromMap({
-          'source': MultipartFile.fromBytes(
-            bytes,
-            filename: filename,
-            contentType: DioMediaType.parse(mime),
-          ),
-          if (token.isNotEmpty) 'key': token,
-          'format': 'json',
-        });
-        break;
+        case ImageHostTypes.chevereto:
+          if (token.isNotEmpty) headers['X-API-Key'] = token;
+          body = FormData.fromMap({
+            'source': MultipartFile.fromBytes(
+              bytes,
+              filename: filename,
+              contentType: DioMediaType.parse(mime),
+            ),
+            if (token.isNotEmpty) 'key': token,
+            'format': 'json',
+          });
+          break;
 
-      case ImageHostTypes.smms:
-        if (token.isNotEmpty) headers['Authorization'] = token;
-        body = FormData.fromMap({
-          'smfile': MultipartFile.fromBytes(
-            bytes,
-            filename: filename,
-            contentType: DioMediaType.parse(mime),
-          ),
-        });
-        break;
+        case ImageHostTypes.smms:
+          if (token.isNotEmpty) headers['Authorization'] = token;
+          body = FormData.fromMap({
+            'smfile': MultipartFile.fromBytes(
+              bytes,
+              filename: filename,
+              contentType: DioMediaType.parse(mime),
+            ),
+          });
+          break;
 
-      case ImageHostTypes.imgbb:
-        body = FormData.fromMap({
-          'key': token,
-          'image': base64Encode(bytes),
-        });
-        break;
+        case ImageHostTypes.imgbb:
+          body = FormData.fromMap({
+            'key': token,
+            'image': base64Encode(bytes),
+          });
+          break;
 
-      case ImageHostTypes.easyImages:
-        body = FormData.fromMap({
-          'image': MultipartFile.fromBytes(
-            bytes,
-            filename: filename,
-            contentType: DioMediaType.parse(mime),
-          ),
-          if (token.isNotEmpty) 'token': token,
-        });
-        break;
+        case ImageHostTypes.easyImages:
+          body = FormData.fromMap({
+            'image': MultipartFile.fromBytes(
+              bytes,
+              filename: filename,
+              contentType: DioMediaType.parse(mime),
+            ),
+            if (token.isNotEmpty) 'token': token,
+          });
+          break;
 
-      case ImageHostTypes.cfImgBed:
-        body = FormData.fromMap({
-          'file': MultipartFile.fromBytes(
-            bytes,
-            filename: filename,
-            contentType: DioMediaType.parse(mime),
-          ),
-        });
-        break;
+        case ImageHostTypes.cfImgBed:
+          body = FormData.fromMap({
+            'file': MultipartFile.fromBytes(
+              bytes,
+              filename: filename,
+              contentType: DioMediaType.parse(mime),
+            ),
+          });
+          break;
 
-      case ImageHostTypes.custom:
-      default:
-        final field = config.customFileField.trim().isNotEmpty
-            ? config.customFileField.trim()
-            : 'file';
-        if (token.isNotEmpty && config.customAuthHeader.trim().isNotEmpty) {
-          headers[config.customAuthHeader.trim()] =
-              '${config.customAuthPrefix}$token';
-        }
-        body = FormData.fromMap({
-          field: MultipartFile.fromBytes(
-            bytes,
-            filename: filename,
-            contentType: DioMediaType.parse(mime),
-          ),
-        });
-        break;
-    }
+        case ImageHostTypes.custom:
+        default:
+          final field = config.customFileField.trim().isNotEmpty
+              ? config.customFileField.trim()
+              : 'file';
+          if (token.isNotEmpty && config.customAuthHeader.trim().isNotEmpty) {
+            headers[config.customAuthHeader.trim()] =
+                '${config.customAuthPrefix}$token';
+          }
+          body = FormData.fromMap({
+            field: MultipartFile.fromBytes(
+              bytes,
+              filename: filename,
+              contentType: DioMediaType.parse(mime),
+            ),
+          });
+          break;
+      }
 
-    final resp = await dio.post(
-      endpoint,
-      data: body,
-      cancelToken: cancelToken,
-      options: Options(headers: headers),
-    );
-
-    final status = resp.statusCode ?? 0;
-    if (status < 200 || status >= 300) {
-      throw ProviderApiException(
-        '图床上传失败 (HTTP $status)：${ProviderHttpHelper.extractErrorMessage(resp.data, status)}',
-        statusCode: status,
-        rawPayload: resp.data is String ? resp.data as String : jsonEncode(resp.data),
+      final resp = await dio.post(
+        endpoint,
+        data: body,
+        cancelToken: cancelToken,
+        options: Options(headers: headers),
       );
-    }
 
-    final url = extractDirectUrl(config, resp.data, endpoint);
-    if (url == null || url.isEmpty) {
-      final msg = ProviderHttpHelper.extractErrorMessage(resp.data, status);
-      throw ProviderApiException(
-        '图床未返回可识别的图片直链（$msg）',
-        rawPayload: resp.data is String ? resp.data as String : jsonEncode(resp.data),
-      );
-    }
+      final status = resp.statusCode ?? 0;
+      if (status < 200 || status >= 300) {
+        throw ProviderApiException(
+          '图床上传失败 (HTTP $status)：${ProviderHttpHelper.extractErrorMessage(resp.data, status)}',
+          statusCode: status,
+          rawPayload: resp.data is String ? resp.data as String : jsonEncode(resp.data),
+        );
+      }
 
-    _urlCache[cacheKey] = url;
-    if (!bypassCache && db != null) {
-      await db!.putHostedImageUrl(cacheKey, url);
+      final url = extractDirectUrl(config, resp.data, endpoint);
+      if (url == null || url.isEmpty) {
+        final msg = ProviderHttpHelper.extractErrorMessage(resp.data, status);
+        throw ProviderApiException(
+          '图床未返回可识别的图片直链（$msg）',
+          rawPayload: resp.data is String ? resp.data as String : jsonEncode(resp.data),
+        );
+      }
+
+      _urlCache[cacheKey] = url;
+      if (!bypassCache && db != null) {
+        await db!.putHostedImageUrl(cacheKey, url);
+      }
+      return url;
+    } finally {
+      if (ownsDio) dio.close();
     }
-    return url;
   }
 
   /// 测试图床配置（上传一张 1x1 透明 PNG 并返回直链）
@@ -620,5 +705,55 @@ class ImageHostService {
       cloudSync: cloudSync,
       bypassCache: true,
     );
+  }
+}
+
+/// 并发去重上传控制器：隔离每个等待者的 CancelToken，仅当所有等待者都取消时才中断底层网络上传
+class _InFlightUpload {
+  final CancelToken innerCancel = CancelToken();
+  final Completer<String> completer = Completer<String>();
+  int _activeWaiters = 0;
+
+  Future<String> wait(CancelToken? callerCancel) {
+    if (callerCancel?.isCancelled == true) {
+      return Future.error(
+        DioException.requestCancelled(
+          requestOptions: RequestOptions(path: 'image_host_upload'),
+          reason: callerCancel?.cancelError ?? 'cancelled',
+        ),
+      );
+    }
+    _activeWaiters++;
+    final waiter = Completer<String>();
+    var settled = false;
+
+    void onCallerCancelled(DioException err) {
+      if (settled) return;
+      settled = true;
+      _activeWaiters--;
+      if (_activeWaiters <= 0 && !innerCancel.isCancelled) {
+        innerCancel.cancel('all waiters cancelled');
+      }
+      if (!waiter.isCompleted) waiter.completeError(err);
+    }
+
+    callerCancel?.whenCancel.then(onCallerCancelled);
+
+    completer.future.then(
+      (value) {
+        if (settled) return;
+        settled = true;
+        _activeWaiters--;
+        if (!waiter.isCompleted) waiter.complete(value);
+      },
+      onError: (Object err, StackTrace st) {
+        if (settled) return;
+        settled = true;
+        _activeWaiters--;
+        if (!waiter.isCompleted) waiter.completeError(err, st);
+      },
+    );
+
+    return waiter.future;
   }
 }

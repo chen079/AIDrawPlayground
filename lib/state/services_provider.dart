@@ -51,7 +51,7 @@ final lanSyncServiceProvider = Provider<LanSyncService>((ref) {
     cloudSyncService: ref.watch(cloudSyncServiceProvider),
   );
   ref.onDispose(() {
-    service.stopServer();
+    service.dispose();
   });
   return service;
 });

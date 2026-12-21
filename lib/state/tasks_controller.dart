@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -971,7 +972,7 @@ class TasksNotifier extends Notifier<TasksState> {
     });
 
     if (oldPartials.isNotEmpty) {
-      final stillUsed = _collectAllReferencedIds(state.tasks);
+      final stillUsed = await _collectAllReferencedIds(state.tasks);
       await imageStore.deleteIfUnreferenced(oldPartials, stillUsed);
     }
 
@@ -1151,6 +1152,7 @@ class TasksNotifier extends Notifier<TasksState> {
         id: c.id,
         name: trimmed,
         createdAt: c.createdAt,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
       );
       return updated!;
     }).toList();
@@ -1186,7 +1188,7 @@ class TasksNotifier extends Notifier<TasksState> {
         imageDimensions: nextDims,
       ),
     );
-    final stillUsed = _collectAllReferencedIds(state.tasks);
+    final stillUsed = await _collectAllReferencedIds(state.tasks);
     await ref.read(imageStoreProvider).deleteIfUnreferenced([imageId], stillUsed);
   }
 
@@ -1237,7 +1239,7 @@ class TasksNotifier extends Notifier<TasksState> {
     return count;
   }
 
-  /// 按勾选项清空本机数据（配置 / 任务与图片）
+  /// 按勾选项清空本机数据（配置 / 任务与图片；仅回收不再被资产库引用的图片，绝不误删风格/角色资产库原图）
   Future<void> clearLocalData({
     required bool clearConfig,
     required bool clearTasks,
@@ -1250,7 +1252,16 @@ class TasksNotifier extends Notifier<TasksState> {
       _activeCancels.clear();
       _batchCancelled = true;
       await db.clearTasksAndConversations();
-      await ref.read(imageStoreProvider).clearAllImages();
+
+      // 保留所有资产库（包括尚未加载到内存的持久化记录）引用的图片，仅删除孤立任务/对话图片
+      final preservedAssetIds = await _collectPersistedAssetImageIds();
+      final imageStore = ref.read(imageStoreProvider);
+      if (preservedAssetIds.isEmpty) {
+        await imageStore.clearAllImages();
+      } else {
+        final allStoredIds = await imageStore.listImageIds();
+        await imageStore.deleteIfUnreferenced(allStoredIds, preservedAssetIds);
+      }
       state = const TasksState(initialized: true);
       await _syncKeepAlive();
     }
@@ -1285,16 +1296,35 @@ class TasksNotifier extends Notifier<TasksState> {
         if (target.markupImageId != null) target.markupImageId!,
         if (target.partialPreviewImageId != null) target.partialPreviewImageId!,
       };
-      final stillUsed = _collectAllReferencedIds(remaining);
+      final stillUsed = await _collectAllReferencedIds(remaining);
       await ref.read(imageStoreProvider).deleteIfUnreferenced(candidates, stillUsed);
     }
     await _syncKeepAlive();
   }
 
-  Set<String> _collectAllReferencedIds(List<TaskRecord> tasks) {
-    final stillUsed = <String>{
+  Future<Set<String>> _collectPersistedAssetImageIds() async {
+    final ids = <String>{
       ...ref.read(referenceAssetsProvider).referencedImageIds,
     };
+    try {
+      final raw = await ref.read(localDatabaseProvider).getKv('reference_assets_v1');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final entry in decoded) {
+            if (entry is Map) {
+              final imgId = entry['imageId'];
+              if (imgId is String && imgId.isNotEmpty) ids.add(imgId);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return ids;
+  }
+
+  Future<Set<String>> _collectAllReferencedIds(List<TaskRecord> tasks) async {
+    final stillUsed = await _collectPersistedAssetImageIds();
     for (final t in tasks) {
       stillUsed.addAll(t.outputImageIds);
       stillUsed.addAll(t.transparentOriginalImages);
@@ -1304,6 +1334,20 @@ class TasksNotifier extends Notifier<TasksState> {
       if (t.markupImageId != null) stillUsed.add(t.markupImageId!);
       if (t.partialPreviewImageId != null) stillUsed.add(t.partialPreviewImageId!);
     }
+    // 纳入所有 Agent 对话及历史分支中引用的图片，防止删除生图任务时误删 Agent 对话图片
+    try {
+      final convs = await ref.read(localDatabaseProvider).loadAgentConversations();
+      for (final c in convs) {
+        for (final m in c.messages) {
+          stillUsed.addAll(m.imageIds);
+        }
+        for (final branch in c.branches) {
+          for (final m in branch) {
+            stillUsed.addAll(m.imageIds);
+          }
+        }
+      }
+    } catch (_) {}
     return stillUsed;
   }
 
@@ -1312,9 +1356,15 @@ class TasksNotifier extends Notifier<TasksState> {
     TaskRecord Function(TaskRecord current) updater,
   ) async {
     TaskRecord? modified;
+    final now = DateTime.now().millisecondsSinceEpoch;
     final nextList = state.tasks.map((t) {
       if (t.id != taskId) return t;
-      modified = updater(t);
+      final next = updater(t);
+      modified = next.copyWith(
+        updatedAt: (next.updatedAt != null && next.updatedAt! > now)
+            ? next.updatedAt
+            : now,
+      );
       return modified!;
     }).toList();
     if (modified != null) {

@@ -8,6 +8,10 @@ import '../domain/image_utils.dart';
 /// 基于 SHA-256 的内容寻址本地图片仓库，同时支持以 `local:<path>` 前缀零复制直连外部本地文件
 class ImageStore {
   static const String linkedFilePrefix = 'local:';
+  static final RegExp canonicalIdPattern =
+      RegExp(r'^[a-fA-F0-9]{64}\.[a-zA-Z0-9]{2,6}$');
+  static final RegExp _safeStoreFileNameRe =
+      RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$');
 
   static bool isLinkedFileId(String imageId) =>
       imageId.startsWith(linkedFilePrefix);
@@ -17,6 +21,50 @@ class ImageStore {
 
   static String makeLinkedFileId(String filePath) =>
       '$linkedFilePrefix${p.normalize(filePath)}';
+
+  /// 校验是否为合法的沙箱内图片文件名（禁止路径穿越、`local:` 前缀、盘符或控制字符）
+  static bool isSafeStoreImageId(String imageId) {
+    if (imageId.isEmpty || isLinkedFileId(imageId)) return false;
+    if (imageId.contains('..') ||
+        imageId.contains('/') ||
+        imageId.contains('\\') ||
+        imageId.contains(':') ||
+        imageId.startsWith('.tmp.')) {
+      return false;
+    }
+    return _safeStoreFileNameRe.hasMatch(imageId) && p.basename(imageId) == imageId;
+  }
+
+  String? _resolveSafeStorePath(Directory dir, String imageId) {
+    if (!isSafeStoreImageId(imageId)) return null;
+    final normDir = p.normalize(dir.absolute.path);
+    final resolved = p.normalize(p.join(normDir, imageId));
+    if (!p.isWithin(normDir, resolved)) return null;
+    return resolved;
+  }
+
+  static int _tmpSeq = 0;
+
+  Future<void> _writeAtomically(Directory dir, String targetPath, Uint8List bytes) async {
+    final tmpName =
+        '.tmp.${pid}_${DateTime.now().microsecondsSinceEpoch}_${++_tmpSeq}';
+    final tmpFile = File(p.join(dir.path, tmpName));
+    try {
+      await tmpFile.writeAsBytes(bytes, flush: true);
+      final target = File(targetPath);
+      if (await target.exists()) {
+        try {
+          await target.delete();
+        } catch (_) {}
+      }
+      await tmpFile.rename(targetPath);
+    } catch (e) {
+      try {
+        if (await tmpFile.exists()) await tmpFile.delete();
+      } catch (_) {}
+      rethrow;
+    }
+  }
 
   Directory? _dir;
   final Directory? customDir;
@@ -38,6 +86,7 @@ class ImageStore {
           continue;
         }
         final name = p.basename(entity.path);
+        if (!isSafeStoreImageId(name)) continue;
         ids.add(name);
         nextCache[name] = entity.path;
       }
@@ -53,11 +102,13 @@ class ImageStore {
     if (isLinkedFileId(imageId)) {
       return linkedFilePath(imageId);
     }
+    if (!isSafeStoreImageId(imageId)) return null;
     final cached = _pathCache[imageId];
     if (cached != null) return cached;
     final baseDir = _dir ?? customDir;
     if (baseDir != null && _knownIds != null && _knownIds!.contains(imageId)) {
-      final path = p.join(baseDir.path, imageId);
+      final path = _resolveSafeStorePath(baseDir, imageId);
+      if (path == null) return null;
       _pathCache[imageId] = path;
       return path;
     }
@@ -75,17 +126,28 @@ class ImageStore {
     return base;
   }
 
-  /// 保存图片字节并返回唯一 imageId（格式：`<sha256>.<ext>`）
+  /// 保存图片字节并返回唯一 imageId（格式：`<sha256>.<ext>`，原子落盘防止中断产生半截损坏文件）
   Future<String> saveBytes(Uint8List bytes, {String? mimeType}) async {
     final mime = mimeType ?? ImageUtils.detectMimeFromBytes(bytes);
     final ext = ImageUtils.extensionFromMime(mime);
     final hash = ImageUtils.sha256Hex(bytes);
     final id = '$hash.$ext';
     final dir = await imagesDir;
-    final filePath = p.join(dir.path, id);
+    final filePath = _resolveSafeStorePath(dir, id);
+    if (filePath == null) {
+      throw FormatException('非法的图片 ID：$id');
+    }
     final file = File(filePath);
-    if (!await file.exists()) {
-      await file.writeAsBytes(bytes, flush: true);
+    var shouldWrite = !await file.exists();
+    if (!shouldWrite) {
+      try {
+        shouldWrite = await file.length() == 0;
+      } catch (_) {
+        shouldWrite = true;
+      }
+    }
+    if (shouldWrite) {
+      await _writeAtomically(dir, filePath, bytes);
     }
     _pathCache[id] = filePath;
     _knownIds?.add(id);
@@ -97,10 +159,18 @@ class ImageStore {
       final fp = linkedFilePath(imageId);
       return await File(fp).exists() ? fp : null;
     }
+    if (!isSafeStoreImageId(imageId)) return null;
     final cached = _pathCache[imageId];
-    if (cached != null) return cached;
+    if (cached != null) {
+      if (await File(cached).exists()) {
+        return cached;
+      }
+      _pathCache.remove(imageId);
+      _knownIds?.remove(imageId);
+    }
     final dir = await imagesDir;
-    final filePath = p.join(dir.path, imageId);
+    final filePath = _resolveSafeStorePath(dir, imageId);
+    if (filePath == null) return null;
     if (await File(filePath).exists()) {
       _pathCache[imageId] = filePath;
       _knownIds?.add(imageId);
@@ -112,6 +182,9 @@ class ImageStore {
   File fileForSync(String imageId) {
     if (isLinkedFileId(imageId)) {
       return File(linkedFilePath(imageId));
+    }
+    if (!isSafeStoreImageId(imageId)) {
+      throw ArgumentError.value(imageId, 'imageId', '非法的沙箱图片 ID');
     }
     final cached = _pathCache[imageId];
     if (cached != null) return File(cached);
@@ -140,8 +213,8 @@ class ImageStore {
     Set<String> stillReferencedIds,
   ) async {
     for (final id in candidateIds) {
-      // 严禁删除用户电脑上直连引用的原始文件
-      if (isLinkedFileId(id)) continue;
+      // 严禁删除用户电脑上直连引用的原始文件或非法路径
+      if (isLinkedFileId(id) || !isSafeStoreImageId(id)) continue;
       if (stillReferencedIds.contains(id)) continue;
       final filePath = await getFilePath(id);
       if (filePath != null) {
@@ -154,12 +227,24 @@ class ImageStore {
     }
   }
 
-  /// 按指定 imageId 写入字节（供云同步下载恢复原 ID 使用）
+  /// 按指定 imageId 原子写入字节（供云同步/备份恢复使用；强制边界校验 + 标准 SHA-256 哈希核验）
   Future<void> saveRawWithId(String imageId, Uint8List bytes) async {
     if (bytes.isEmpty) return;
+    if (!isSafeStoreImageId(imageId)) {
+      throw FormatException('拒绝写入非法图片 ID：$imageId');
+    }
+    if (canonicalIdPattern.hasMatch(imageId)) {
+      final expectedHash = imageId.substring(0, 64).toLowerCase();
+      final actualHash = ImageUtils.sha256Hex(bytes).toLowerCase();
+      if (actualHash != expectedHash) {
+        throw FormatException('图片内容 SHA-256 校验失败：$imageId');
+      }
+    }
     final dir = await imagesDir;
-    final safeName = p.basename(imageId);
-    final filePath = p.join(dir.path, safeName);
+    final filePath = _resolveSafeStorePath(dir, imageId);
+    if (filePath == null) {
+      throw FormatException('图片路径越界：$imageId');
+    }
     final file = File(filePath);
     var shouldWrite = !await file.exists();
     if (!shouldWrite) {
@@ -170,10 +255,10 @@ class ImageStore {
       }
     }
     if (shouldWrite) {
-      await file.writeAsBytes(bytes, flush: true);
+      await _writeAtomically(dir, filePath, bytes);
     }
-    _pathCache[safeName] = filePath;
-    _knownIds?.add(safeName);
+    _pathCache[imageId] = filePath;
+    _knownIds?.add(imageId);
   }
 
   Future<Set<String>> listImageIds() async {
@@ -181,12 +266,14 @@ class ImageStore {
     final ids = <String>{};
     await for (final entity in dir.list()) {
       if (entity is File) {
+        final name = p.basename(entity.path);
+        if (!isSafeStoreImageId(name)) continue;
         try {
           if (await entity.length() <= 0) continue;
         } catch (_) {
           continue;
         }
-        ids.add(p.basename(entity.path));
+        ids.add(name);
       }
     }
     return ids;

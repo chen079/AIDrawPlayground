@@ -830,5 +830,11 @@ class ApiProfile {
       };
 
   @override
-  String toString() => jsonEncode(toJson());
+  String toString() {
+    final redacted = toJson();
+    if ((redacted['apiKey'] as String?)?.isNotEmpty == true) {
+      redacted['apiKey'] = '***redacted***';
+    }
+    return jsonEncode(redacted);
+  }
 }

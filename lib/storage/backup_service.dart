@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/agent_models.dart';
 import '../models/app_settings.dart';
+import '../models/reference_asset.dart';
 import '../models/task_models.dart';
 import 'image_store.dart';
 import 'local_database.dart';
@@ -23,12 +25,49 @@ class BackupImportSummary {
 }
 
 class BackupService {
+  static const int _maxZipEntries = 50000;
+  static const int _maxZipSingleEntryBytes = 100 * 1024 * 1024; // 100 MB
+  static const int _maxZipTotalBytes = 2 * 1024 * 1024 * 1024; // 2 GB
+
   final LocalDatabase db;
   final ImageStore imageStore;
+  final Directory? tempDirOverride;
 
-  BackupService({required this.db, required this.imageStore});
+  BackupService({
+    required this.db,
+    required this.imageStore,
+    this.tempDirOverride,
+  });
 
-  /// 导出 ZIP 备份（支持选择是否包含配置、任务与图片、API Key）
+  Future<Directory> _resolveTempDir() async =>
+      tempDirOverride ?? await getTemporaryDirectory();
+
+  /// 清理临时目录中超过 1 小时的历史导出 ZIP（防止残留占空间）
+  Future<void> cleanupOldTempBackups({
+    Duration maxAge = const Duration(hours: 1),
+  }) async {
+    try {
+      final tempDir = await _resolveTempDir();
+      if (!await tempDir.exists()) return;
+      final cutoff = DateTime.now().subtract(maxAge);
+      await for (final entity in tempDir.list()) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (!name.startsWith('ai_draw_backup_') &&
+            !name.startsWith('ai_draw_selected_')) {
+          continue;
+        }
+        try {
+          final stat = await entity.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  /// 导出 ZIP 备份（支持选择是否包含配置、任务与图片、API Key；默认彻底脱敏所有密钥与凭据）
   Future<File> exportFullBackupZip({
     bool includeApiKeys = false,
     bool includeConfig = true,
@@ -37,6 +76,7 @@ class BackupService {
     if (!includeConfig && !includeTasks) {
       throw const FormatException('请至少选择一项要导出的数据');
     }
+    await cleanupOldTempBackups();
     final manifest = <String, dynamic>{
       'schema': 'ai_draw_playground_backup_v1',
       'exportedAt': DateTime.now().toIso8601String(),
@@ -50,6 +90,13 @@ class BackupService {
               profiles: settings.profiles
                   .map((p) => p.copyWith(apiKey: ''))
                   .toList(),
+              imageHost: settings.imageHost.copyWith(token: ''),
+              cloudSync: settings.cloudSync.copyWith(
+                s3AccessKeyId: '',
+                s3SecretAccessKey: '',
+                webdavUsername: '',
+                webdavPassword: '',
+              ),
             );
       manifest['settings'] = exportedSettings.toJson();
     }
@@ -93,7 +140,7 @@ class BackupService {
     }
 
     final zipBytes = ZipEncoder().encode(archive);
-    final tempDir = await getTemporaryDirectory();
+    final tempDir = await _resolveTempDir();
     final ts = DateTime.now().millisecondsSinceEpoch;
     final outFile = File(p.join(tempDir.path, 'ai_draw_backup_$ts.zip'));
     await outFile.writeAsBytes(zipBytes, flush: true);
@@ -120,7 +167,7 @@ class BackupService {
       throw const FormatException('所选任务中没有可导出的生成图片');
     }
     final zipBytes = ZipEncoder().encode(archive);
-    final tempDir = await getTemporaryDirectory();
+    final tempDir = await _resolveTempDir();
     final ts = DateTime.now().millisecondsSinceEpoch;
     final outFile = File(p.join(tempDir.path, 'ai_draw_selected_$ts.zip'));
     await outFile.writeAsBytes(zipBytes, flush: true);
@@ -143,18 +190,30 @@ class BackupService {
     if (file.path.toLowerCase().endsWith('.zip') ||
         (bytes.length >= 2 && bytes[0] == 0x50 && bytes[1] == 0x4B)) {
       final archive = ZipDecoder().decodeBytes(bytes);
+      if (archive.files.length > _maxZipEntries) {
+        throw const FormatException('备份压缩包文件数量超出安全上限');
+      }
       ArchiveFile? manifestFile;
-      final dir = await imageStore.imagesDir;
+      final imageEntries = <(String filename, ArchiveFile entry)>[];
+      var totalUncompressed = 0;
+
+      // 1. 先校验压缩包边界与 manifest.json，校验通过后再落盘图片（防止 Zip Bomb 与半写入污染）
       for (final entry in archive.files) {
         if (!entry.isFile) continue;
+        final declaredSize = entry.size;
+        if (declaredSize > _maxZipSingleEntryBytes) {
+          throw FormatException('备份中单个文件过大：${entry.name}');
+        }
+        totalUncompressed += declaredSize;
+        if (totalUncompressed > _maxZipTotalBytes) {
+          throw const FormatException('备份解压后总大小超出安全上限');
+        }
         if (entry.name == 'manifest.json') {
           manifestFile = entry;
         } else if (importTasks && entry.name.startsWith('images/')) {
           final filename = p.basename(entry.name);
-          final out = File(p.join(dir.path, filename));
-          if (!await out.exists()) {
-            await out.writeAsBytes(entry.content as List<int>, flush: true);
-            importedImages++;
+          if (ImageStore.isSafeStoreImageId(filename)) {
+            imageEntries.add((filename, entry));
           }
         }
       }
@@ -164,6 +223,22 @@ class BackupService {
       manifest = Map<String, dynamic>.from(
         jsonDecode(utf8.decode(manifestFile.content as List<int>)) as Map,
       );
+
+      for (final (filename, entry) in imageEntries) {
+        final rawBytes = Uint8List.fromList(entry.content as List<int>);
+        if (rawBytes.isEmpty || rawBytes.length > _maxZipSingleEntryBytes) {
+          continue;
+        }
+        final existing = await imageStore.getFilePath(filename);
+        if (existing == null) {
+          try {
+            await imageStore.saveRawWithId(filename, rawBytes);
+            importedImages++;
+          } catch (_) {
+            // 跳过损坏或哈希不匹配的图片条目
+          }
+        }
+      }
     } else {
       manifest = Map<String, dynamic>.from(jsonDecode(utf8.decode(bytes)) as Map);
     }
@@ -196,9 +271,9 @@ class BackupService {
     if (importTasks && manifest['tasks'] is List) {
       for (final raw in manifest['tasks'] as List) {
         if (raw is Map) {
-          final task = TaskRecord.fromJson(Map<String, dynamic>.from(raw));
-          if (task.id.isNotEmpty) {
-            await db.putTask(task);
+          final parsed = TaskRecord.fromJson(Map<String, dynamic>.from(raw));
+          if (parsed.id.isNotEmpty) {
+            await db.putTask(_sanitizeTaskRecord(parsed));
             importedTasks++;
           }
         }
@@ -221,20 +296,37 @@ class BackupService {
         if (raw is Map) {
           final conv = AgentConversation.fromJson(Map<String, dynamic>.from(raw));
           if (conv.id.isNotEmpty) {
-            await db.putAgentConversation(conv);
+            await db.putAgentConversation(_sanitizeConversation(conv));
           }
         }
       }
     }
 
     if (importTasks && manifest['referenceAssetLibraries'] is List) {
-      await db.putKv(
-        'reference_asset_libraries_v1',
-        jsonEncode(manifest['referenceAssetLibraries']),
-      );
+      final sanitizedLibs = (manifest['referenceAssetLibraries'] as List)
+          .whereType<Map>()
+          .map((e) => AssetLibrary.fromJson(Map<String, dynamic>.from(e)))
+          .where((l) => l.id.isNotEmpty)
+          .map(
+            (l) => l.copyWith(
+              clearLinkedFolderPath: true,
+              clearSourceAlbumName: true,
+              syncToAlbum: false,
+              updatedAt: l.updatedAt,
+            ),
+          )
+          .map((l) => l.toJson())
+          .toList();
+      await db.putKv('reference_asset_libraries_v1', jsonEncode(sanitizedLibs));
     }
     if (importTasks && manifest['referenceAssets'] is List) {
-      await db.putKv('reference_assets_v1', jsonEncode(manifest['referenceAssets']));
+      final sanitizedAssets = (manifest['referenceAssets'] as List)
+          .whereType<Map>()
+          .map((e) => ReferenceAssetItem.fromJson(Map<String, dynamic>.from(e)))
+          .where((a) => a.id.isNotEmpty && ImageStore.isSafeStoreImageId(a.imageId))
+          .map((a) => a.toJson())
+          .toList();
+      await db.putKv('reference_assets_v1', jsonEncode(sanitizedAssets));
     }
     if (importTasks && manifest['referenceAssetPacks'] is List) {
       await db.putKv(
@@ -247,6 +339,68 @@ class BackupService {
       importedTasks: importedTasks,
       importedProfiles: importedProfiles,
       importedImages: importedImages,
+    );
+  }
+
+  static List<String> _safeIdList(List<String> ids) =>
+      ids.where(ImageStore.isSafeStoreImageId).toList();
+
+  static String? _safeNullableId(String? id) =>
+      (id != null && ImageStore.isSafeStoreImageId(id)) ? id : null;
+
+  static TaskRecord _sanitizeTaskRecord(TaskRecord t) {
+    final safeDims = <String, ImageDimensions>{};
+    t.imageDimensions.forEach((k, v) {
+      if (ImageStore.isSafeStoreImageId(k)) safeDims[k] = v;
+    });
+    return TaskRecord(
+      id: t.id,
+      prompt: t.prompt,
+      params: t.params,
+      status: t.status,
+      createdAt: t.createdAt,
+      startedAt: t.startedAt,
+      finishedAt: t.finishedAt,
+      elapsedMs: t.elapsedMs,
+      apiProfileId: t.apiProfileId,
+      apiProfileName: t.apiProfileName,
+      apiProvider: t.apiProvider,
+      apiModel: t.apiModel,
+      apiMode: t.apiMode,
+      inputImageIds: _safeIdList(t.inputImageIds),
+      inputImageRoles: t.inputImageRoles,
+      inputImageRoleNotes: t.inputImageRoleNotes,
+      referencedLibraryIds: t.referencedLibraryIds,
+      autoSaveLibraryIds: t.autoSaveLibraryIds,
+      maskImageId: _safeNullableId(t.maskImageId),
+      markupImageId: _safeNullableId(t.markupImageId),
+      outputImageIds: _safeIdList(t.outputImageIds),
+      transparentOriginalImages: _safeIdList(t.transparentOriginalImages),
+      streamPartialImageIds: _safeIdList(t.streamPartialImageIds),
+      rawImageUrls: t.rawImageUrls,
+      remoteOutputs: t.remoteOutputs,
+      imageDimensions: safeDims,
+      partialPreviewImageId: _safeNullableId(t.partialPreviewImageId),
+      revisedPrompts: t.revisedPrompts,
+      actualParams: t.actualParams,
+      searchSources: t.searchSources,
+      error: t.error,
+      rawErrorPayload: t.rawErrorPayload,
+      rawResponsePayload: t.rawResponsePayload,
+      favorite: t.favorite,
+      favoriteCollectionIds: t.favoriteCollectionIds,
+      asyncJob: t.asyncJob,
+      agentConversationId: t.agentConversationId,
+      agentRoundId: t.agentRoundId,
+    );
+  }
+
+  static AgentConversation _sanitizeConversation(AgentConversation conv) {
+    AgentMessage cleanMsg(AgentMessage m) =>
+        m.copyWith(imageIds: _safeIdList(m.imageIds));
+    return conv.copyWith(
+      messages: conv.messages.map(cleanMsg).toList(),
+      branches: conv.branches.map((b) => b.map(cleanMsg).toList()).toList(),
     );
   }
 }

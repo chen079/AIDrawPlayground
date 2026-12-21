@@ -286,6 +286,8 @@ class TaskRecord {
   final int createdAt;
   final int? startedAt;
   final int? finishedAt;
+  /// 最近一次元数据或内容更新时间（用于跨端 LWW 合并，收藏/分组/删图等变更均会刷新）
+  final int? updatedAt;
   final int? elapsedMs;
   final String? apiProfileId;
   final String? apiProfileName;
@@ -330,6 +332,7 @@ class TaskRecord {
     required this.createdAt,
     this.startedAt,
     this.finishedAt,
+    this.updatedAt,
     this.elapsedMs,
     this.apiProfileId,
     this.apiProfileName,
@@ -368,12 +371,16 @@ class TaskRecord {
     return partialPreviewImageId;
   }
 
+  /// 跨端同步 LWW 版本时间戳（优先使用独立 updatedAt，向后兼容旧记录）
+  int get syncVersion => updatedAt ?? finishedAt ?? startedAt ?? createdAt;
+
   TaskRecord copyWith({
     String? prompt,
     TaskParams? params,
     TaskStatus? status,
     int? startedAt,
     int? finishedAt,
+    int? updatedAt,
     int? elapsedMs,
     String? apiProfileId,
     String? apiProfileName,
@@ -415,6 +422,7 @@ class TaskRecord {
       createdAt: createdAt,
       startedAt: startedAt ?? this.startedAt,
       finishedAt: finishedAt ?? this.finishedAt,
+      updatedAt: updatedAt ?? this.updatedAt,
       elapsedMs: elapsedMs ?? this.elapsedMs,
       apiProfileId: apiProfileId ?? this.apiProfileId,
       apiProfileName: apiProfileName ?? this.apiProfileName,
@@ -473,6 +481,7 @@ class TaskRecord {
       createdAt: (json['createdAt'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
       startedAt: (json['startedAt'] as num?)?.toInt(),
       finishedAt: (json['finishedAt'] as num?)?.toInt(),
+      updatedAt: (json['updatedAt'] as num?)?.toInt(),
       elapsedMs: (json['elapsedMs'] as num?)?.toInt(),
       apiProfileId: json['apiProfileId'] as String?,
       apiProfileName: json['apiProfileName'] as String?,
@@ -533,6 +542,7 @@ class TaskRecord {
         'createdAt': createdAt,
         if (startedAt != null) 'startedAt': startedAt,
         if (finishedAt != null) 'finishedAt': finishedAt,
+        if (updatedAt != null) 'updatedAt': updatedAt,
         if (elapsedMs != null) 'elapsedMs': elapsedMs,
         if (apiProfileId != null) 'apiProfileId': apiProfileId,
         if (apiProfileName != null) 'apiProfileName': apiProfileName,
@@ -732,18 +742,22 @@ class FavoriteCollection {
   final String id;
   final String name;
   final int createdAt;
+  final int updatedAt;
 
   const FavoriteCollection({
     required this.id,
     required this.name,
     required this.createdAt,
-  });
+    int? updatedAt,
+  }) : updatedAt = updatedAt ?? createdAt;
 
   factory FavoriteCollection.fromJson(Map<String, dynamic> json) {
+    final created = (json['createdAt'] as num?)?.toInt() ?? 0;
     return FavoriteCollection(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
-      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      createdAt: created,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? created,
     );
   }
 
@@ -751,5 +765,6 @@ class FavoriteCollection {
         'id': id,
         'name': name,
         'createdAt': createdAt,
+        'updatedAt': updatedAt,
       };
 }
