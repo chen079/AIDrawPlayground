@@ -32,6 +32,8 @@ class CloudSyncConfig {
   final String s3SecretAccessKey;
   final String s3Prefix;
   final bool s3PathStyle;
+  /// R2 / S3 自定义公网访问域名（如 https://img.example.com 或 https://pub-xxx.r2.dev），供图床直链与同步直链缓存复用
+  final String s3PublicUrl;
 
   // WebDAV 配置（Alist / Nextcloud / 坚果云 / 自建 WebDAV）
   final String webdavUrl;
@@ -62,6 +64,7 @@ class CloudSyncConfig {
     this.s3SecretAccessKey = '',
     this.s3Prefix = 'ai-draw-playground',
     this.s3PathStyle = true,
+    this.s3PublicUrl = '',
     this.webdavUrl = '',
     this.webdavUsername = '',
     this.webdavPassword = '',
@@ -77,13 +80,22 @@ class CloudSyncConfig {
     this.lastLanPort = 47921,
   });
 
+  /// 是否已填写完整的 S3 / Cloudflare R2 连接凭据（不要求开启云同步开关即可被图床复用）
+  bool get hasS3Credentials {
+    return protocol == CloudSyncProtocol.s3 &&
+        s3Endpoint.trim().isNotEmpty &&
+        s3Bucket.trim().isNotEmpty &&
+        s3AccessKeyId.trim().isNotEmpty &&
+        s3SecretAccessKey.trim().isNotEmpty;
+  }
+
+  /// 是否已配置 Cloudflare R2（或兼容 S3 存储，可供图床直链复用）
+  bool get isR2Available => hasS3Credentials;
+
   bool get isConfigured {
     if (!enabled) return false;
     if (protocol == CloudSyncProtocol.s3) {
-      return s3Endpoint.trim().isNotEmpty &&
-          s3Bucket.trim().isNotEmpty &&
-          s3AccessKeyId.trim().isNotEmpty &&
-          s3SecretAccessKey.trim().isNotEmpty;
+      return hasS3Credentials;
     }
     return webdavUrl.trim().isNotEmpty;
   }
@@ -98,6 +110,7 @@ class CloudSyncConfig {
     String? s3SecretAccessKey,
     String? s3Prefix,
     bool? s3PathStyle,
+    String? s3PublicUrl,
     String? webdavUrl,
     String? webdavUsername,
     String? webdavPassword,
@@ -122,6 +135,7 @@ class CloudSyncConfig {
       s3SecretAccessKey: s3SecretAccessKey ?? this.s3SecretAccessKey,
       s3Prefix: s3Prefix ?? this.s3Prefix,
       s3PathStyle: s3PathStyle ?? this.s3PathStyle,
+      s3PublicUrl: s3PublicUrl ?? this.s3PublicUrl,
       webdavUrl: webdavUrl ?? this.webdavUrl,
       webdavUsername: webdavUsername ?? this.webdavUsername,
       webdavPassword: webdavPassword ?? this.webdavPassword,
@@ -149,6 +163,7 @@ class CloudSyncConfig {
       s3SecretAccessKey: json['s3SecretAccessKey'] as String? ?? '',
       s3Prefix: json['s3Prefix'] as String? ?? 'ai-draw-playground',
       s3PathStyle: json['s3PathStyle'] as bool? ?? true,
+      s3PublicUrl: json['s3PublicUrl'] as String? ?? '',
       webdavUrl: json['webdavUrl'] as String? ?? '',
       webdavUsername: json['webdavUsername'] as String? ?? '',
       webdavPassword: json['webdavPassword'] as String? ?? '',
@@ -175,6 +190,7 @@ class CloudSyncConfig {
         's3SecretAccessKey': s3SecretAccessKey,
         's3Prefix': s3Prefix,
         's3PathStyle': s3PathStyle,
+        if (s3PublicUrl.trim().isNotEmpty) 's3PublicUrl': s3PublicUrl.trim(),
         'webdavUrl': webdavUrl,
         'webdavUsername': webdavUsername,
         'webdavPassword': webdavPassword,

@@ -659,6 +659,9 @@ class TasksNotifier extends Notifier<TasksState> {
       inputImages: orderedDrafts
           .map((d) => (bytes: d.bytes, mimeType: d.mimeType))
           .toList(),
+      inputDraftsMeta: orderedDrafts
+          .map((d) => (sourceLibraryId: d.sourceLibraryId, sourceAssetId: d.sourceAssetId))
+          .toList(),
       maskPngBytes: maskPngBytes,
       markupPngBytes: markupPngBytes,
     );
@@ -689,6 +692,8 @@ class TasksNotifier extends Notifier<TasksState> {
     required ApiProfile profile,
     required String model,
     required List<({Uint8List bytes, String mimeType})> inputImages,
+    List<({String? sourceLibraryId, String? sourceAssetId})> inputDraftsMeta =
+        const [],
     Uint8List? maskPngBytes,
     Uint8List? markupPngBytes,
   }) async {
@@ -701,17 +706,38 @@ class TasksNotifier extends Notifier<TasksState> {
     var retriedCount = 0;
 
     try {
-      // 如果启用了图床，自动将参考图（与遮罩图）上传获取公网直链，并支持网络错误自动重试
+      // 如果启用了图床，自动将参考图（与遮罩图）上传获取公网直链，并支持网络错误自动重试、同图去重与 R2 风格库直链复用
       final inputImageUrls = <String?>[];
       String? maskImageUrl;
-      if (settings.imageHost.isConfigured) {
+      if (settings.isImageHostConfigured) {
         final hostService = ref.read(imageHostServiceProvider);
-        for (final img in inputImages) {
+        final assetsState = ref.read(referenceAssetsProvider);
+        final batchDedupUrls = <String, String>{};
+        for (var i = 0; i < inputImages.length; i++) {
+          final img = inputImages[i];
+          final hash = ImageUtils.sha256Hex(img.bytes);
+          final cachedInTask = batchDedupUrls[hash];
+          if (cachedInTask != null) {
+            inputImageUrls.add(cachedInTask);
+            continue;
+          }
+          final meta = i < inputDraftsMeta.length ? inputDraftsMeta[i] : null;
+          final libSyncedId = assetsState.findSyncedLibraryImageId(
+            sha256Hex: hash,
+            sourceAssetId: meta?.sourceAssetId,
+          );
+          final isInStyleLibrary =
+              libSyncedId != null ||
+              (meta?.sourceLibraryId?.isNotEmpty ?? false) ||
+              (meta?.sourceAssetId?.isNotEmpty ?? false);
           final url = await NetworkRetryHelper.runWithRetry(
             (_) => hostService.uploadImage(
               config: settings.imageHost,
               bytes: img.bytes,
               mimeType: img.mimeType,
+              cloudSync: settings.cloudSync,
+              checkSyncedLibraryFirst: isInStyleLibrary,
+              syncedLibraryImageId: libSyncedId,
               cancelToken: cancelToken,
             ),
             maxRetries: maxAutoRetries,
@@ -721,6 +747,7 @@ class TasksNotifier extends Notifier<TasksState> {
               _setRetryHint(task.id, '上传参考图网络波动，重试 $retryIdx/$limit…');
             },
           );
+          batchDedupUrls[hash] = url;
           inputImageUrls.add(url);
         }
         if (maskPngBytes != null) {
@@ -729,6 +756,7 @@ class TasksNotifier extends Notifier<TasksState> {
               config: settings.imageHost,
               bytes: maskPngBytes,
               mimeType: 'image/png',
+              cloudSync: settings.cloudSync,
               cancelToken: cancelToken,
             ),
             maxRetries: maxAutoRetries,

@@ -160,6 +160,9 @@ class AppSettings {
     return profiles.isNotEmpty ? profiles.first : ApiProfile.defaultOpenAI();
   }
 
+  /// 图床直链是否已就绪（当类型为 Cloudflare R2 时自动联动检查多端同步中的 R2 配置）
+  bool get isImageHostConfigured => imageHost.isConfiguredFor(cloudSync);
+
   ApiProfile? profileById(String? id) {
     if (id == null) return null;
     for (final p in profiles) {

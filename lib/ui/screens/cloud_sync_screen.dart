@@ -36,6 +36,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
   late TextEditingController _s3AkCtrl;
   late TextEditingController _s3SkCtrl;
   late TextEditingController _s3PrefixCtrl;
+  late TextEditingController _s3PublicUrlCtrl;
   late bool _s3PathStyle;
 
   late TextEditingController _davUrlCtrl;
@@ -80,6 +81,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
     _s3AkCtrl = TextEditingController(text: c.s3AccessKeyId);
     _s3SkCtrl = TextEditingController(text: c.s3SecretAccessKey);
     _s3PrefixCtrl = TextEditingController(text: c.s3Prefix);
+    _s3PublicUrlCtrl = TextEditingController(text: c.s3PublicUrl);
     _s3PathStyle = c.s3PathStyle;
 
     _davUrlCtrl = TextEditingController(text: c.webdavUrl);
@@ -116,6 +118,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
     _s3AkCtrl.dispose();
     _s3SkCtrl.dispose();
     _s3PrefixCtrl.dispose();
+    _s3PublicUrlCtrl.dispose();
     _davUrlCtrl.dispose();
     _davUserCtrl.dispose();
     _davPassCtrl.dispose();
@@ -139,6 +142,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
       s3SecretAccessKey: _s3SkCtrl.text.trim(),
       s3Prefix: _s3PrefixCtrl.text.trim(),
       s3PathStyle: _s3PathStyle,
+      s3PublicUrl: _s3PublicUrlCtrl.text.trim(),
       webdavUrl: _davUrlCtrl.text.trim(),
       webdavUsername: _davUserCtrl.text.trim(),
       webdavPassword: _davPassCtrl.text,
@@ -173,6 +177,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
   }
 
   Future<void> _reloadAllProvidersAfterSync() async {
+    ref.read(imageHostServiceProvider).invalidateMemoryCache();
     await ref.read(imageStoreProvider).warmup();
     await ref.read(settingsProvider.notifier).load();
     await ref.read(tasksProvider.notifier).loadAndRecover();
@@ -223,6 +228,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
       _s3AkCtrl.text = parsed.s3AccessKeyId;
       _s3SkCtrl.text = parsed.s3SecretAccessKey;
       _s3PrefixCtrl.text = parsed.s3Prefix;
+      _s3PublicUrlCtrl.text = parsed.s3PublicUrl;
       _s3PathStyle = parsed.s3PathStyle;
       _davUrlCtrl.text = parsed.webdavUrl;
       _davUserCtrl.text = parsed.webdavUsername;
@@ -280,9 +286,12 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
             '云同步完成（上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张），但有 ${summary.missingRemoteImages} 张图片云端缺失，请先在原图设备选择「同步全部资产图」并执行同步',
           );
         } else {
+          final cacheTip = summary.cachedDirectUrls > 0
+              ? ' · 已缓存 ${summary.cachedDirectUrls} 条直链'
+              : '';
           AppToast.success(
             context,
-            '云同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张',
+            '云同步完成：画廊 ${summary.mergedTasks} 任务 · 资产库 ${summary.mergedAssetLibraries} 库 · 上传 ${summary.uploadedImages} 张 · 下载 ${summary.downloadedImages} 张$cacheTip',
           );
         }
       }
@@ -707,6 +716,16 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
           decoration: const InputDecoration(
             labelText: '目录前缀（可选）',
             hintText: 'ai-draw-playground',
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _s3PublicUrlCtrl,
+          decoration: const InputDecoration(
+            labelText: 'R2 / S3 自定义公网域名（可选）',
+            hintText: 'https://img.example.com 或 https://pub-xxx.r2.dev',
+            helperText: '填写后，同步完成会自动保存全部图片直链到本地缓存，供图床与风格库免重复上传复用',
+            helperMaxLines: 2,
           ),
         ),
         SwitchListTile(

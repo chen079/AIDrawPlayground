@@ -1,5 +1,8 @@
+import 'cloud_sync_config.dart';
+
 /// 支持的主流图床类型
 class ImageHostTypes {
+  static const String cloudflareR2 = 'cloudflare-r2';
   static const String lskyPro = 'lsky-pro';
   static const String chevereto = 'chevereto';
   static const String smms = 'smms';
@@ -9,6 +12,7 @@ class ImageHostTypes {
   static const String custom = 'custom';
 
   static const List<String> all = [
+    cloudflareR2,
     lskyPro,
     chevereto,
     smms,
@@ -18,8 +22,28 @@ class ImageHostTypes {
     custom,
   ];
 
+  /// 返回可选图床类型：仅当同步页已配置 R2（或当前已选中 R2）时展示「Cloudflare R2」选项
+  static List<String> availableTypes({
+    required bool r2Configured,
+    String? currentType,
+  }) {
+    final showR2 = r2Configured || currentType == cloudflareR2;
+    return [
+      if (showR2) cloudflareR2,
+      lskyPro,
+      chevereto,
+      smms,
+      imgbb,
+      easyImages,
+      cfImgBed,
+      custom,
+    ];
+  }
+
   static String displayName(String type) {
     switch (type) {
+      case cloudflareR2:
+        return 'Cloudflare R2（复用同步配置）';
       case lskyPro:
         return 'Lsky Pro（兰空图床）';
       case chevereto:
@@ -129,10 +153,22 @@ class ImageHostConfig {
 
   bool get isConfigured {
     if (!enabled) return false;
+    if (type == ImageHostTypes.cloudflareR2) {
+      return true;
+    }
     if (type == ImageHostTypes.smms || type == ImageHostTypes.imgbb) {
       return token.trim().isNotEmpty;
     }
     return baseUrl.trim().isNotEmpty;
+  }
+
+  /// 结合多端同步配置校验图床是否可用（Cloudflare R2 自动复用同步中的 S3/R2 凭据）
+  bool isConfiguredFor(CloudSyncConfig cloudSync) {
+    if (!enabled) return false;
+    if (type == ImageHostTypes.cloudflareR2) {
+      return cloudSync.hasS3Credentials;
+    }
+    return isConfigured;
   }
 
   ImageHostConfig copyWith({

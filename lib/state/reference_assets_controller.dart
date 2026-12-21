@@ -41,6 +41,7 @@ class ReferenceAssetsState {
   Map<String, List<ReferenceAssetItem>>? _selectedByLibraryCache;
   Map<String, List<String>>? _coverImageIdsByLibraryCache;
   Map<String, Set<String>>? _libraryIdsByImageIdCache;
+  Map<String, String>? _canonicalImageIdByHashCache;
   Set<String>? _referencedImageIdsCache;
 
   ReferenceAssetsState({
@@ -56,6 +57,7 @@ class ReferenceAssetsState {
     final selByLib = <String, List<ReferenceAssetItem>>{};
     final byAssetId = <String, ReferenceAssetItem>{};
     final libIdsByImg = <String, Set<String>>{};
+    final canonicalByHash = <String, String>{};
     final refImgIds = <String>{};
 
     for (final a in assets) {
@@ -68,6 +70,24 @@ class ReferenceAssetsState {
       libIdsByImg.putIfAbsent(a.imageId, () => <String>{}).add(a.libraryId);
       if (a.contentHash != null && a.contentHash!.isNotEmpty) {
         libIdsByImg.putIfAbsent(a.contentHash!, () => <String>{}).add(a.libraryId);
+      }
+      // 建立 64 位 SHA-256 哈希 -> 标准同步文件名（<sha256>.<ext>）索引，用于 R2 图床直接复用风格库已上传链接
+      if (!ImageStore.isLinkedFileId(a.imageId)) {
+        final dot = a.imageId.indexOf('.');
+        final hex = dot > 0 ? a.imageId.substring(0, dot) : a.imageId;
+        if (hex.length == 64) {
+          canonicalByHash.putIfAbsent(hex.toLowerCase(), () => a.imageId);
+        }
+      }
+      final ch = a.contentHash?.trim() ?? '';
+      if (ch.isNotEmpty) {
+        final dot = ch.indexOf('.');
+        final hex = dot > 0 ? ch.substring(0, dot) : ch;
+        if (hex.length == 64) {
+          final fallbackExt = ImageUtils.extensionFromMime(a.mimeType);
+          final canonical = dot > 0 ? ch : '$hex.$fallbackExt';
+          canonicalByHash.putIfAbsent(hex.toLowerCase(), () => canonical);
+        }
       }
     }
 
@@ -93,6 +113,7 @@ class ReferenceAssetsState {
     _selectedByLibraryCache = selByLib;
     _assetByIdCache = byAssetId;
     _libraryIdsByImageIdCache = libIdsByImg;
+    _canonicalImageIdByHashCache = canonicalByHash;
     _referencedImageIdsCache = refImgIds;
     _coverImageIdsByLibraryCache = covers;
   }
@@ -176,6 +197,34 @@ class ReferenceAssetsState {
       if (map.containsKey(id)) return true;
     }
     return false;
+  }
+
+  /// O(1) 检查某图片 SHA-256 哈希（或资产 ID）是否已存在于风格/角色资产库中，
+  /// 若存在则返回其云同步标准文件名（`<sha256>.<ext>`），便于 R2 图床直接复用同步直链
+  String? findSyncedLibraryImageId({
+    required String sha256Hex,
+    String? sourceAssetId,
+  }) {
+    _ensureAssetIndexes();
+    final lowerHex = sha256Hex.toLowerCase();
+    final byHash = _canonicalImageIdByHashCache![lowerHex];
+    if (byHash != null) return byHash;
+    if (sourceAssetId != null && sourceAssetId.isNotEmpty) {
+      final asset = _assetByIdCache![sourceAssetId];
+      if (asset != null) {
+        if (!ImageStore.isLinkedFileId(asset.imageId)) {
+          return asset.imageId;
+        }
+        final ch = asset.contentHash?.trim() ?? '';
+        if (ch.isNotEmpty) {
+          return ch.contains('.')
+              ? ch
+              : '$ch.${ImageUtils.extensionFromMime(asset.mimeType)}';
+        }
+        return '$lowerHex.${ImageUtils.extensionFromMime(asset.mimeType)}';
+      }
+    }
+    return null;
   }
 
   ReferenceAssetsState copyWith({

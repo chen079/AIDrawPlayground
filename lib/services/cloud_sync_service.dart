@@ -10,10 +10,12 @@ import '../domain/image_utils.dart';
 import '../models/agent_models.dart';
 import '../models/app_settings.dart';
 import '../models/cloud_sync_config.dart';
+import '../models/image_host_config.dart';
 import '../models/reference_asset.dart';
 import '../models/task_models.dart';
 import '../storage/image_store.dart';
 import '../storage/local_database.dart';
+import 'image_host_service.dart';
 
 class CloudSyncProgress {
   final String stage;
@@ -28,6 +30,8 @@ class CloudSyncSummary {
   final int downloadedImages;
   /// 本机需要但远端（云端或对端）尚未上传的图片数（返回 404）
   final int missingRemoteImages;
+  /// 同步期间自动写入本地缓存的 R2/S3 公网直链条数（方便后续引用直接命中，零上传）
+  final int cachedDirectUrls;
   final int mergedTasks;
   final int mergedCollections;
   final int mergedConversations;
@@ -40,6 +44,7 @@ class CloudSyncSummary {
     this.uploadedImages = 0,
     this.downloadedImages = 0,
     this.missingRemoteImages = 0,
+    this.cachedDirectUrls = 0,
     this.mergedTasks = 0,
     this.mergedCollections = 0,
     this.mergedConversations = 0,
@@ -470,6 +475,96 @@ class CloudSyncService {
     };
   }
 
+  /// 拼接 S3 / R2 完整对象路径（统一处理 s3Prefix 与相对路径斜杠）
+  static String buildS3FullKey(CloudSyncConfig config, String relativeKey) {
+    final prefix = config.s3Prefix.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    final rel = relativeKey.replaceFirst(RegExp(r'^/+'), '');
+    return prefix.isEmpty ? rel : '$prefix/$rel';
+  }
+
+  /// 构造 R2 自定义公网域名直链（自动补全 https:// 并规范斜杠）
+  static String buildR2PublicObjectUrl({
+    required String publicDomain,
+    required String objectKey,
+  }) {
+    var base = publicDomain.trim().replaceAll(RegExp(r'/+$'), '');
+    if (!base.startsWith('http://') && !base.startsWith('https://')) {
+      base = 'https://$base';
+    }
+    final cleanKey = objectKey.replaceFirst(RegExp(r'^/+'), '');
+    final encodedKey = cleanKey
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .map((s) => _awsUriEncode(s, encodeSlash: true))
+        .join('/');
+    return encodedKey.isEmpty ? base : '$base/$encodedKey';
+  }
+
+  /// 构造 AWS SigV4 预签名 GET 直链（当用户未绑定 R2 公网域名时作为无痛兜底）
+  static Uri buildS3PresignedGetUri({
+    required CloudSyncConfig config,
+    required String objectKey,
+    int expiresSeconds = 86400,
+    DateTime? nowUtc,
+  }) {
+    final now = (nowUtc ?? DateTime.now()).toUtc();
+    final dateStamp =
+        '${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+    final amzDate =
+        '${dateStamp}T${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}Z';
+    final region = config.s3Region.trim().isEmpty ? 'auto' : config.s3Region.trim();
+    final credentialScope = '$dateStamp/$region/s3/aws4_request';
+
+    final baseUri = buildS3ObjectUri(config, objectKey);
+    final host = baseUri.hasPort ? '${baseUri.host}:${baseUri.port}' : baseUri.host;
+    final qp = <String, String>{
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+      'X-Amz-Credential': '${config.s3AccessKeyId.trim()}/$credentialScope',
+      'X-Amz-Date': amzDate,
+      'X-Amz-Expires': '${expiresSeconds.clamp(60, 604800)}',
+      'X-Amz-SignedHeaders': 'host',
+    };
+
+    final sortedKeys = qp.keys.toList()..sort();
+    final canonicalQuery = sortedKeys
+        .map((k) => '${_awsUriEncode(k)}=${_awsUriEncode(qp[k]!)}')
+        .join('&');
+    final canonicalPath = baseUri.pathSegments.isEmpty
+        ? '/'
+        : '/${baseUri.pathSegments.map(_awsUriEncode).join('/')}';
+    final canonicalRequest = [
+      'GET',
+      canonicalPath,
+      canonicalQuery,
+      'host:$host\n',
+      'host',
+      'UNSIGNED-PAYLOAD',
+    ].join('\n');
+
+    final stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      credentialScope,
+      sha256.convert(utf8.encode(canonicalRequest)).toString(),
+    ].join('\n');
+
+    List<int> hmacSha256(List<int> key, String data) =>
+        Hmac(sha256, key).convert(utf8.encode(data)).bytes;
+
+    final kDate = hmacSha256(utf8.encode('AWS4${config.s3SecretAccessKey.trim()}'), dateStamp);
+    final kRegion = hmacSha256(kDate, region);
+    final kService = hmacSha256(kRegion, 's3');
+    final kSigning = hmacSha256(kService, 'aws4_request');
+    final signature = Hmac(sha256, kSigning).convert(utf8.encode(stringToSign)).toString();
+
+    return baseUri.replace(
+      queryParameters: {
+        ...qp,
+        'X-Amz-Signature': signature,
+      },
+    );
+  }
+
   static Uri buildS3ObjectUri(
     CloudSyncConfig config,
     String objectKey, {
@@ -764,6 +859,8 @@ class CloudSyncService {
     var uploadedImages = 0;
     var downloadedImages = 0;
     var missingRemoteImages = 0;
+    var cachedDirectUrls = 0;
+    final confirmedRemoteImageIds = <String>{};
     var mergedTaskCount = 0;
     var mergedColCount = 0;
     var mergedConvCount = 0;
@@ -875,6 +972,7 @@ class CloudSyncService {
     if (wantedImageIds.isNotEmpty) {
       onProgress?.call(const CloudSyncProgress('正在比对增量图片列表…'));
       final remoteImageKeys = await adapter.listImageNames(cancelToken: cancelToken);
+      confirmedRemoteImageIds.addAll(remoteImageKeys);
 
       final toUpload = wantedImageIds
           .where((id) =>
@@ -905,15 +1003,17 @@ class CloudSyncService {
           final sourceId = syncIdToSourceId[id] ?? id;
           final bytes = await imageStore.readBytes(sourceId);
           if (bytes == null || bytes.isEmpty) return;
+          final mime = ImageUtils.detectMimeFromBytes(bytes);
           await _withRetry(
             () => adapter.putBytes(
               'images/$id',
               bytes,
-              contentType: 'application/octet-stream',
+              contentType: mime,
               cancelToken: cancelToken,
             ),
             cancelToken: cancelToken,
           );
+          confirmedRemoteImageIds.add(id);
           uploadedImages++;
         },
       );
@@ -965,6 +1065,7 @@ class CloudSyncService {
               return;
             }
             await imageStore.saveRawWithId(id, bytes);
+            confirmedRemoteImageIds.add(id);
             downloadedImages++;
           },
         );
@@ -987,6 +1088,42 @@ class CloudSyncService {
     // 7. 可选配置同步（保留本机 cloudSync 凭据与局域网记忆不被覆盖）
     AppSettings currentSettings = await db.loadSettings();
     Map<String, dynamic>? syncedSettingsJson;
+
+    // 7.5 若使用 S3 / Cloudflare R2 且配置了公网自定义域名，自动将所有已同步至 R2 的图片直链写入本地持久化缓存，
+    // 后续在画廊或风格库引用这些图片时直接零请求复用 R2 直链，不再重复上传！
+    if (config.protocol == CloudSyncProtocol.s3 &&
+        config.hasS3Credentials &&
+        confirmedRemoteImageIds.isNotEmpty) {
+      final effectivePublicDomain = ImageHostService.resolveR2PublicDomain(
+        currentSettings.imageHost.type == ImageHostTypes.cloudflareR2
+            ? currentSettings.imageHost
+            : const ImageHostConfig(type: ImageHostTypes.cloudflareR2),
+        config,
+      );
+      if (effectivePublicDomain.isNotEmpty) {
+        final cacheBatch = <String, String>{};
+        for (final imageId in confirmedRemoteImageIds) {
+          final dot = imageId.indexOf('.');
+          final hashHex = dot > 0 ? imageId.substring(0, dot) : imageId;
+          if (hashHex.length != 64) continue;
+          final fullKey = buildS3FullKey(config, 'images/$imageId');
+          final directUrl = buildR2PublicObjectUrl(
+            publicDomain: effectivePublicDomain,
+            objectKey: fullKey,
+          );
+          final cacheKey = ImageHostService.buildR2CacheKey(
+            cloudSync: config,
+            publicDomain: effectivePublicDomain,
+            sha256Hex: hashHex,
+          );
+          cacheBatch[cacheKey] = directUrl;
+        }
+        if (cacheBatch.isNotEmpty) {
+          await db.putHostedImageUrlsBatch(cacheBatch);
+          cachedDirectUrls = cacheBatch.length;
+        }
+      }
+    }
     if (config.syncConfigs) {
       final remoteSettingsRaw = remoteManifest['settings'];
       final remoteSettingsTs = (remoteManifest['settingsUpdatedAt'] as num?)?.toInt() ?? 0;
@@ -1060,6 +1197,7 @@ class CloudSyncService {
       uploadedImages: uploadedImages,
       downloadedImages: downloadedImages,
       missingRemoteImages: missingRemoteImages,
+      cachedDirectUrls: cachedDirectUrls,
       mergedTasks: mergedTaskCount,
       mergedCollections: mergedColCount,
       mergedConversations: mergedConvCount,
@@ -1729,11 +1867,8 @@ class _S3Adapter implements SyncRemoteTransport {
 
   _S3Adapter({required this.config, required this.dio});
 
-  String _fullKey(String relativeKey) {
-    final prefix = config.s3Prefix.trim().replaceAll(RegExp(r'^/+|/+$'), '');
-    final rel = relativeKey.replaceFirst(RegExp(r'^/+'), '');
-    return prefix.isEmpty ? rel : '$prefix/$rel';
-  }
+  String _fullKey(String relativeKey) =>
+      CloudSyncService.buildS3FullKey(config, relativeKey);
 
   @override
   Future<void> ensureBaseDir() async {}

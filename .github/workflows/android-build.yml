@@ -197,6 +197,11 @@ jobs:
     if: ${{ github.ref_type == 'tag' || inputs.release_tag != '' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository (for release notes)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
       - name: Download Android artifacts
         uses: actions/download-artifact@v4
         with:
@@ -228,11 +233,30 @@ jobs:
           TAG: ${{ needs.build-android.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
+          TAG_NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$TAG" | sed '/^[[:space:]]*$/d' || true)"
+          if [ -n "$TAG_NOTES" ]; then
+            git for-each-ref --format='%(contents)' "refs/tags/$TAG" > release-notes.md
+            PREV_TAG="$(git tag --sort=-v:refname | grep -Fx -A1 "$TAG" | tail -n1 || true)"
+            if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
+              printf '\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$REPO" "$PREV_TAG" "$TAG" >> release-notes.md
+            fi
+          fi
+
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-dist/* --repo "$REPO" --clobber
+            if [ -f release-notes.md ]; then
+              gh release edit "$TAG" --repo "$REPO" --notes-file release-notes.md
+            fi
           else
-            gh release create "$TAG" release-dist/* \
-              --repo "$REPO" \
-              --title "AI Draw Playground $TAG" \
-              --generate-notes
+            if [ -f release-notes.md ]; then
+              gh release create "$TAG" release-dist/* \
+                --repo "$REPO" \
+                --title "AI Draw Playground $TAG" \
+                --notes-file release-notes.md
+            else
+              gh release create "$TAG" release-dist/* \
+                --repo "$REPO" \
+                --title "AI Draw Playground $TAG" \
+                --generate-notes
+            fi
           fi

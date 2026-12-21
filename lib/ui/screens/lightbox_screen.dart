@@ -281,8 +281,9 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
 
   Future<void> _uploadToImageHost() async {
     if (_uploading) return;
-    final cfg = ref.read(settingsProvider).imageHost;
-    if (!cfg.isConfigured) {
+    final settings = ref.read(settingsProvider);
+    final cfg = settings.imageHost;
+    if (!settings.isImageHostConfigured) {
       AppToast.info(context, '请先在「设置 → 图床直链上传」中启用并配置图床');
       return;
     }
@@ -295,6 +296,9 @@ class _LightboxScreenState extends ConsumerState<LightboxScreen> {
             config: cfg,
             bytes: bytes,
             mimeType: ImageUtils.detectMimeFromBytes(bytes),
+            cloudSync: settings.cloudSync,
+            checkSyncedLibraryFirst: true,
+            syncedLibraryImageId: _currentImageId,
           );
       await Clipboard.setData(ClipboardData(text: url));
       if (mounted) {

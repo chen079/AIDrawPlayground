@@ -255,6 +255,22 @@ class LocalDatabase {
     );
   }
 
+  /// 批量写入图床/R2 直链持久化缓存（单事务提交，供云同步完成后一次性登记全部已同步图片直链）
+  Future<void> putHostedImageUrlsBatch(Map<String, String> entries) async {
+    if (entries.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    entries.forEach((cacheKey, url) {
+      if (cacheKey.isEmpty || url.trim().isEmpty) return;
+      batch.insert(
+        'kv_store',
+        {'key': '$_hostedUrlPrefix$cacheKey', 'value': url.trim()},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+    await batch.commit(noResult: true);
+  }
+
   Future<int> countHostedImageUrls() async {
     final db = await database;
     final rows = await db.rawQuery(

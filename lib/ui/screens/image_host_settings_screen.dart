@@ -2,13 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/cloud_sync_config.dart';
 import '../../models/image_host_config.dart';
+import '../../services/cloud_sync_service.dart';
 import '../../services/image_host_service.dart';
 import '../../state/services_provider.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/confirm_dialog.dart';
+import 'cloud_sync_screen.dart';
 
-/// 图床 API 配置页：支持 Lsky Pro（兰空图床）、Chevereto、SM.MS、ImgBB、EasyImages、CF-ImgBed 与自定义图床
+/// 图床 API 配置页：支持 Cloudflare R2（自动复用多端同步配置 + 自定义域 + 风格库直链复用）、
+/// Lsky Pro（兰空图床）、Chevereto、SM.MS、ImgBB、EasyImages、CF-ImgBed 与自定义图床
 class ImageHostSettingsScreen extends ConsumerStatefulWidget {
   const ImageHostSettingsScreen({super.key});
 
@@ -39,11 +43,16 @@ class _ImageHostSettingsScreenState
   @override
   void initState() {
     super.initState();
-    final cfg = ref.read(settingsProvider).imageHost;
+    final settings = ref.read(settingsProvider);
+    final cfg = settings.imageHost;
     _enabled = cfg.enabled;
     _type = cfg.type;
     _preferUrl = cfg.preferUrlOverBase64;
-    _baseUrlCtrl = TextEditingController(text: cfg.baseUrl);
+    final initialBaseUrl =
+        (cfg.type == ImageHostTypes.cloudflareR2 && cfg.baseUrl.trim().isEmpty)
+            ? settings.cloudSync.s3PublicUrl
+            : cfg.baseUrl;
+    _baseUrlCtrl = TextEditingController(text: initialBaseUrl);
     _tokenCtrl = TextEditingController(text: cfg.token);
     _strategyCtrl = TextEditingController(text: cfg.strategyId);
     _fileFieldCtrl = TextEditingController(text: cfg.customFileField);
@@ -64,7 +73,7 @@ class _ImageHostSettingsScreenState
     final ok = await ConfirmDialog.show(
       context,
       title: '清除直链缓存',
-      content: '确定清除本地 $_cachedCount 条图床直链缓存吗？清除后再次引用同张参考图会重新上传。',
+      content: '确定清除本地 $_cachedCount 条图床直链缓存吗？清除后再次引用同张参考图会重新检查或上传。',
       confirmLabel: '清除',
       destructive: true,
     );
@@ -139,9 +148,19 @@ class _ImageHostSettingsScreenState
   Future<void> _save() async {
     final cfg = _buildConfig();
     final current = ref.read(settingsProvider);
-    await ref
-        .read(settingsProvider.notifier)
-        .updateSettings(current.copyWith(imageHost: cfg));
+    // 若使用 Cloudflare R2 并填写了自定义域名，同步写入 cloudSync.s3PublicUrl，
+    // 这样下次云同步时也能自动把所有 R2 同步图直链保存到本地缓存
+    final nextCloudSync = (cfg.type == ImageHostTypes.cloudflareR2 &&
+            cfg.baseUrl.trim().isNotEmpty &&
+            current.cloudSync.s3PublicUrl.trim() != cfg.baseUrl.trim())
+        ? current.cloudSync.copyWith(s3PublicUrl: cfg.baseUrl.trim())
+        : current.cloudSync;
+    await ref.read(settingsProvider.notifier).updateSettings(
+          current.copyWith(
+            imageHost: cfg,
+            cloudSync: nextCloudSync,
+          ),
+        );
     if (mounted) {
       AppToast.success(context, '图床配置已保存');
       Navigator.of(context).pop();
@@ -155,8 +174,13 @@ class _ImageHostSettingsScreenState
       _testError = null;
     });
     try {
+      final settings = ref.read(settingsProvider);
       final cfg = _buildConfig().copyWith(enabled: true);
-      final url = await ref.read(imageHostServiceProvider).testConnection(cfg);
+      final url = await ref.read(imageHostServiceProvider).testConnection(
+            cfg,
+            cloudSync: settings.cloudSync,
+          );
+      await _refreshCacheCount();
       if (mounted) {
         setState(() => _testResultUrl = url);
       }
@@ -171,6 +195,8 @@ class _ImageHostSettingsScreenState
 
   String _urlHint() {
     switch (_type) {
+      case ImageHostTypes.cloudflareR2:
+        return 'https://img.example.com 或 https://pub-xxx.r2.dev（留空则使用签名临时直链）';
       case ImageHostTypes.lskyPro:
         return 'https://img.example.com（自动补全 /api/v1/upload）';
       case ImageHostTypes.chevereto:
@@ -203,14 +229,96 @@ class _ImageHostSettingsScreenState
     }
   }
 
+  Widget _buildR2LinkedCard(ThemeData theme, CloudSyncConfig cloudSync) {
+    final hasR2 = cloudSync.hasS3Credentials;
+    final refPrefix = CloudSyncService.buildS3FullKey(cloudSync, 'reference/');
+    final libPrefix = CloudSyncService.buildS3FullKey(cloudSync, 'images/');
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: hasR2
+              ? theme.colorScheme.primary.withValues(alpha: 0.35)
+              : theme.colorScheme.error.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                hasR2 ? Icons.cloud_done_outlined : Icons.warning_amber_rounded,
+                size: 18,
+                color: hasR2 ? theme.colorScheme.primary : theme.colorScheme.error,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  hasR2
+                      ? '已自动复用多端同步中的 Cloudflare R2 配置'
+                      : '尚未在多端同步中配置 Cloudflare R2 凭据',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const CloudSyncScreen()),
+                ),
+                child: Text(
+                  hasR2 ? '查看同步配置' : '去配置 R2',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          if (hasR2) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Bucket：${cloudSync.s3Bucket} · 区域：${cloudSync.s3Region}',
+              style: theme.textTheme.bodySmall?.copyWith(fontSize: 12),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '参考图目录：$refPrefix（按 SHA-256 去重上传）\n'
+              '风格库直链复用：若图片已同步至 $libPrefix 则直接引用，不重复上传',
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 11.5,
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.45,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cloudSync = ref.watch(settingsProvider.select((s) => s.cloudSync));
+    final availableTypes = ImageHostTypes.availableTypes(
+      r2Configured: cloudSync.isR2Available,
+      currentType: _type,
+    );
+    final isR2 = _type == ImageHostTypes.cloudflareR2;
+
     final previewEndpoint = () {
       try {
-        return ImageHostService.resolveUploadEndpoint(_buildConfig());
+        return ImageHostService.resolveUploadEndpoint(
+          _buildConfig(),
+          cloudSync: cloudSync,
+        );
       } catch (_) {
-        return '未填写地址';
+        return isR2 ? '请先在多端同步中配置 R2' : '未填写地址';
       }
     }();
 
@@ -225,266 +333,298 @@ class _ImageHostSettingsScreenState
         }
       },
       child: Scaffold(
-      appBar: AppBar(
-        title: const Text('图床直链配置'),
-        actions: [
-          FilledButton(
-            onPressed: _save,
-            child: const Text('保存', maxLines: 1, softWrap: false),
-          ),
-          const SizedBox(width: 12),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-        children: [
-          Card(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: Column(
-                children: [
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('启用图床自动上传参考图'),
-                    subtitle: const Text(
-                      '编辑图像时自动上传本地参考图获取 HTTP 直链，适配仅支持 URL 的供应商',
-                    ),
-                    value: _enabled,
-                    onChanged: (v) => setState(() => _enabled = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('优先向所有兼容接口发送图床直链'),
-                    subtitle: const Text(
-                      '替代大体积 Base64（支持 APIMart / Grok / Seedream / fal / Responses），并按 SHA-256 缓存去重',
-                    ),
-                    value: _preferUrl,
-                    onChanged: (v) => setState(() => _preferUrl = v),
-                  ),
-                ],
-              ),
+        appBar: AppBar(
+          title: const Text('图床直链配置'),
+          actions: [
+            FilledButton(
+              onPressed: _save,
+              child: const Text('保存', maxLines: 1, softWrap: false),
             ),
-          ),
-          const SizedBox(height: 14),
-
-          DropdownButtonFormField<String>(
-            initialValue: ImageHostTypes.all.contains(_type)
-                ? _type
-                : ImageHostTypes.lskyPro,
-            decoration: const InputDecoration(labelText: '图床类型'),
-            items: [
-              for (final id in ImageHostTypes.all)
-                DropdownMenuItem(
-                  value: id,
-                  child: Text(ImageHostTypes.displayName(id)),
-                ),
-            ],
-            onChanged: (v) {
-              if (v == null) return;
-              setState(() {
-                _type = v;
-                if (v == ImageHostTypes.smms || v == ImageHostTypes.imgbb) {
-                  _baseUrlCtrl.text = ImageHostTypes.defaultBaseUrl(v);
-                }
-                _fileFieldCtrl.text = ImageHostTypes.defaultFieldName(v);
-                _urlPathCtrl.text = ImageHostTypes.defaultResponseUrlPath(v);
-              });
-            },
-          ),
-          const SizedBox(height: 12),
-
-          TextField(
-            controller: _baseUrlCtrl,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              labelText: '图床域名或上传接口 URL',
-              hintText: _urlHint(),
-              helperText: '实际上传地址：$previewEndpoint',
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          TextField(
-            controller: _tokenCtrl,
-            obscureText: _obscureToken,
-            decoration: InputDecoration(
-              labelText: 'Token / API Key',
-              hintText: _tokenHint(),
-              suffixIcon: IconButton(
-                icon: Icon(
-                  _obscureToken
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined,
-                ),
-                onPressed: () => setState(() => _obscureToken = !_obscureToken),
-              ),
-            ),
-          ),
-
-          if (_type == ImageHostTypes.lskyPro) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: _strategyCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Lsky Pro 储存策略 ID（可选）',
-                hintText: '留空使用账号默认策略，例如 1',
-              ),
-            ),
+            const SizedBox(width: 12),
           ],
-
-          if (_type == ImageHostTypes.custom) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: _fileFieldCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Multipart 文件字段名',
-                hintText: '默认 file（也常见 image / source / smfile）',
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
+        ),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 780),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
               children: [
-                Expanded(
-                  flex: 6,
-                  child: TextField(
-                    controller: _authHeaderCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '鉴权请求头名',
-                      hintText: 'Authorization',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 4,
-                  child: TextField(
-                    controller: _authPrefixCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '前缀',
-                      hintText: 'Bearer ',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _urlPathCtrl,
-              decoration: const InputDecoration(
-                labelText: '响应 JSON 直链字段路径',
-                hintText: '例如 data.links.url 或 data.url',
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            height: 44,
-            child: OutlinedButton.icon(
-              onPressed: _testing ? null : _testUpload,
-              icon: _testing
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cloud_upload_outlined, size: 18),
-              label: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  _testing ? '正在测试上传…' : '测试上传并获取直链',
-                  maxLines: 1,
-                  softWrap: false,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Card(
-            margin: EdgeInsets.zero,
-            child: ListTile(
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-              leading: const Icon(Icons.cached_rounded, size: 20),
-              title: Text('本地直链持久化缓存（$_cachedCount 条）',
-                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-              subtitle: const Text(
-                '按图片 SHA-256 持久化保存于 SQLite，重启应用后重新引用不重复上传',
-                style: TextStyle(fontSize: 11.5),
-              ),
-              trailing: TextButton(
-                onPressed: _cachedCount > 0 ? _clearCache : null,
-                child: const Text('清除', maxLines: 1, softWrap: false),
-              ),
-            ),
-          ),
-
-          if (_testResultUrl != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: theme.cardColor,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.green.withValues(alpha: 0.5)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.check_circle_outline_rounded,
-                      color: Colors.green, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          '上传成功，直链如下：',
-                          style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w700),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('启用图床自动上传参考图'),
+                          subtitle: const Text(
+                            '编辑图像时自动上传本地参考图获取 HTTP 直链，适配仅支持 URL 的供应商',
+                          ),
+                          value: _enabled,
+                          onChanged: (v) => setState(() => _enabled = v),
                         ),
-                        const SizedBox(height: 2),
-                        SelectableText(
-                          _testResultUrl!,
-                          style: const TextStyle(fontSize: 11.5),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('优先向所有兼容接口发送图床直链'),
+                          subtitle: const Text(
+                            '替代大体积 Base64（支持 APIMart / Grok / Seedream / fal / Responses），并按 SHA-256 缓存去重',
+                          ),
+                          value: _preferUrl,
+                          onChanged: (v) => setState(() => _preferUrl = v),
                         ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: '复制直链',
-                    icon: const Icon(Icons.copy_rounded, size: 18),
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: _testResultUrl!));
-                      AppToast.success(context, '已复制直链', icon: Icons.copy_rounded);
-                    },
+                ),
+                const SizedBox(height: 14),
+
+                DropdownButtonFormField<String>(
+                  initialValue: availableTypes.contains(_type)
+                      ? _type
+                      : availableTypes.first,
+                  decoration: const InputDecoration(labelText: '图床类型'),
+                  items: [
+                    for (final id in availableTypes)
+                      DropdownMenuItem(
+                        value: id,
+                        child: Text(ImageHostTypes.displayName(id)),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v == null) return;
+                    setState(() {
+                      _type = v;
+                      if (v == ImageHostTypes.cloudflareR2) {
+                        if (cloudSync.s3PublicUrl.trim().isNotEmpty) {
+                          _baseUrlCtrl.text = cloudSync.s3PublicUrl.trim();
+                        }
+                      } else if (v == ImageHostTypes.smms || v == ImageHostTypes.imgbb) {
+                        _baseUrlCtrl.text = ImageHostTypes.defaultBaseUrl(v);
+                      }
+                      _fileFieldCtrl.text = ImageHostTypes.defaultFieldName(v);
+                      _urlPathCtrl.text = ImageHostTypes.defaultResponseUrlPath(v);
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+
+                if (isR2) ...[
+                  _buildR2LinkedCard(theme, cloudSync),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _baseUrlCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'R2 自定义公网域名（推荐，如自定义域或 r2.dev）',
+                      hintText: _urlHint(),
+                      helperText: _baseUrlCtrl.text.trim().isNotEmpty
+                          ? '参考图直链预览：$previewEndpoint'
+                          : '留空时自动使用 S3 SigV4 预签名临时直链（24 小时有效）',
+                      helperMaxLines: 2,
+                    ),
+                  ),
+                ] else ...[
+                  TextField(
+                    controller: _baseUrlCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: '图床域名或上传接口 URL',
+                      hintText: _urlHint(),
+                      helperText: '实际上传地址：$previewEndpoint',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _tokenCtrl,
+                    obscureText: _obscureToken,
+                    decoration: InputDecoration(
+                      labelText: 'Token / API Key',
+                      hintText: _tokenHint(),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureToken
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscureToken = !_obscureToken),
+                      ),
+                    ),
                   ),
                 ],
-              ),
-            ),
-          ],
 
-          if (_testError != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.errorContainer.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: theme.colorScheme.error.withValues(alpha: 0.45),
+                if (_type == ImageHostTypes.lskyPro) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _strategyCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Lsky Pro 储存策略 ID（可选）',
+                      hintText: '留空使用账号默认策略，例如 1',
+                    ),
+                  ),
+                ],
+
+                if (_type == ImageHostTypes.custom) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _fileFieldCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Multipart 文件字段名',
+                      hintText: '默认 file（也常见 image / source / smfile）',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 6,
+                        child: TextField(
+                          controller: _authHeaderCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '鉴权请求头名',
+                            hintText: 'Authorization',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 4,
+                        child: TextField(
+                          controller: _authPrefixCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '前缀',
+                            hintText: 'Bearer ',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _urlPathCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '响应 JSON 直链字段路径',
+                      hintText: '例如 data.links.url 或 data.url',
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  height: 44,
+                  child: OutlinedButton.icon(
+                    onPressed: _testing ? null : _testUpload,
+                    icon: _testing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.cloud_upload_outlined, size: 18),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        _testing ? '正在测试上传…' : '测试上传并获取直链',
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              child: SelectableText(
-                _testError!,
-                style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
-              ),
+                const SizedBox(height: 12),
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: ListTile(
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                    leading: const Icon(Icons.cached_rounded, size: 20),
+                    title: Text('本地直链持久化缓存（$_cachedCount 条）',
+                        style: const TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text(
+                      '按图片 SHA-256 持久化保存于 SQLite（含云同步自动写入的 R2 直链），重启复用免重传',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                    trailing: TextButton(
+                      onPressed: _cachedCount > 0 ? _clearCache : null,
+                      child: const Text('清除', maxLines: 1, softWrap: false),
+                    ),
+                  ),
+                ),
+
+                if (_testResultUrl != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: theme.cardColor,
+                      borderRadius: BorderRadius.circular(12),
+                      border:
+                          Border.all(color: Colors.green.withValues(alpha: 0.5)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.check_circle_outline_rounded,
+                            color: Colors.green, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '上传成功，直链如下：',
+                                style: TextStyle(
+                                    fontSize: 12, fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 2),
+                              SelectableText(
+                                _testResultUrl!,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '复制直链',
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          onPressed: () {
+                            Clipboard.setData(
+                                ClipboardData(text: _testResultUrl!));
+                            AppToast.success(context, '已复制直链',
+                                icon: Icons.copy_rounded);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                if (_testError != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color:
+                          theme.colorScheme.errorContainer.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: theme.colorScheme.error.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: SelectableText(
+                      _testError!,
+                      style: TextStyle(
+                          color: theme.colorScheme.error, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ],
-        ],
-      ),
+          ),
+        ),
       ),
     );
   }

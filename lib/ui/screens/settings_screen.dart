@@ -639,7 +639,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               _NavRow(
                 icon: Icons.cloud_upload_outlined,
                 title: str.imageHostTitle,
-                subtitle: settings.imageHost.isConfigured
+                subtitle: settings.isImageHostConfigured
                     ? '已启用 · ${ImageHostTypes.displayName(settings.imageHost.type)}'
                     : '未启用 · 适配需要图片直链的供应商',
                 onTap: () => Navigator.of(context).push(
