@@ -3,7 +3,7 @@
 ;   iscc /DAppVersion=1.6.0 /DSourceDir=... /DOutputDir=... /DOutputBaseFilename=... windows\packaging\installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.7.7"
+  #define AppVersion "1.7.8"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\build\windows\x64\runner\Release"

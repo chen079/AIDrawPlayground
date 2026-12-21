@@ -12,6 +12,7 @@ import '../../domain/reference_presets.dart';
 import '../../models/api_profile.dart';
 import '../../models/app_settings.dart';
 import '../../services/gallery_saver_service.dart';
+import '../../services/image_transcode_service.dart';
 import '../../state/agent_controller.dart';
 import '../../state/reference_assets_controller.dart';
 import '../../state/services_provider.dart';
@@ -835,6 +836,8 @@ class DataManagementScreen extends ConsumerStatefulWidget {
 class _DataManagementScreenState extends ConsumerState<DataManagementScreen> {
   ({int imageCount, int imageBytes, int dbBytes})? _stats;
   bool _loading = false;
+  bool _repairing = false;
+  String? _repairStatus;
 
   @override
   void initState() {
@@ -1011,6 +1014,63 @@ class _DataManagementScreenState extends ConsumerState<DataManagementScreen> {
     }
   }
 
+  Future<void> _repairIncompatibleImages() async {
+    if (_repairing) return;
+    setState(() {
+      _repairing = true;
+      _repairStatus = '正在扫描本机图片格式…';
+    });
+    try {
+      final summary = await ImageTranscodeService.repairIncompatibleStoredImages(
+        db: ref.read(localDatabaseProvider),
+        imageStore: ref.read(imageStoreProvider),
+        cloudSyncService: ref.read(cloudSyncServiceProvider),
+        onProgress: (_, _, stage) {
+          if (mounted) setState(() => _repairStatus = stage);
+        },
+      );
+      if (summary.repairedCount > 0) {
+        ref.read(imageHostServiceProvider).invalidateMemoryCache();
+        await ref.read(imageStoreProvider).warmup();
+        await ref.read(tasksProvider.notifier).loadAndRecover();
+        await ref.read(referenceAssetsProvider.notifier).load();
+        await ref.read(agentProvider.notifier).load();
+        await _refreshStats();
+      }
+      if (!mounted) return;
+      if (summary.incompatibleFound == 0) {
+        AppToast.success(
+          context,
+          '已扫描 ${summary.scannedFiles} 张图片，全部为标准兼容格式，无需修复',
+        );
+      } else if (summary.repairedCount > 0 && summary.failedCount == 0) {
+        AppToast.success(
+          context,
+          '已修复 ${summary.repairedCount} 张不兼容图片（转码为标准 JPEG），执行一次云同步即可更新到其他设备',
+        );
+      } else if (summary.repairedCount > 0) {
+        AppToast.info(
+          context,
+          '已修复 ${summary.repairedCount} 张，另有 ${summary.failedCount} 张当前系统缺少解码器（可在手机端执行一次修复后同步）',
+        );
+      } else {
+        AppToast.info(
+          context,
+          '发现 ${summary.incompatibleFound} 张 HEIC/AVIF 图片，但当前系统未安装 HEIF/HEVC 扩展；请在手机端点击此项修复后再同步，或在微软商店安装 HEIF 扩展后重试',
+        );
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(context, '修复失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _repairing = false;
+          _repairStatus = null;
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
@@ -1093,6 +1153,25 @@ class _DataManagementScreenState extends ConsumerState<DataManagementScreen> {
                 subtitle: const Text('从 ZIP / JSON 备份文件增量合并恢复'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _importBackup,
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: _repairing
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.auto_fix_high_rounded),
+                title: const Text('修复不兼容格式图片（HEIC / AVIF 等）'),
+                subtitle: Text(
+                  _repairStatus ??
+                      '扫描并将 HEIC / HEIF / BMP / TIFF 自动转码为标准 JPEG，修复 Windows 灰框与 API 报错',
+                ),
+                trailing: _repairing
+                    ? null
+                    : const Icon(Icons.chevron_right_rounded),
+                onTap: _repairing ? null : _repairIncompatibleImages,
               ),
               const Divider(height: 12),
               ListTile(

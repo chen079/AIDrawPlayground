@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../domain/image_utils.dart';
+import '../services/image_transcode_service.dart';
 
 /// 基于 SHA-256 的内容寻址本地图片仓库，同时支持以 `local:<path>` 前缀零复制直连外部本地文件
 class ImageStore {
@@ -126,11 +127,24 @@ class ImageStore {
     return base;
   }
 
-  /// 保存图片字节并返回唯一 imageId（格式：`<sha256>.<ext>`，原子落盘防止中断产生半截损坏文件）
+  /// 保存图片字节并返回唯一 imageId（格式：`<sha256>.<ext>`，自动将 HEIC/HEIF/AVIF/BMP/TIFF 等非标准格式标准化为通用 JPEG/PNG，原子落盘防止损坏）
   Future<String> saveBytes(Uint8List bytes, {String? mimeType}) async {
-    final mime = mimeType ?? ImageUtils.detectMimeFromBytes(bytes);
+    var effectiveBytes = bytes;
+    var mime = mimeType ?? ImageUtils.detectMimeFromBytes(bytes);
+    if (!ImageUtils.isStandardWebImageBytes(bytes)) {
+      final normalized = await ImageTranscodeService.normalizeToStandardImage(
+        bytes,
+        hintMime: mimeType,
+      );
+      if (normalized != null) {
+        effectiveBytes = normalized.bytes;
+        mime = normalized.mimeType;
+      } else {
+        mime = ImageUtils.detectMimeFromBytes(bytes, fallback: mime);
+      }
+    }
     final ext = ImageUtils.extensionFromMime(mime);
-    final hash = ImageUtils.sha256Hex(bytes);
+    final hash = ImageUtils.sha256Hex(effectiveBytes);
     final id = '$hash.$ext';
     final dir = await imagesDir;
     final filePath = _resolveSafeStorePath(dir, id);
@@ -147,7 +161,7 @@ class ImageStore {
       }
     }
     if (shouldWrite) {
-      await _writeAtomically(dir, filePath, bytes);
+      await _writeAtomically(dir, filePath, effectiveBytes);
     }
     _pathCache[id] = filePath;
     _knownIds?.add(id);

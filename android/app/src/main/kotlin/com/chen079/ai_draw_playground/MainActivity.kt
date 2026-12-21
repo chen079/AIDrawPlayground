@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -22,8 +23,10 @@ import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
 /**
@@ -38,6 +41,7 @@ class MainActivity : FlutterActivity() {
     private val shareChannelName = "com.chen079.ai_draw_playground/share_intent"
     private val clipboardChannelName = "com.chen079.ai_draw_playground/clipboard"
     private val albumsChannelName = "com.chen079.ai_draw_playground/gallery_albums"
+    private val transcodeChannelName = "com.chen079.ai_draw_playground/image_transcode"
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -139,6 +143,96 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, transcodeChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "transcodeToJpeg" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val quality = (call.argument<Number>("quality")?.toInt() ?: 94).coerceIn(70, 100)
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        ioExecutor.execute {
+                            val out = transcodeBytesToJpeg(bytes, quality)
+                            mainHandler.post { result.success(out) }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun isStandardWebMime(mime: String?): Boolean {
+        val m = mime?.lowercase()?.trim() ?: return false
+        return m == "image/jpeg" || m == "image/jpg" || m == "image/png" ||
+            m == "image/webp" || m == "image/gif"
+    }
+
+    private fun isStandardWebMagic(header: ByteArray, length: Int): Boolean {
+        if (length < 4) return false
+        // PNG
+        if (header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+            header[2] == 0x4E.toByte() && header[3] == 0x47.toByte()
+        ) return true
+        // JPEG
+        if (header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() &&
+            header[2] == 0xFF.toByte()
+        ) return true
+        // GIF
+        if (header[0] == 'G'.code.toByte() && header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() && header[3] == '8'.code.toByte()
+        ) return true
+        // WEBP
+        if (length >= 12 &&
+            header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+            header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
+            header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
+        ) return true
+        return false
+    }
+
+    private fun transcodeBytesToJpeg(bytes: ByteArray, quality: Int = 94): ByteArray? {
+        return try {
+            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+            if (bmp == null) return null
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            bmp.recycle()
+            baos.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun transcodeUriToJpegFile(uri: Uri, destFile: File, quality: Int = 94): Boolean {
+        return try {
+            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }
+            if (bmp == null) return false
+            FileOutputStream(destFile).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            }
+            bmp.recycle()
+            destFile.exists() && destFile.length() > 0L
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun queryDeviceAlbums(): List<Map<String, Any>> {
@@ -284,15 +378,30 @@ class MainActivity : FlutterActivity() {
                         "image_$idx"
                     }
                     val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
-                    val ext = MimeTypeMap.getSingleton()
-                        .getExtensionFromMimeType(mime)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "png"
+                    val needTranscode = !isStandardWebMime(mime)
+                    val ext = if (needTranscode) {
+                        "jpg"
+                    } else {
+                        MimeTypeMap.getSingleton()
+                            .getExtensionFromMimeType(mime)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "png"
+                    }
                     val dest = File(dir, "alb_${ts}_${idx}.$ext")
                     idx++
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(dest).use { output ->
-                            input.copyTo(output)
+                    if (needTranscode) {
+                        if (!transcodeUriToJpegFile(uri, dest)) {
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(dest).use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                        }
+                    } else {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(dest).use { output ->
+                                input.copyTo(output)
+                            }
                         }
                     }
                     if (dest.exists() && dest.length() > 0L) {
@@ -537,10 +646,19 @@ class MainActivity : FlutterActivity() {
                     dest.delete()
                     return@forEachIndexed
                 }
-                if (dest.exists() && dest.length() > 0L) {
+                var finalDest = dest
+                // 若分享的是 HEIC / HEIF / AVIF / BMP 等非标准网页格式，自动在 Android 原生层转为标准 JPEG
+                if (!isStandardWebMagic(header, headerRead)) {
+                    val jpgDest = File(dir, "share_${ts}_$idx.jpg")
+                    if (transcodeUriToJpegFile(uri, jpgDest)) {
+                        dest.delete()
+                        finalDest = jpgDest
+                    }
+                }
+                if (finalDest.exists() && finalDest.length() > 0L) {
                     outItems.add(
                         mapOf(
-                            "path" to dest.absolutePath,
+                            "path" to finalDest.absolutePath,
                             "albumName" to albumName,
                             "displayName" to displayName
                         )

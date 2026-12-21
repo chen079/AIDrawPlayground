@@ -17,6 +17,16 @@ class ImageUtils {
         return 'image/gif';
       case 'svg':
         return 'image/svg+xml';
+      case 'heic':
+      case 'heif':
+        return 'image/heic';
+      case 'avif':
+        return 'image/avif';
+      case 'bmp':
+        return 'image/bmp';
+      case 'tif':
+      case 'tiff':
+        return 'image/tiff';
       case 'png':
       default:
         return 'image/png';
@@ -29,7 +39,31 @@ class ImageUtils {
     if (m.contains('webp')) return 'webp';
     if (m.contains('gif')) return 'gif';
     if (m.contains('svg')) return 'svg';
+    if (m.contains('heic') || m.contains('heif')) return 'heic';
+    if (m.contains('avif')) return 'avif';
+    if (m.contains('bmp')) return 'bmp';
+    if (m.contains('tiff') || m.contains('tif')) return 'tiff';
     return 'png';
+  }
+
+  /// 是否为跨平台（Android / Windows Flutter Skia）与全部主流 AI 生图 API 原生兼容的标准图片格式
+  static bool isStandardWebImageMime(String mime) {
+    final m = mime.toLowerCase().trim();
+    return m == 'image/png' ||
+        m == 'image/jpeg' ||
+        m == 'image/jpg' ||
+        m == 'image/webp' ||
+        m == 'image/gif' ||
+        m == 'image/svg+xml';
+  }
+
+  /// 根据文件魔数判断是否为标准通用格式（绝不把伪装为 .png 的 HEIC/AVIF/BMP/TIFF 误判为标准格式）
+  static bool isStandardWebImageBytes(Uint8List bytes) {
+    final detected = detectMimeFromBytes(
+      bytes,
+      fallback: 'application/octet-stream',
+    );
+    return isStandardWebImageMime(detected);
   }
 
   static String detectMimeFromBytes(Uint8List bytes, {String fallback = 'image/png'}) {
@@ -43,6 +77,13 @@ class ImageUtils {
       if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) {
         return 'image/gif';
       }
+      if (bytes[0] == 0x42 && bytes[1] == 0x4D) {
+        return 'image/bmp';
+      }
+      if ((bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 0x2A && bytes[3] == 0x00) ||
+          (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[2] == 0x00 && bytes[3] == 0x2A)) {
+        return 'image/tiff';
+      }
       if (bytes.length >= 12 &&
           bytes[0] == 0x52 &&
           bytes[1] == 0x49 &&
@@ -53,6 +94,26 @@ class ImageUtils {
           bytes[10] == 0x42 &&
           bytes[11] == 0x50) {
         return 'image/webp';
+      }
+      // ISO BMFF 容器：HEIC / HEIF / AVIF（bytes[4..7] == 'ftyp'）
+      if (bytes.length >= 12 &&
+          bytes[4] == 0x66 &&
+          bytes[5] == 0x74 &&
+          bytes[6] == 0x79 &&
+          bytes[7] == 0x70) {
+        final brand = String.fromCharCodes(bytes.sublist(8, 12)).toLowerCase();
+        if (brand == 'avif' || brand == 'avis') {
+          return 'image/avif';
+        }
+        if (brand == 'heic' ||
+            brand == 'heix' ||
+            brand == 'hevc' ||
+            brand == 'hevx' ||
+            brand == 'mif1' ||
+            brand == 'msf1' ||
+            brand == 'heif') {
+          return 'image/heic';
+        }
       }
     }
     final head = utf8.decode(bytes.take(256).toList(), allowMalformed: true).trimLeft();

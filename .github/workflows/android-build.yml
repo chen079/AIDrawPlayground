@@ -140,7 +140,7 @@ jobs:
         shell: pwsh
         run: |
           $pubLine = (Get-Content "pubspec.yaml" | Where-Object { $_ -match '^version:\s*([^+\s]+)' } | Select-Object -First 1)
-          $appVer = if ($pubLine -match '^version:\s*([^+\s]+)') { $Matches[1] } else { '1.7.7' }
+          $appVer = if ($pubLine -match '^version:\s*([^+\s]+)') { $Matches[1] } else { '1.7.8' }
           Write-Host "Embedding APP_VERSION=$appVer into Windows Release"
           flutter build windows --release --dart-define="APP_VERSION=$appVer"
 

@@ -10,6 +10,7 @@ import '../models/reference_asset.dart';
 import '../models/task_models.dart';
 import '../services/gallery_album_service.dart';
 import '../services/gallery_saver_service.dart';
+import '../services/image_transcode_service.dart';
 import '../services/share_intent_service.dart';
 import '../storage/image_store.dart';
 import 'services_provider.dart';
@@ -786,15 +787,25 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
         final file = File(item.path);
         if (!await file.exists()) continue;
         try {
-          final bytes = await file.readAsBytes();
+          var bytes = await file.readAsBytes();
           if (bytes.isEmpty) continue;
+          var mime = ImageUtils.detectMimeFromBytes(bytes);
+          if (!ImageUtils.isStandardWebImageBytes(bytes)) {
+            final normalized = await ImageTranscodeService.normalizeToStandardImage(
+              bytes,
+              hintMime: mime,
+            );
+            if (normalized != null) {
+              bytes = normalized.bytes;
+              mime = normalized.mimeType;
+            }
+          }
           final hash = ImageUtils.sha256Hex(bytes);
           if (existingHashes.contains(hash)) {
             skipped++;
             continue;
           }
           existingHashes.add(hash);
-          final mime = ImageUtils.detectMimeFromBytes(bytes);
           final imageId = await imageStore.saveBytes(bytes, mimeType: mime);
           final baseName = item.displayName.trim().isNotEmpty
               ? item.displayName.replaceAll(RegExp(r'\.[^.]+$'), '')
@@ -878,15 +889,26 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     String? note,
     bool selectedAsReference = true,
   }) async {
-    final resolvedMime = mimeType ?? ImageUtils.detectMimeFromBytes(bytes);
-    final hash = ImageUtils.sha256Hex(bytes);
+    var effectiveBytes = bytes;
+    var resolvedMime = mimeType ?? ImageUtils.detectMimeFromBytes(bytes);
+    if (!ImageUtils.isStandardWebImageBytes(bytes)) {
+      final normalized = await ImageTranscodeService.normalizeToStandardImage(
+        bytes,
+        hintMime: mimeType,
+      );
+      if (normalized != null) {
+        effectiveBytes = normalized.bytes;
+        resolvedMime = normalized.mimeType;
+      }
+    }
+    final hash = ImageUtils.sha256Hex(effectiveBytes);
     final targetLib =
         (libraryId != null && libraryId.isNotEmpty) ? state.libraryById(libraryId) : null;
     String imageId;
     if (targetLib != null && targetLib.isLinkedFolder) {
       final writtenPath = await _writeBytesToLinkedFolder(
         targetLib.linkedFolderPath!,
-        bytes,
+        effectiveBytes,
         baseName: name.trim().isEmpty ? 'reference' : name.trim(),
         mimeType: resolvedMime,
       );
@@ -895,12 +917,12 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
       } else {
         imageId = await ref
             .read(imageStoreProvider)
-            .saveBytes(bytes, mimeType: resolvedMime);
+            .saveBytes(effectiveBytes, mimeType: resolvedMime);
       }
     } else {
       imageId = await ref
           .read(imageStoreProvider)
-          .saveBytes(bytes, mimeType: resolvedMime);
+          .saveBytes(effectiveBytes, mimeType: resolvedMime);
     }
     return addAssetFromStoredImageId(
       imageId: imageId,
