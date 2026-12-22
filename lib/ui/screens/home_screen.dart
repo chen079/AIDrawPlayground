@@ -801,10 +801,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                             width: 31,
                             height: 31,
                             color: theme.colorScheme.surface,
-                            child: const Icon(
+                            child: Icon(
                               Icons.auto_awesome_rounded,
                               size: 17,
-                              color: Colors.white,
+                              color: theme.colorScheme.onSurface,
                             ),
                           ),
                         ),

@@ -234,7 +234,7 @@ class AppTheme {
         secondaryLabelStyle: const TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w700,
-          color: Colors.white,
+          color: darkOnPrimary,
         ),
         iconTheme: const IconThemeData(size: 15, color: muted),
         shape: const StadiumBorder(),
@@ -286,7 +286,7 @@ class AppTheme {
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: darkPrimary,
-          foregroundColor: Colors.white,
+          foregroundColor: darkOnPrimary,
           disabledBackgroundColor: const Color(0xFF2A2A2C),
           disabledForegroundColor: const Color(0xFF777774),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
@@ -317,7 +317,6 @@ class AppTheme {
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
-          foregroundColor: text,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
@@ -329,7 +328,7 @@ class AppTheme {
       ),
       floatingActionButtonTheme: const FloatingActionButtonThemeData(
         backgroundColor: darkPrimary,
-        foregroundColor: Colors.white,
+        foregroundColor: darkOnPrimary,
         elevation: 2,
       ),
       progressIndicatorTheme: const ProgressIndicatorThemeData(
@@ -556,7 +555,6 @@ class AppTheme {
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
-          foregroundColor: text,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
