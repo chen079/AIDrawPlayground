@@ -1924,6 +1924,18 @@ class _ReferenceAssetsSheetBodyState
                         isDense: true,
                       ),
                     ),
+                    if (existing != null &&
+                        ref.read(referenceAssetsProvider).libraries.length >= 2) ...[
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () => Navigator.of(ctx).pop('merge'),
+                          icon: const Icon(Icons.merge_rounded, size: 17),
+                          label: const Text('合并到其他参考库（去重）'),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1959,6 +1971,11 @@ class _ReferenceAssetsSheetBodyState
     suffixCtrl.dispose();
 
     if (!mounted || action == null || action == 'cancel') return;
+
+    if (action == 'merge' && existing != null) {
+      await _showMergeLibrariesDialog(initialSourceLibraryId: existing.id);
+      return;
+    }
 
     if (action == 'delete' && existing != null) {
       final ok = await ConfirmDialog.show(
@@ -2028,6 +2045,46 @@ class _ReferenceAssetsSheetBodyState
         if (mounted) AppToast.success(context, '已保存资料库设置');
       }
     }
+  }
+
+  /// 去重合并两个参考库弹窗
+  Future<void> _showMergeLibrariesDialog({
+    String? initialSourceLibraryId,
+    String? initialTargetLibraryId,
+  }) async {
+    final assetsState = ref.read(referenceAssetsProvider);
+    if (assetsState.libraries.length < 2) {
+      AppToast.info(context, '至少需要两个参考库才能合并');
+      return;
+    }
+    final summary = await showDialog<LibraryMergeSummary>(
+      context: context,
+      builder: (_) => _MergeLibrariesDialog(
+        initialSourceLibraryId: initialSourceLibraryId,
+        initialTargetLibraryId: initialTargetLibraryId,
+      ),
+    );
+    if (summary == null || !mounted) return;
+    if (_openedLibraryId == summary.sourceLibraryId && summary.sourceDeleted) {
+      setState(() {
+        _openedLibraryId = summary.targetLibraryId;
+        _managingDetailAssets = false;
+        _managedAssetIds.clear();
+      });
+    }
+    final dupPart =
+        summary.duplicateCount > 0 ? '，去重 ${summary.duplicateCount} 张' : '';
+    final syncPart = (!GallerySaverService.isDesktop &&
+            summary.syncedToAlbumCount > 0)
+        ? '，同步相册 ${summary.syncedToAlbumCount} 张'
+        : '';
+    final sourcePart = summary.sourceDeleted ? '（已删除来源库）' : '（已保留来源库）';
+    AppToast.success(
+      context,
+      '已将「${summary.sourceLibraryName}」合并到「${summary.targetLibraryName}」：'
+      '新增 ${summary.addedCount} 张$dupPart$syncPart$sourcePart',
+      icon: Icons.merge_rounded,
+    );
   }
 
   /// 引用某个资产库（仅附带已勾选为「参考资产」的图片）
@@ -3663,13 +3720,37 @@ class _ReferenceAssetsSheetBodyState
         if (_tab == 0) ...[
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: TextField(
-              onChanged: (v) => setState(() => _search = v),
-              decoration: const InputDecoration(
-                isDense: true,
-                prefixIcon: Icon(Icons.search_rounded, size: 18),
-                hintText: '搜索角色名、相册名或画风标签…',
-              ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    onChanged: (v) => setState(() => _search = v),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      prefixIcon: Icon(Icons.search_rounded, size: 18),
+                      hintText: '搜索角色名、相册名或画风标签…',
+                    ),
+                  ),
+                ),
+                if (state.libraries.length >= 2) ...[
+                  const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('merge-libraries-btn'),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      minimumSize: const Size(0, 40),
+                    ),
+                    onPressed: _importing ? null : () => _showMergeLibrariesDialog(),
+                    icon: const Icon(Icons.merge_rounded, size: 17),
+                    label: const Text(
+                      '合并库',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           const SizedBox(height: 8),
@@ -4359,6 +4440,705 @@ class _LibraryCoverMosaic extends StatelessWidget {
               ],
             ],
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 去重合并两个参考库的交互弹窗：支持搜索选库、一键互换来源/目标、实时内容去重预览与可选是否删除来源库
+class _MergeLibrariesDialog extends ConsumerStatefulWidget {
+  final String? initialSourceLibraryId;
+  final String? initialTargetLibraryId;
+
+  const _MergeLibrariesDialog({
+    this.initialSourceLibraryId,
+    this.initialTargetLibraryId,
+  });
+
+  @override
+  ConsumerState<_MergeLibrariesDialog> createState() =>
+      _MergeLibrariesDialogState();
+}
+
+class _MergeLibrariesDialogState extends ConsumerState<_MergeLibrariesDialog> {
+  String? _sourceId;
+  String? _targetId;
+  bool _deleteSourceLibrary = true;
+  LibraryMergePreview? _preview;
+  bool _loadingPreview = false;
+  bool _merging = false;
+  int _previewSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final libs = ref.read(referenceAssetsProvider).libraries;
+    _sourceId = widget.initialSourceLibraryId;
+    _targetId = widget.initialTargetLibraryId;
+    if (_sourceId != null && _targetId == null && libs.length == 2) {
+      final other = libs.where((l) => l.id != _sourceId).firstOrNull;
+      _targetId = other?.id;
+    } else if (_sourceId == null && _targetId == null && libs.length == 2) {
+      _sourceId = libs[1].id;
+      _targetId = libs[0].id;
+    }
+    if (_sourceId != null && _targetId != null && _sourceId != _targetId) {
+      Future.microtask(_refreshPreview);
+    }
+  }
+
+  Future<void> _refreshPreview() async {
+    final sId = _sourceId;
+    final tId = _targetId;
+    if (sId == null || tId == null || sId == tId) {
+      if (mounted) {
+        setState(() {
+          _preview = null;
+          _loadingPreview = false;
+        });
+      }
+      return;
+    }
+    final seq = ++_previewSeq;
+    setState(() => _loadingPreview = true);
+    try {
+      final result = await ref
+          .read(referenceAssetsProvider.notifier)
+          .previewMergeLibraries(
+            sourceLibraryId: sId,
+            targetLibraryId: tId,
+          );
+      if (mounted && seq == _previewSeq) {
+        setState(() {
+          _preview = result;
+          _loadingPreview = false;
+        });
+      }
+    } catch (_) {
+      if (mounted && seq == _previewSeq) {
+        setState(() {
+          _preview = null;
+          _loadingPreview = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _pickLibrary({required bool isSource}) async {
+    if (_merging) return;
+    final assetsState = ref.read(referenceAssetsProvider);
+    final libs = assetsState.libraries;
+    final currentId = isSource ? _sourceId : _targetId;
+    final oppositeId = isSource ? _targetId : _sourceId;
+    var query = '';
+
+    final pickedId = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final theme = Theme.of(ctx);
+          final kw = query.trim().toLowerCase();
+          final filtered = kw.isEmpty
+              ? libs
+              : libs
+                  .where((l) =>
+                      l.name.toLowerCase().contains(kw) ||
+                      l.defaultRole.labelZh.toLowerCase().contains(kw))
+                  .toList();
+          return AlertDialog(
+            title: Text(isSource ? '选择来源参考库' : '选择目标参考库'),
+            content: SizedBox(
+              width: 360,
+              height: 360,
+              child: Column(
+                children: [
+                  if (libs.length > 5) ...[
+                    TextField(
+                      onChanged: (v) => setModalState(() => query = v),
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        prefixIcon: Icon(Icons.search_rounded, size: 18),
+                        hintText: '搜索参考库名称…',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              '没有匹配的参考库',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: (_, idx) {
+                              final lib = filtered[idx];
+                              final count =
+                                  assetsState.assetsInLibrary(lib.id).length;
+                              final pinned = assetsState
+                                  .selectedReferencesInLibrary(lib.id)
+                                  .length;
+                              final coverIds =
+                                  assetsState.coverImageIdsForLibrary(lib.id);
+                              final isCurrent = lib.id == currentId;
+                              final isOpposite = lib.id == oppositeId;
+                              return ListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                selected: isCurrent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                leading: ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: SizedBox(
+                                    width: 40,
+                                    height: 40,
+                                    child: coverIds.isNotEmpty
+                                        ? StoredImageView(
+                                            imageId: coverIds.first,
+                                            fit: BoxFit.cover,
+                                            memCacheWidth: 120,
+                                          )
+                                        : Container(
+                                            color: theme.colorScheme
+                                                .surfaceContainerHighest,
+                                            child: Icon(
+                                              lib.defaultRole.icon,
+                                              size: 18,
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                                title: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        lib.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    if (lib.isLinkedFolder) ...[
+                                      const SizedBox(width: 5),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF10B981)
+                                              .withValues(alpha: 0.16),
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                        ),
+                                        child: const Text(
+                                          '直连',
+                                          style: TextStyle(
+                                            color: Color(0xFF10B981),
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    if (isOpposite) ...[
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        isSource ? '(当前目标)' : '(当前来源)',
+                                        style: theme.textTheme.labelSmall
+                                            ?.copyWith(
+                                          color: theme
+                                              .colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                subtitle: Text(
+                                  '$count 张 · 参考 $pinned 张 · ${lib.defaultRole.shortLabelZh}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                                trailing: isCurrent
+                                    ? const Icon(Icons.check_rounded, size: 18)
+                                    : null,
+                                onTap: () => Navigator.of(ctx).pop(lib.id),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(null),
+                child: const Text('取消'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (pickedId == null || !mounted) return;
+    setState(() {
+      if (isSource) {
+        if (pickedId == _targetId) {
+          _targetId = _sourceId;
+        }
+        _sourceId = pickedId;
+      } else {
+        if (pickedId == _sourceId) {
+          _sourceId = _targetId;
+        }
+        _targetId = pickedId;
+      }
+    });
+    await _refreshPreview();
+  }
+
+  Future<void> _swapDirection() async {
+    if (_merging || (_sourceId == null && _targetId == null)) return;
+    setState(() {
+      final tmp = _sourceId;
+      _sourceId = _targetId;
+      _targetId = tmp;
+    });
+    await _refreshPreview();
+  }
+
+  Future<void> _executeMerge() async {
+    final sId = _sourceId;
+    final tId = _targetId;
+    if (sId == null || tId == null || sId == tId || _merging) return;
+    setState(() => _merging = true);
+    try {
+      final summary =
+          await ref.read(referenceAssetsProvider.notifier).mergeLibraries(
+                sourceLibraryId: sId,
+                targetLibraryId: tId,
+                deleteSourceLibrary: _deleteSourceLibrary,
+              );
+      if (mounted) {
+        Navigator.of(context).pop(summary);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _merging = false);
+        AppToast.error(context, '合并参考库失败：$e');
+      }
+    }
+  }
+
+  Widget _buildLibrarySlotCard({
+    required Key key,
+    required ThemeData theme,
+    required ReferenceAssetsState assetsState,
+    required String label,
+    required String placeholder,
+    required AssetLibrary? library,
+    required VoidCallback onTap,
+  }) {
+    final count = library != null ? assetsState.assetsInLibrary(library.id).length : 0;
+    final pinned = library != null
+        ? assetsState.selectedReferencesInLibrary(library.id).length
+        : 0;
+    final coverIds = library != null
+        ? assetsState.coverImageIdsForLibrary(library.id)
+        : const <String>[];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: theme.textTheme.labelMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Material(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            key: key,
+            borderRadius: BorderRadius.circular(12),
+            onTap: _merging ? null : onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: library != null
+                      ? theme.colorScheme.primary.withValues(alpha: 0.45)
+                      : theme.dividerColor,
+                ),
+              ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: library == null
+                          ? Container(
+                              color: theme.colorScheme.surface,
+                              child: Icon(
+                                Icons.collections_bookmark_outlined,
+                                size: 18,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            )
+                          : (coverIds.isNotEmpty
+                              ? StoredImageView(
+                                  imageId: coverIds.first,
+                                  fit: BoxFit.cover,
+                                  memCacheWidth: 120,
+                                )
+                              : Container(
+                                  color: theme.colorScheme.surface,
+                                  child: Icon(
+                                    library.defaultRole.icon,
+                                    size: 18,
+                                  ),
+                                )),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: library == null
+                        ? Text(
+                            placeholder,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      library.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13.5,
+                                      ),
+                                    ),
+                                  ),
+                                  if (library.isLinkedFolder) ...[
+                                    const SizedBox(width: 5),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF10B981)
+                                            .withValues(alpha: 0.16),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: const Text(
+                                        '直连',
+                                        style: TextStyle(
+                                          color: Color(0xFF10B981),
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '$count 张 · 参考 $pinned 张 · ${library.defaultRole.shortLabelZh}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.unfold_more_rounded,
+                    size: 18,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStatChip(ThemeData theme, String label, String value) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: theme.dividerColor),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 1),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontSize: 10.5,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final assetsState = ref.watch(referenceAssetsProvider);
+    final sourceLib = _sourceId != null ? assetsState.libraryById(_sourceId!) : null;
+    final targetLib = _targetId != null ? assetsState.libraryById(_targetId!) : null;
+    final canMerge = sourceLib != null &&
+        targetLib != null &&
+        sourceLib.id != targetLib.id &&
+        !_merging;
+
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.merge_rounded, size: 20),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '合并参考库',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 380,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildLibrarySlotCard(
+                key: const ValueKey('merge-source-picker'),
+                theme: theme,
+                assetsState: assetsState,
+                label: '来源库（将被合并）',
+                placeholder: '点击选择来源参考库',
+                library: sourceLib,
+                onTap: () => _pickLibrary(isSource: true),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.arrow_downward_rounded,
+                      size: 16,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '去重合并到',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      key: const ValueKey('merge-swap-btn'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: (_merging ||
+                              (_sourceId == null && _targetId == null))
+                          ? null
+                          : _swapDirection,
+                      icon: const Icon(Icons.swap_vert_rounded, size: 15),
+                      label: const Text('互换', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ),
+              _buildLibrarySlotCard(
+                key: const ValueKey('merge-target-picker'),
+                theme: theme,
+                assetsState: assetsState,
+                label: '目标库（保留名称与设置）',
+                placeholder: '点击选择目标参考库',
+                library: targetLib,
+                onTap: () => _pickLibrary(isSource: false),
+              ),
+              if (sourceLib != null &&
+                  targetLib != null &&
+                  sourceLib.id != targetLib.id) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  child: _loadingPreview
+                      ? Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '正在比对图片内容去重…',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (_preview != null) ...[
+                              Row(
+                                children: [
+                                  _buildStatChip(
+                                    theme,
+                                    '预计新增',
+                                    '+${_preview!.uniqueToAddCount} 张',
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _buildStatChip(
+                                    theme,
+                                    '自动去重',
+                                    '${_preview!.duplicateCount} 张',
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _buildStatChip(
+                                    theme,
+                                    '合并后共',
+                                    '${_preview!.mergedTotalCount} 张',
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            Text(
+                              '按图片内容（SHA-256）去重；重复图片保留目标库条目，并合并双方的参考资产勾选、备注与自定义名称。',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                                height: 1.4,
+                              ),
+                            ),
+                            if (targetLib.isLinkedFolder) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                '目标库为桌面直连文件夹，新增图片将同步写入该本地文件夹。',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: const Color(0xFF10B981),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              SwitchListTile(
+                key: const ValueKey('merge-delete-source-switch'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  '合并后删除来源库',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                ),
+                subtitle: Text(
+                  _deleteSourceLibrary
+                      ? (sourceLib?.isLinkedFolder == true
+                          ? '取消来源文件夹关联（不删除电脑原文件），并自动更新跨库套组引用'
+                          : '移除来源库并自动更新跨库套组引用（支持跨设备云同步）')
+                      : '保留来源库不变，仅将其中不重复的图片复制到目标库',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                value: _deleteSourceLibrary,
+                onChanged: _merging
+                    ? null
+                    : (v) => setState(() => _deleteSourceLibrary = v),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _merging ? null : () => Navigator.of(context).pop(null),
+          child: const Text('取消'),
+        ),
+        FilledButton.icon(
+          key: const ValueKey('merge-confirm-btn'),
+          onPressed: canMerge ? _executeMerge : null,
+          icon: _merging
+              ? SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: theme.colorScheme.onPrimary,
+                  ),
+                )
+              : const Icon(Icons.merge_rounded, size: 17),
+          label: Text(_merging ? '合并中…' : '开始合并'),
         ),
       ],
     );

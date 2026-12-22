@@ -31,6 +31,52 @@ class AlbumImportSummary {
   });
 }
 
+class LibraryMergePreview {
+  final String sourceLibraryId;
+  final String targetLibraryId;
+  final int sourceAssetCount;
+  final int targetAssetCount;
+  final int uniqueToAddCount;
+  final int duplicateCount;
+
+  const LibraryMergePreview({
+    required this.sourceLibraryId,
+    required this.targetLibraryId,
+    required this.sourceAssetCount,
+    required this.targetAssetCount,
+    required this.uniqueToAddCount,
+    required this.duplicateCount,
+  });
+
+  int get mergedTotalCount => targetAssetCount + uniqueToAddCount;
+}
+
+class LibraryMergeSummary {
+  final String sourceLibraryId;
+  final String sourceLibraryName;
+  final String targetLibraryId;
+  final String targetLibraryName;
+  final int addedCount;
+  final int duplicateCount;
+  final int mergedMetadataCount;
+  final int totalTargetCount;
+  final int syncedToAlbumCount;
+  final bool sourceDeleted;
+
+  const LibraryMergeSummary({
+    required this.sourceLibraryId,
+    required this.sourceLibraryName,
+    required this.targetLibraryId,
+    required this.targetLibraryName,
+    required this.addedCount,
+    required this.duplicateCount,
+    this.mergedMetadataCount = 0,
+    required this.totalTargetCount,
+    this.syncedToAlbumCount = 0,
+    required this.sourceDeleted,
+  });
+}
+
 class ReferenceAssetsState {
   final List<AssetLibrary> libraries;
   final List<ReferenceAssetItem> assets;
@@ -509,6 +555,516 @@ class ReferenceAssetsNotifier extends Notifier<ReferenceAssetsState> {
     if (!moveToTrash && removedAssets.isNotEmpty) {
       await _cleanupUnreferencedLocalImages(removedAssets.map((a) => a.imageId));
     }
+  }
+
+  static final RegExp _sha256PrefixRe =
+      RegExp(r'^([a-fA-F0-9]{64})(?:\.[a-zA-Z0-9]{2,6})?$');
+
+  static String? _extractSha256Hex(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final match = _sha256PrefixRe.firstMatch(trimmed);
+    return match?.group(1)?.toLowerCase();
+  }
+
+  static bool _isFileDirectlyInFolder(String filePath, String folderPath) {
+    return _pathKey(p.dirname(p.normalize(filePath))) ==
+        _pathKey(p.normalize(folderPath));
+  }
+
+  /// 计算单个资产的内容去重指纹（优先按图片内容 SHA-256 归一化，兼容沙箱图片与桌面直连 `local:` 文件）
+  Future<
+      ({
+        String key,
+        String? sha256Hex,
+        String? canonicalId,
+        String? fileStamp,
+      })> _resolveAssetDedupFingerprint(ReferenceAssetItem item) async {
+    final imageStore = ref.read(imageStoreProvider);
+    if (ImageStore.isLinkedFileId(item.imageId)) {
+      final filePath = ImageStore.linkedFilePath(item.imageId);
+      final file = File(filePath);
+      if (await file.exists()) {
+        String? fileStamp;
+        try {
+          final st = await file.stat();
+          fileStamp = '${st.size}:${st.modified.millisecondsSinceEpoch}';
+        } catch (_) {}
+        final cachedHex = _extractSha256Hex(item.contentHash);
+        if (cachedHex != null &&
+            fileStamp != null &&
+            item.sourceFileStamp == fileStamp) {
+          final trimmedHash = item.contentHash!.trim();
+          final canonical = ImageStore.canonicalIdPattern.hasMatch(trimmedHash)
+              ? trimmedHash
+              : '$cachedHex.${ImageUtils.extensionFromMime(item.mimeType)}';
+          return (
+            key: 'sha256:$cachedHex',
+            sha256Hex: cachedHex,
+            canonicalId: canonical,
+            fileStamp: fileStamp,
+          );
+        }
+        try {
+          final bytes = await file.readAsBytes();
+          if (bytes.isNotEmpty) {
+            final hex = ImageUtils.sha256Hex(bytes).toLowerCase();
+            final mime =
+                ImageUtils.detectMimeFromBytes(bytes, fallback: item.mimeType);
+            final ext = ImageUtils.extensionFromMime(mime);
+            return (
+              key: 'sha256:$hex',
+              sha256Hex: hex,
+              canonicalId: '$hex.$ext',
+              fileStamp: fileStamp,
+            );
+          }
+        } catch (_) {}
+      }
+      final cachedHex = _extractSha256Hex(item.contentHash);
+      if (cachedHex != null) {
+        final trimmedHash = item.contentHash!.trim();
+        final canonical = ImageStore.canonicalIdPattern.hasMatch(trimmedHash)
+            ? trimmedHash
+            : '$cachedHex.${ImageUtils.extensionFromMime(item.mimeType)}';
+        return (
+          key: 'sha256:$cachedHex',
+          sha256Hex: cachedHex,
+          canonicalId: canonical,
+          fileStamp: item.sourceFileStamp,
+        );
+      }
+      return (
+        key: 'path:${_pathKey(filePath)}',
+        sha256Hex: null,
+        canonicalId: null,
+        fileStamp: item.sourceFileStamp,
+      );
+    }
+
+    final hex =
+        _extractSha256Hex(item.imageId) ?? _extractSha256Hex(item.contentHash);
+    if (hex != null) {
+      final canonical = ImageStore.canonicalIdPattern.hasMatch(item.imageId)
+          ? item.imageId
+          : '$hex.${ImageUtils.extensionFromMime(item.mimeType)}';
+      return (
+        key: 'sha256:$hex',
+        sha256Hex: hex,
+        canonicalId: canonical,
+        fileStamp: null,
+      );
+    }
+
+    try {
+      final bytes = await imageStore.readBytes(item.imageId);
+      if (bytes != null && bytes.isNotEmpty) {
+        final computedHex = ImageUtils.sha256Hex(bytes).toLowerCase();
+        final mime =
+            ImageUtils.detectMimeFromBytes(bytes, fallback: item.mimeType);
+        final ext = ImageUtils.extensionFromMime(mime);
+        return (
+          key: 'sha256:$computedHex',
+          sha256Hex: computedHex,
+          canonicalId: '$computedHex.$ext',
+          fileStamp: null,
+        );
+      }
+    } catch (_) {}
+
+    return (
+      key: 'id:${item.imageId}',
+      sha256Hex: null,
+      canonicalId: null,
+      fileStamp: null,
+    );
+  }
+
+  /// 预计算两个参考库的去重合并结果（不修改任何状态，供合并弹窗实时展示预计新增与去重数量）
+  Future<LibraryMergePreview> previewMergeLibraries({
+    required String sourceLibraryId,
+    required String targetLibraryId,
+  }) async {
+    if (sourceLibraryId == targetLibraryId) {
+      final count = state.assetsInLibrary(targetLibraryId).length;
+      return LibraryMergePreview(
+        sourceLibraryId: sourceLibraryId,
+        targetLibraryId: targetLibraryId,
+        sourceAssetCount: count,
+        targetAssetCount: count,
+        uniqueToAddCount: 0,
+        duplicateCount: count,
+      );
+    }
+
+    final sourceAssets = state.assetsInLibrary(sourceLibraryId);
+    final targetAssets = state.assetsInLibrary(targetLibraryId);
+    final seenKeys = <String>{};
+
+    for (final t in targetAssets) {
+      final fp = await _resolveAssetDedupFingerprint(t);
+      seenKeys.add(fp.key);
+    }
+
+    var uniqueToAdd = 0;
+    var duplicates = 0;
+    for (final s in sourceAssets) {
+      final fp = await _resolveAssetDedupFingerprint(s);
+      if (seenKeys.add(fp.key)) {
+        uniqueToAdd++;
+      } else {
+        duplicates++;
+      }
+    }
+
+    return LibraryMergePreview(
+      sourceLibraryId: sourceLibraryId,
+      targetLibraryId: targetLibraryId,
+      sourceAssetCount: sourceAssets.length,
+      targetAssetCount: targetAssets.length,
+      uniqueToAddCount: uniqueToAdd,
+      duplicateCount: duplicates,
+    );
+  }
+
+  /// 将来源参考库去重合并到目标参考库：
+  /// - 按图片内容 SHA-256 去重（兼容沙箱原图与桌面直连本地文件夹）；
+  /// - 重复条目保留目标库记录，同时合并双方的「参考资产」勾选、自定义名称、角色分工与备注；
+  /// - 若目标库为桌面直连文件夹，新增图片自动写入该文件夹以保持目录同步；
+  /// - 若 `deleteSourceLibrary` 为 true，移除来源库、重写受影响的跨库套组引用并写入云同步墓碑。
+  Future<LibraryMergeSummary> mergeLibraries({
+    required String sourceLibraryId,
+    required String targetLibraryId,
+    bool deleteSourceLibrary = true,
+  }) async {
+    if (sourceLibraryId == targetLibraryId) {
+      throw ArgumentError('不能将参考库合并到自身');
+    }
+    final sourceLib = state.libraryById(sourceLibraryId);
+    final targetLib = state.libraryById(targetLibraryId);
+    if (sourceLib == null || targetLib == null) {
+      throw StateError('找不到指定的参考库');
+    }
+
+    final targetAssets =
+        state.assets.where((a) => a.libraryId == targetLibraryId).toList();
+    final sourceAssets =
+        state.assets.where((a) => a.libraryId == sourceLibraryId).toList();
+
+    var mergeTs = DateTime.now().millisecondsSinceEpoch;
+    if (sourceLib.updatedAt >= mergeTs) mergeTs = sourceLib.updatedAt + 1;
+    if (targetLib.updatedAt >= mergeTs) mergeTs = targetLib.updatedAt + 1;
+    for (final a in [...targetAssets, ...sourceAssets]) {
+      final ver = a.updatedAt > a.createdAt ? a.updatedAt : a.createdAt;
+      if (ver >= mergeTs) mergeTs = ver + 1;
+    }
+
+    final imageStore = ref.read(imageStoreProvider);
+    final cloudSync = ref.read(cloudSyncServiceProvider);
+    final seenByKey = <String, ReferenceAssetItem>{};
+    final updatedTargetById = <String, ReferenceAssetItem>{};
+    final movedOrAdded = <ReferenceAssetItem>[];
+    final movedOrAddedIndexById = <String, int>{};
+
+    for (final t in targetAssets) {
+      final fp = await _resolveAssetDedupFingerprint(t);
+      var current = t;
+      final refreshedHash = fp.canonicalId ?? fp.sha256Hex;
+      if (refreshedHash != null &&
+          (t.contentHash != refreshedHash ||
+              (fp.fileStamp != null && t.sourceFileStamp != fp.fileStamp))) {
+        current = t.copyWith(
+          contentHash: refreshedHash,
+          sourceFileStamp: fp.fileStamp ?? t.sourceFileStamp,
+        );
+        updatedTargetById[current.id] = current;
+      }
+      seenByKey.putIfAbsent(fp.key, () => current);
+    }
+
+    var addedCount = 0;
+    var duplicateCount = 0;
+    var mergedMetadataCount = 0;
+    final assetIdRemap = <String, String>{};
+    final discardedSourceDuplicates = <ReferenceAssetItem>[];
+    final movedUniqueSources =
+        <({ReferenceAssetItem source, String? syncId})>[];
+    final toSyncToAlbum = <String>[];
+
+    for (final src in sourceAssets) {
+      final fp = await _resolveAssetDedupFingerprint(src);
+      final existing = seenByKey[fp.key];
+      if (existing != null) {
+        duplicateCount++;
+        final mergedSelected =
+            existing.selectedAsReference || src.selectedAsReference;
+        final existingNote = existing.note?.trim() ?? '';
+        final srcNote = src.note?.trim() ?? '';
+        final mergedNote = existingNote.isNotEmpty
+            ? existing.note
+            : (srcNote.isNotEmpty ? srcNote : null);
+        final adoptCustomName =
+            !existing.hasCustomName && src.hasCustomName && src.name.trim().isNotEmpty;
+        final mergedName = adoptCustomName ? src.name.trim() : existing.name;
+        final mergedHasCustomName = existing.hasCustomName || adoptCustomName;
+        final mergedRole = (existing.role == ReferenceImageRole.general &&
+                src.role != ReferenceImageRole.general)
+            ? src.role
+            : existing.role;
+        final mergedLastUsed = existing.lastUsedAt >= src.lastUsedAt
+            ? existing.lastUsedAt
+            : src.lastUsedAt;
+        final mergedHash =
+            existing.contentHash ?? fp.canonicalId ?? fp.sha256Hex ?? src.contentHash;
+
+        final metaChanged = mergedSelected != existing.selectedAsReference ||
+            mergedNote != existing.note ||
+            mergedName != existing.name ||
+            mergedHasCustomName != existing.hasCustomName ||
+            mergedRole != existing.role;
+        final anyChanged = metaChanged ||
+            mergedLastUsed != existing.lastUsedAt ||
+            mergedHash != existing.contentHash;
+
+        if (anyChanged) {
+          final mergedExisting = existing.copyWith(
+            name: mergedName,
+            hasCustomName: mergedHasCustomName,
+            role: mergedRole,
+            note: mergedNote,
+            selectedAsReference: mergedSelected,
+            contentHash: mergedHash,
+            updatedAt: metaChanged ? mergeTs : existing.updatedAt,
+            lastUsedAt: mergedLastUsed,
+          );
+          seenByKey[fp.key] = mergedExisting;
+          final movedIdx = movedOrAddedIndexById[mergedExisting.id];
+          if (movedIdx != null) {
+            movedOrAdded[movedIdx] = mergedExisting;
+          } else {
+            updatedTargetById[mergedExisting.id] = mergedExisting;
+          }
+          if (metaChanged) mergedMetadataCount++;
+        }
+
+        if (deleteSourceLibrary) {
+          assetIdRemap[src.id] = existing.id;
+          discardedSourceDuplicates.add(
+            src.copyWith(
+              contentHash: fp.canonicalId ?? fp.sha256Hex ?? src.contentHash,
+            ),
+          );
+        }
+        continue;
+      }
+
+      var effectiveImageId = src.imageId;
+      var effectiveMime = src.mimeType;
+      var effectiveHash = fp.canonicalId ?? fp.sha256Hex ?? src.contentHash;
+      var effectiveFileStamp = fp.fileStamp ?? src.sourceFileStamp;
+
+      if (targetLib.isLinkedFolder) {
+        final alreadyInTargetFolder = ImageStore.isLinkedFileId(src.imageId) &&
+            _isFileDirectlyInFolder(
+              ImageStore.linkedFilePath(src.imageId),
+              targetLib.linkedFolderPath!,
+            );
+        if (!alreadyInTargetFolder) {
+          try {
+            final bytes = await imageStore.readBytes(src.imageId);
+            if (bytes != null && bytes.isNotEmpty) {
+              effectiveMime =
+                  ImageUtils.detectMimeFromBytes(bytes, fallback: src.mimeType);
+              final writtenPath = await _writeBytesToLinkedFolder(
+                targetLib.linkedFolderPath!,
+                bytes,
+                baseName: src.name.trim().isEmpty ? 'aidraw_asset' : src.name.trim(),
+                mimeType: effectiveMime,
+              );
+              if (writtenPath != null) {
+                effectiveImageId = ImageStore.makeLinkedFileId(writtenPath);
+                try {
+                  final st = await File(writtenPath).stat();
+                  effectiveFileStamp =
+                      '${st.size}:${st.modified.millisecondsSinceEpoch}';
+                } catch (_) {
+                  effectiveFileStamp = null;
+                }
+              } else if (ImageStore.isLinkedFileId(src.imageId)) {
+                effectiveImageId = await imageStore.saveBytes(
+                  bytes,
+                  mimeType: effectiveMime,
+                );
+                effectiveHash = effectiveImageId;
+                effectiveFileStamp = null;
+              }
+            }
+          } catch (_) {}
+        }
+      } else if (ImageStore.isLinkedFileId(src.imageId)) {
+        try {
+          final bytes = await imageStore.readBytes(src.imageId);
+          if (bytes != null && bytes.isNotEmpty) {
+            effectiveMime =
+                ImageUtils.detectMimeFromBytes(bytes, fallback: src.mimeType);
+            effectiveImageId = await imageStore.saveBytes(
+              bytes,
+              mimeType: effectiveMime,
+            );
+            effectiveHash = effectiveImageId;
+            effectiveFileStamp = null;
+          } else if (fp.canonicalId != null &&
+              await imageStore.getFilePath(fp.canonicalId!) != null) {
+            effectiveImageId = fp.canonicalId!;
+            effectiveFileStamp = null;
+          }
+        } catch (_) {}
+      }
+
+      final newId = deleteSourceLibrary ? src.id : _uuid.v4();
+      final mergedItem = ReferenceAssetItem(
+        id: newId,
+        libraryId: targetLib.id,
+        name: src.name,
+        hasCustomName: src.hasCustomName,
+        imageId: effectiveImageId,
+        mimeType: effectiveMime,
+        role: src.role,
+        note: src.note,
+        selectedAsReference: src.selectedAsReference,
+        isGeneratedOutput: src.isGeneratedOutput,
+        contentHash: effectiveHash,
+        sourceFileStamp: effectiveFileStamp,
+        createdAt: src.createdAt,
+        updatedAt: mergeTs,
+        lastUsedAt: src.lastUsedAt,
+      );
+      movedOrAddedIndexById[mergedItem.id] = movedOrAdded.length;
+      movedOrAdded.add(mergedItem);
+      seenByKey[fp.key] = mergedItem;
+      addedCount++;
+      if (deleteSourceLibrary) {
+        final srcSyncId = !ImageStore.isLinkedFileId(src.imageId)
+            ? src.imageId
+            : (fp.canonicalId ?? src.contentHash);
+        movedUniqueSources.add((source: src, syncId: srcSyncId));
+      }
+      if (targetLib.syncToAlbum) {
+        toSyncToAlbum.add(effectiveImageId);
+      }
+    }
+
+    final updatedTargetLib = targetLib.copyWith(updatedAt: mergeTs);
+    final nextLibraries = <AssetLibrary>[
+      for (final lib in state.libraries)
+        if (lib.id == targetLib.id)
+          updatedTargetLib
+        else if (!deleteSourceLibrary || lib.id != sourceLib.id)
+          lib,
+    ];
+
+    final nextAssets = <ReferenceAssetItem>[];
+    var insertedMoved = false;
+    for (final a in state.assets) {
+      if (deleteSourceLibrary && a.libraryId == sourceLib.id) {
+        continue;
+      }
+      final replaced = updatedTargetById[a.id] ?? a;
+      nextAssets.add(replaced);
+    }
+    if (movedOrAdded.isNotEmpty) {
+      // 追加到现有目标库条目之后，保持目标库原有封面顺序稳定
+      final lastTargetIdx =
+          nextAssets.lastIndexWhere((a) => a.libraryId == targetLib.id);
+      if (lastTargetIdx >= 0) {
+        nextAssets.insertAll(lastTargetIdx + 1, movedOrAdded);
+      } else {
+        nextAssets.insertAll(0, movedOrAdded);
+      }
+      insertedMoved = true;
+    }
+    assert(movedOrAdded.isEmpty || insertedMoved);
+
+    final nextPacks = (!deleteSourceLibrary || assetIdRemap.isEmpty)
+        ? state.packs
+        : state.packs.map((pack) {
+            if (!pack.assetIds.any(assetIdRemap.containsKey)) return pack;
+            final deduped = <String>[];
+            final seenIds = <String>{};
+            for (final id in pack.assetIds) {
+              final mapped = assetIdRemap[id] ?? id;
+              if (seenIds.add(mapped)) {
+                deduped.add(mapped);
+              }
+            }
+            return pack.copyWith(assetIds: deduped, updatedAt: mergeTs);
+          }).toList();
+
+    state = state.copyWith(
+      libraries: nextLibraries,
+      assets: nextAssets,
+      packs: nextPacks,
+    );
+    await _persist();
+
+    if (deleteSourceLibrary) {
+      final remainingLowerNames = nextLibraries
+          .map((l) => l.name.trim().toLowerCase())
+          .where((n) => n.isNotEmpty)
+          .toSet();
+      final sourceNameLower = sourceLib.name.trim().toLowerCase();
+      final canTombstoneSourceName = sourceNameLower.isNotEmpty &&
+          !remainingLowerNames.contains(sourceNameLower);
+
+      final tombstones = <(String, String)>[
+        ('assetLib', sourceLib.id),
+        if (canTombstoneSourceName) ('assetLibName', sourceNameLower),
+        for (final dup in discardedSourceDuplicates) ...[
+          ('assetItem', dup.id),
+          if (!ImageStore.isLinkedFileId(dup.imageId)) ...[
+            ('assetContent', '${sourceLib.id}::${dup.imageId}'),
+            if (canTombstoneSourceName)
+              ('assetContentName', '$sourceNameLower::${dup.imageId}'),
+          ] else if (dup.contentHash != null &&
+              dup.contentHash!.trim().isNotEmpty) ...[
+            ('assetContent', '${sourceLib.id}::${dup.contentHash!.trim()}'),
+            if (canTombstoneSourceName)
+              (
+                'assetContentName',
+                '$sourceNameLower::${dup.contentHash!.trim()}',
+              ),
+          ],
+        ],
+        for (final moved in movedUniqueSources)
+          if (moved.syncId != null && moved.syncId!.trim().isNotEmpty)
+            ('assetContent', '${sourceLib.id}::${moved.syncId!.trim()}'),
+      ];
+      await cloudSync.recordTombstonesBatch(tombstones, timestampMs: mergeTs);
+    }
+
+    var syncedToAlbumCount = 0;
+    if (updatedTargetLib.syncToAlbum && toSyncToAlbum.isNotEmpty) {
+      for (final imgId in toSyncToAlbum) {
+        if (await _syncImageToAlbumIfEnabled(updatedTargetLib, imgId)) {
+          syncedToAlbumCount++;
+        }
+      }
+    }
+
+    final totalTargetCount = state.assetsInLibrary(targetLib.id).length;
+    return LibraryMergeSummary(
+      sourceLibraryId: sourceLib.id,
+      sourceLibraryName: sourceLib.name,
+      targetLibraryId: targetLib.id,
+      targetLibraryName: targetLib.name,
+      addedCount: addedCount,
+      duplicateCount: duplicateCount,
+      mergedMetadataCount: mergedMetadataCount,
+      totalTargetCount: totalTargetCount,
+      syncedToAlbumCount: syncedToAlbumCount,
+      sourceDeleted: deleteSourceLibrary,
+    );
   }
 
   static String _pathKey(String path) {
