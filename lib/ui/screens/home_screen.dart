@@ -774,24 +774,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
+                      padding: const EdgeInsets.all(1.6),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(9),
+                        color: theme.cardColor,
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: theme.dividerColor.withValues(alpha: 0.7),
-                          width: 0.8,
+                          color: theme.dividerColor,
+                          width: 1.2,
                         ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.18),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
                       ),
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8.5),
+                        borderRadius: BorderRadius.circular(10.4),
                         child: Image.asset(
                           'assets/icon/app_icon.png',
-                          width: 32,
-                          height: 32,
+                          width: 31,
+                          height: 31,
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => Container(
-                            width: 32,
-                            height: 32,
-                            color: Colors.black,
+                            width: 31,
+                            height: 31,
+                            color: theme.colorScheme.surface,
                             child: const Icon(
                               Icons.auto_awesome_rounded,
                               size: 17,
@@ -970,11 +979,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ],
           ],
         ),
-        body: Column(
+        body: TweenAnimationBuilder<double>(
+          key: ValueKey('home_tab_$_tabIndex'),
+          tween: Tween<double>(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+          builder: (context, t, child) => Opacity(
+            opacity: t,
+            child: Transform.translate(
+              offset: Offset(0, (1 - t) * 10),
+              child: child,
+            ),
+          ),
+          child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.scaffoldBackgroundColor,
+          ),
+          child: Column(
           children: [
-            // 纯色分段导航条（桌面宽屏居中收束宽度，手机全宽）
+            // 分段导航条（桌面宽屏居中收束宽度，手机全宽）
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
               child: Center(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
@@ -983,11 +1008,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         : double.infinity,
                   ),
                   child: Container(
-                    padding: const EdgeInsets.all(3),
+                    padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
-                      color: theme.cardColor,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: theme.dividerColor),
+                      color: theme.cardColor.withValues(alpha: 0.86),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: theme.dividerColor.withValues(alpha: 0.9),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: theme.brightness == Brightness.dark
+                                ? 0.22
+                                : 0.05,
+                          ),
+                          blurRadius: 16,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
                     ),
                     child: Row(
                       children: [
@@ -1012,12 +1050,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
             if (privacy.enabled)
               Container(
-                margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: theme.dividerColor),
+                  color: theme.colorScheme.primaryContainer.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.28),
+                  ),
                 ),
                 child: Row(
                   children: [
@@ -1046,10 +1086,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
             if (_tabIndex == 0) ...[
               SizedBox(
-                height: 36,
+                height: 40,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                   children: [
                     _FilterPill(
                       label: '${str.all} (${visibleAllTasks.length})',
@@ -1463,6 +1503,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               const Expanded(child: AgentTab()),
           ],
         ),
+          ),
+        ),
         ),
       );
     return GallerySaverService.isDesktop
@@ -1486,29 +1528,66 @@ class _EmptyGalleryHero extends StatelessWidget {
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 340),
-          padding: const EdgeInsets.all(22),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 380),
+          curve: Curves.easeOutCubic,
+          builder: (context, t, child) => Opacity(
+            opacity: t,
+            child: Transform.translate(
+              offset: Offset(0, (1 - t) * 14),
+              child: child,
+            ),
+          ),
+          child: Container(
+          constraints: const BoxConstraints(maxWidth: 348),
+          padding: const EdgeInsets.fromLTRB(24, 26, 24, 24),
           decoration: BoxDecoration(
             color: theme.cardColor,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: theme.dividerColor),
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(
+              color: theme.colorScheme.primary.withValues(alpha: 0.22),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(
+                  alpha: theme.brightness == Brightness.dark ? 0.35 : 0.07,
+                ),
+                blurRadius: 28,
+                offset: const Offset(0, 12),
+              ),
+            ],
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: Image.asset(
-                  'assets/icon/app_icon.png',
-                  width: 60,
-                  height: 60,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
-                    width: 60,
-                    height: 60,
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    child: const Icon(Icons.brush_rounded, size: 28),
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: theme.dividerColor),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.16),
+                      blurRadius: 16,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(19),
+                  child: Image.asset(
+                    'assets/icon/app_icon.png',
+                    width: 64,
+                    height: 64,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      width: 64,
+                      height: 64,
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      child: const Icon(Icons.brush_rounded, size: 30),
+                    ),
                   ),
                 ),
               ),
@@ -1545,6 +1624,7 @@ class _EmptyGalleryHero extends StatelessWidget {
             ],
           ),
         ),
+        ),
       ),
     );
   }
@@ -1570,13 +1650,23 @@ class _SegmentButton extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
             color: selected
-                ? theme.colorScheme.surfaceContainerHighest
+                ? theme.colorScheme.primary
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.16),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1585,7 +1675,7 @@ class _SegmentButton extends StatelessWidget {
                 icon,
                 size: 16,
                 color: selected
-                    ? theme.colorScheme.onSurface
+                    ? theme.colorScheme.onPrimary
                     : theme.colorScheme.onSurfaceVariant,
               ),
               const SizedBox(width: 6),
@@ -1594,9 +1684,10 @@ class _SegmentButton extends StatelessWidget {
                 maxLines: 1,
                 softWrap: false,
                 style: TextStyle(
+                  fontSize: 13.5,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected
-                      ? theme.colorScheme.onSurface
+                      ? theme.colorScheme.onPrimary
                       : theme.colorScheme.onSurfaceVariant,
                 ),
               ),
@@ -1621,11 +1712,43 @@ class _FilterPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 12)),
-      selected: selected,
-      visualDensity: VisualDensity.compact,
-      onSelected: (_) => onTap(),
+    final theme = Theme.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? theme.colorScheme.primary : theme.cardColor,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected
+                ? Colors.transparent
+                : theme.dividerColor.withValues(alpha: 0.85),
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.16),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected
+                ? theme.colorScheme.onPrimary
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
     );
   }
 }

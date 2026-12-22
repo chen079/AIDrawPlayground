@@ -1529,7 +1529,22 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
     return Container(
       decoration: BoxDecoration(
         color: theme.bottomSheetTheme.backgroundColor,
-        border: Border(top: BorderSide(color: theme.dividerColor, width: 1)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(
+          top: BorderSide(
+            color: theme.dividerColor.withValues(alpha: 0.85),
+            width: 1,
+          ),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(
+              alpha: theme.brightness == Brightness.dark ? 0.38 : 0.07,
+            ),
+            blurRadius: 24,
+            offset: const Offset(0, -6),
+          ),
+        ],
       ),
       child: SafeArea(
         top: false,
@@ -1537,7 +1552,7 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 980),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
               child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2190,14 +2205,16 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                       ),
                     ],
                     child: Container(
-                      width: 40,
-                      height: 40,
+                      width: 42,
+                      height: 42,
                       decoration: BoxDecoration(
                         color: theme.colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: theme.dividerColor),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: theme.dividerColor.withValues(alpha: 0.85),
+                        ),
                       ),
-                      child: const Icon(Icons.add_rounded, size: 20),
+                      child: const Icon(Icons.add_rounded, size: 21),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -2209,20 +2226,22 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                     child: Tooltip(
                       message: str.isEnglish ? 'Asset Libraries' : '角色与风格资料库',
                       child: SizedBox(
-                        width: 40,
-                        height: 40,
+                        width: 42,
+                        height: 42,
                         child: Stack(
                           clipBehavior: Clip.none,
                           alignment: Alignment.center,
                           children: [
                             Container(
-                              width: 40,
-                              height: 40,
+                              width: 42,
+                              height: 42,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 color: theme.colorScheme.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: theme.dividerColor),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: theme.dividerColor.withValues(alpha: 0.85),
+                                ),
                               ),
                               child: const Icon(
                                 Icons.collections_bookmark_outlined,
@@ -2278,12 +2297,14 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                       borderRadius: BorderRadius.circular(12),
                       onTap: _openGenerationSettingsMenu,
                       child: Container(
-                        height: 40,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        height: 42,
+                        padding: const EdgeInsets.symmetric(horizontal: 11),
                         decoration: BoxDecoration(
                           color: theme.colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: theme.dividerColor),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: theme.dividerColor.withValues(alpha: 0.85),
+                          ),
                         ),
                         child: Row(
                           children: [
@@ -2309,14 +2330,15 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
 
                   // 纯色高对比度主操作按钮
                   SizedBox(
-                    height: 40,
+                    height: 42,
                     child: FilledButton.icon(
                       onPressed: _submitting ? null : _submit,
                       style: FilledButton.styleFrom(
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        padding: const EdgeInsets.symmetric(horizontal: 17),
+                        elevation: 0,
                       ),
                       icon: _submitting
                           ? SizedBox(

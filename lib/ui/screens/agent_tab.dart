@@ -268,11 +268,22 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                   borderRadius: BorderRadius.circular(12),
                   onTap: _openConversationList,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                     decoration: BoxDecoration(
-                      color: theme.cardColor.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: theme.dividerColor),
+                      color: theme.cardColor.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: theme.dividerColor.withValues(alpha: 0.85),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: theme.brightness == Brightness.dark ? 0.2 : 0.04,
+                          ),
+                          blurRadius: 12,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
                     ),
                     child: Row(
                       children: [
@@ -371,25 +382,46 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Container(
-                      constraints: const BoxConstraints(maxWidth: 340),
-                      padding: const EdgeInsets.all(22),
+                      constraints: const BoxConstraints(maxWidth: 348),
+                      padding: const EdgeInsets.fromLTRB(24, 26, 24, 24),
                       decoration: BoxDecoration(
-                        color: theme.cardColor.withValues(alpha: 0.85),
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: theme.dividerColor),
+                        color: theme.cardColor,
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: theme.colorScheme.primary.withValues(alpha: 0.2),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: theme.brightness == Brightness.dark ? 0.35 : 0.07,
+                            ),
+                            blurRadius: 28,
+                            offset: const Offset(0, 12),
+                          ),
+                        ],
                       ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Container(
-                            width: 52,
-                            height: 52,
+                            width: 56,
+                            height: 56,
                             decoration: BoxDecoration(
-                              color: theme.colorScheme.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(14),
+                              color: theme.colorScheme.primary,
+                              borderRadius: BorderRadius.circular(18),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.18),
+                                  blurRadius: 14,
+                                  offset: const Offset(0, 5),
+                                ),
+                              ],
                             ),
-                            child: Icon(Icons.chat_bubble_outline_rounded,
-                                size: 26, color: theme.colorScheme.onSurface),
+                            child: Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 27,
+                              color: theme.colorScheme.onPrimary,
+                            ),
                           ),
                           const SizedBox(height: 14),
                           Text(
@@ -431,15 +463,32 @@ class _AgentTabState extends ConsumerState<AgentTab> {
                             ),
                             decoration: BoxDecoration(
                               color: isUser
-                                  ? theme.colorScheme.surfaceContainerHighest
+                                  ? theme.colorScheme.primaryContainer
+                                      .withValues(alpha: 0.65)
                                   : theme.cardColor,
-                              borderRadius: BorderRadius.circular(16),
+                              borderRadius: BorderRadius.only(
+                                topLeft: const Radius.circular(20),
+                                topRight: const Radius.circular(20),
+                                bottomLeft: Radius.circular(isUser ? 20 : 6),
+                                bottomRight: Radius.circular(isUser ? 6 : 20),
+                              ),
                               border: Border.all(
                                 color: isUser
-                                    ? theme.colorScheme.onSurfaceVariant
-                                        .withValues(alpha: 0.35)
+                                    ? theme.colorScheme.primary
+                                        .withValues(alpha: 0.24)
                                     : theme.dividerColor,
                               ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(
+                                    alpha: theme.brightness == Brightness.dark
+                                        ? 0.18
+                                        : 0.04,
+                                  ),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ],
                             ),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -580,10 +629,22 @@ class _AgentTabState extends ConsumerState<AgentTab> {
         ),
 
         Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           decoration: BoxDecoration(
             color: theme.bottomSheetTheme.backgroundColor,
-            border: Border(top: BorderSide(color: theme.dividerColor)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border(
+              top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.85)),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(
+                  alpha: theme.brightness == Brightness.dark ? 0.35 : 0.06,
+                ),
+                blurRadius: 22,
+                offset: const Offset(0, -6),
+              ),
+            ],
           ),
           child: SafeArea(
             top: false,

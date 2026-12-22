@@ -119,11 +119,11 @@ class MasonryGalleryView extends StatelessWidget {
         final colCount = resolveColumnCount(constraints.maxWidth);
         return MasonryGridView.count(
           crossAxisCount: colCount,
-          mainAxisSpacing: 8,
-          crossAxisSpacing: 8,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
           cacheExtent: 720,
           addAutomaticKeepAlives: false,
-          padding: const EdgeInsets.fromLTRB(10, 2, 10, 14),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
           itemCount: entries.length,
           itemBuilder: (_, idx) {
             final entry = entries[idx];
@@ -170,13 +170,26 @@ class _MasonryTile extends StatelessWidget {
         onTap: onTap,
         onLongPress: onLongPress,
         onSecondaryTap: onLongPress,
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: selected ? theme.colorScheme.primary : theme.dividerColor,
+              color: selected
+                  ? theme.colorScheme.primary
+                  : theme.dividerColor.withValues(alpha: 0.75),
               width: selected ? 2.2 : 0.8,
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(
+                  alpha: theme.brightness == Brightness.dark ? 0.25 : 0.06,
+                ),
+                blurRadius: 14,
+                offset: const Offset(0, 5),
+              ),
+            ],
           ),
           clipBehavior: Clip.antiAlias,
           child: AspectRatio(

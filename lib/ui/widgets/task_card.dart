@@ -108,11 +108,13 @@ class _TaskCardState extends ConsumerState<TaskCard> {
     final isError = task.status == TaskStatus.error;
 
     return RepaintBoundary(
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
         color: theme.cardColor,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(
           color: widget.selected
               ? theme.colorScheme.primary
@@ -123,13 +125,24 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                       : theme.dividerColor,
           width: widget.selected ? 1.8 : 1,
         ),
+        boxShadow: [
+          BoxShadow(
+            color: widget.selected
+                ? theme.colorScheme.primary.withValues(alpha: 0.16)
+                : Colors.black.withValues(
+                    alpha: theme.brightness == Brightness.dark ? 0.22 : 0.05,
+                  ),
+            blurRadius: widget.selected ? 18 : 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: widget.onTapCard,
         onLongPress: widget.onLongPress,
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(12),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -148,12 +161,12 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                           imageId: primaryId,
                           fit: BoxFit.cover,
                           memCacheWidth: 320,
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(16),
                         )
                       else
                         Container(
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(16),
                             color: theme.colorScheme.surfaceContainerHighest,
                           ),
                           child: Center(
@@ -326,8 +339,9 @@ class _TaskCardState extends ConsumerState<TaskCard> {
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodyMedium?.copyWith(
-                              height: 1.35,
+                              height: 1.4,
                               fontWeight: FontWeight.w500,
+                              letterSpacing: -0.1,
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -495,10 +509,14 @@ class _MetaPill extends StatelessWidget {
     final theme = Theme.of(context);
     return Container(
       constraints: const BoxConstraints(maxWidth: 132),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: theme.dividerColor.withValues(alpha: 0.6),
+          width: 0.6,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
