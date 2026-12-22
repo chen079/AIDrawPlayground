@@ -465,10 +465,18 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
   Future<void> _showReferenceActions(InputImageDraft draft, int index) async {
     await showModalBottomSheet(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.88,
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
             ListTile(
               leading: const Icon(Icons.alternate_email_rounded),
               title: Text('在提示词中引用 ${PromptImageMentions.labelFor(index)}'),
@@ -626,7 +634,9 @@ class _ComposerSheetState extends ConsumerState<ComposerSheet> {
                 ref.read(composerProvider.notifier).removeInputImage(draft.id);
               },
             ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );
